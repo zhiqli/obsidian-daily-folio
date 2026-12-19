@@ -45,3 +45,36 @@ test("ten thousand notes use a bounded DOM window", () => {
     assert(a <= i && b > i && b - a <= 10);
   }
 });
+import { editable, replacePart, previewSections, readable } from "../src/core";
+test("edit only selected body and preserve original whitespace, reminder and query", () => {
+  const raw = [
+    "---",
+    "type: journal",
+    "---",
+    "---",
+    "## 📖 [[每日读了听了看了]]",
+    "",
+    "## 📝 [[每日碎碎念]]",
+    "> [!warning] 情绪稳定",
+    "",
+    "- **old**",
+    "- [[Book]]",
+    "",
+    "## 📸 历史上的今天",
+    "```dataview",
+    'FROM "daily"',
+    "```",
+  ].join("\r\n");
+  assert.equal(editable(raw, 1)?.value, "- **old**\n- [[Book]]");
+  assert.equal(
+    replacePart(raw, 1, "- updated\n- [[Book]]"),
+    raw.replace("**old**", "updated"),
+  );
+  assert.equal(
+    replacePart(raw, 0, "new"),
+    raw.replace("## 📝", "new\r\n\r\n## 📝"),
+  );
+  assert.deepEqual(previewSections(raw), ["", "- **old**\r\n- [[Book]]", ""]);
+  assert(!readable(raw).includes("FROM"));
+  assert.throws(() => replacePart(raw + "\n## 每日碎碎念", 1, "test"));
+});

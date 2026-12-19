@@ -1,5 +1,7 @@
 import {
   ItemView,
+  Component,
+  MarkdownRenderer,
   WorkspaceLeaf,
   setIcon,
   Menu,
@@ -8,7 +10,17 @@ import {
   Notice,
 } from "obsidian";
 import type DailyFolio from "./main";
-import { day, dateOf, shift, pad, valid, range } from "./core";
+import {
+  readable,
+  previewSections,
+  editable,
+  day,
+  dateOf,
+  shift,
+  pad,
+  valid,
+  range,
+} from "./core";
 export const TYPE = "daily-folio";
 export const themes: Record<string, string> = {
   mist: "雾蓝",
@@ -99,6 +111,9 @@ export class Folio extends ItemView {
   }
   async onClose() {
     this.ready = false;
+    this.endEdit();
+    this.closeHover();
+    this.clearCards();
     cancelAnimationFrame(this.frame);
     this.contentEl.empty();
   }
@@ -172,7 +187,6 @@ export class Folio extends ItemView {
       },
       "palette",
     );
-    button(t, "记一笔", () => this.p.compose(day(), 1), "plus", "active label");
   }
   private position() {
     const r = this.toolbar.getBoundingClientRect();
@@ -300,37 +314,9 @@ export class Folio extends ItemView {
       b.empty();
       b.title = d + " · " + n + " 字符";
     }
-    const prev = this.earlier(this.selected);
-    const memory = button(
-      a,
-      "历史上的今天",
-      () => this.history(this.selected),
-      "",
-      "df-memory",
-    );
-    const src = prev[0] && rows.get(prev[0])?.photo;
-    if (src) {
-      const file = this.app.metadataCache.getFirstLinkpathDest(
-        src,
-        paths.get(prev[0])!,
-      );
-      if (file) {
-        memory.addClass("df-photo");
-        memory.createEl("img", {
-          attr: {
-            src: this.app.vault.getResourcePath(file),
-            loading: "lazy",
-            alt: "",
-          },
-        });
-      }
-    }
-    memory.createEl("strong", { text: prev[0] || "那年今日" });
-    memory.createEl("span", {
-      text: prev.length
-        ? this.text(prev[0]) || "打开原文"
-        : "这一天还没有往年记录",
-    });
+    const memory = a.createDiv({ cls: "df-card df-years" });
+    memory.createEl("b", { text: "历史上的今天 · " + this.selected.slice(5) });
+    this.years(memory, this.selected);
     const counts = a.createDiv({ cls: "df-card" });
     counts.createEl("b", { text: m + " · 月度片段" });
     labels.forEach((s, i) => {
@@ -375,20 +361,242 @@ export class Folio extends ItemView {
   private text(d: string) {
     return this.p.catalog.rows.get(d)?.parts.filter(Boolean).join("　") || "";
   }
+  private expanded = "";
+  private active?: { d: string; el: HTMLElement; area: HTMLTextAreaElement };
+  private pendingEdit = 0;
+  private popup?: HTMLElement;
+  private hoverTimer?: number;
+  private hoverRender?: Component;
+  private cards = new Map<
+    string,
+    { el: HTMLElement; owner: Component; signature: string }
+  >();
+  private clearCards() {
+    for (const card of this.cards.values()) {
+      card.owner.unload();
+      card.el.remove();
+    }
+    this.cards.clear();
+  }
+  private closeHover() {
+    window.clearTimeout(this.hoverTimer);
+    this.popup?.remove();
+    this.popup = undefined;
+    this.hoverRender?.unload();
+    this.hoverRender = undefined;
+  }
+  private laterClose() {
+    window.clearTimeout(this.hoverTimer);
+    this.hoverTimer = window.setTimeout(() => this.closeHover(), 260);
+  }
+  private async markdown(
+    host: HTMLElement,
+    md: string,
+    path: string,
+    owner: Component,
+  ) {
+    host.addClass("df-md");
+    host.addClass("markdown-rendered");
+    try {
+      await MarkdownRenderer.render(this.app, md, host, path, owner);
+    } catch {
+      host.textContent = "预览不可用，请打开原文";
+    }
+  }
+  private years(host: HTMLElement, d: string, exit?: () => void) {
+    const dates = this.earlier(d);
+    if (!dates.length) host.createEl("p", { text: "这一天还没有往年记录" });
+    for (const k of dates) {
+      const b = button(
+        host,
+        k,
+        () => {
+          this.closeHover();
+          exit?.();
+          this.go(k);
+        },
+        "calendar-days",
+        "label df-year",
+      );
+      b.removeAttribute("title");
+      const show = () => {
+        this.closeHover();
+        this.hoverTimer = window.setTimeout(async () => {
+          if (!b.isConnected) return;
+          const doc = b.ownerDocument;
+          const pop = (this.popup = doc.body.createDiv({ cls: "df df-hover" }));
+          pop.dataset.theme = this.p.opts.theme;
+          pop.createEl("strong", { text: k });
+          pop.onmouseenter = () => window.clearTimeout(this.hoverTimer);
+          pop.onmouseleave = () => this.laterClose();
+          const content = pop.createDiv();
+          const r = b.getBoundingClientRect(),
+            w = doc.documentElement.clientWidth,
+            h = doc.documentElement.clientHeight;
+          pop.style.left =
+            Math.max(
+              8,
+              Math.min(
+                w - pop.offsetWidth - 8,
+                r.right + 6 + pop.offsetWidth < w
+                  ? r.right + 6
+                  : r.left - pop.offsetWidth - 6,
+              ),
+            ) + "px";
+          pop.style.top =
+            Math.max(8, Math.min(h - Math.min(550, h * 0.7) - 10, r.top - 36)) +
+            "px";
+          const path = this.p.catalog.paths.get(k)!,
+            file = this.app.vault.getAbstractFileByPath(path);
+          const owner = (this.hoverRender = new Component());
+          owner.load();
+          try {
+            if (!(file instanceof TFile)) throw Error();
+            const raw = await this.app.vault.cachedRead(file);
+            if (pop !== this.popup) return;
+            await this.markdown(
+              content,
+              readable(raw) || "暂无正文",
+              path,
+              owner,
+            );
+          } catch {
+            content.textContent = "无法读取日记";
+          }
+        }, 160);
+      };
+      b.onmouseenter = show;
+      b.onfocus = show;
+      b.onmouseleave = () => this.laterClose();
+      b.onblur = () => this.laterClose();
+      b.onkeydown = (e) => {
+        if (e.key === "Escape") this.closeHover();
+      };
+    }
+  }
   history(d: string) {
     const m = new Modal(this.app);
     m.setTitle("历史上的今天 · " + d.slice(5));
-    const matches = this.earlier(d);
-    if (!matches.length)
-      m.contentEl.createEl("p", { text: "这一天还没有往年记录" });
-    for (const k of matches) {
-      button(m.contentEl, k, () => {
-        m.close();
-        this.go(k);
-      });
-      m.contentEl.createEl("p", { text: this.text(k) });
-    }
+    m.contentEl.addClass("df");
+    m.contentEl.dataset.theme = this.p.opts.theme;
+    this.years(m.contentEl, d, () => m.close());
+    m.onClose = () => this.closeHover();
     m.open();
+  }
+  writeToday() {
+    this.go(day());
+    void this.edit(day(), 1);
+  }
+  private endEdit() {
+    ++this.pendingEdit;
+    this.active?.el.remove();
+    this.active = undefined;
+    this.slice = "";
+  }
+  private async edit(d: string, i: number) {
+    if (this.active?.d === d) {
+      this.active.area.focus();
+      return;
+    }
+    const token = ++this.pendingEdit;
+    const folder = this.p.opts.folder,
+      path = folder + "/" + d + ".md",
+      draft = "daily-folio-inline:" + path + ":" + i;
+    const file = this.app.vault.getAbstractFileByPath(path);
+    try {
+      const base =
+        file instanceof TFile ? await this.app.vault.read(file) : null;
+      if (
+        !this.ready ||
+        token !== this.pendingEdit ||
+        this.mode ||
+        !this.data.includes(d)
+      )
+        return;
+      const initial = base === null ? "" : editable(base, i)?.value || "";
+      const saved = this.app.loadLocalStorage(draft);
+      this.endEdit();
+      this.expanded = "";
+      const el = this.canvas.createDiv({ cls: "df-entry df-edit" });
+      const head = el.createDiv({ cls: "df-head" });
+      head.createEl("b", { text: d + " · " + (i === 2 ? "正文" : labels[i]) });
+      head.createDiv({ cls: "df-spacer" });
+      const area = el.createEl("textarea", {
+        cls: "df-inline",
+        placeholder:
+          i === 1 && this.p.opts.prompt
+            ? this.p.opts.prompt
+            : "在这里写下 Markdown…",
+      });
+      const hint = el.createEl("small", {
+        text: "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
+      });
+      const conflict = saved && saved.initial !== initial;
+      area.value = saved?.text ?? initial;
+      if (conflict)
+        hint.textContent = "原文已变化，旧草稿仅供复制。丢弃草稿后重新编辑。";
+      else if (saved) hint.textContent = "已恢复本机草稿";
+      this.active = { d, el, area };
+      const finish = () => {
+        if (this.active?.el === el) {
+          this.endEdit();
+          this.update();
+        }
+      };
+      const discard = button(head, "取消", () => {
+        this.app.saveLocalStorage(draft, null);
+        finish();
+      });
+      discard.title = "取消编辑并丢弃此草稿";
+      const save = button(
+        head,
+        "保存",
+        async () => {
+          if (save.disabled) return;
+          if (area.value === initial) {
+            finish();
+            return;
+          }
+          save.disabled = discard.disabled = area.disabled = true;
+          try {
+            await this.p.write(d, i, area.value, folder, base, true);
+            if (this.app.loadLocalStorage(draft)?.text === area.value)
+              this.app.saveLocalStorage(draft, null);
+            finish();
+          } catch (err) {
+            new Notice(String(err), 8000);
+          } finally {
+            save.disabled = discard.disabled = area.disabled = false;
+          }
+        },
+        "",
+        "active",
+      );
+      save.disabled = !!conflict;
+      area.readOnly = !!conflict;
+      area.oninput = () =>
+        this.app.saveLocalStorage(
+          draft,
+          area.value === initial ? null : { initial, text: area.value },
+        );
+      area.onkeydown = (e) => {
+        if (e.isComposing) return;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          finish();
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          save.click();
+        }
+      };
+      this.paint();
+      area.focus({ preventScroll: true });
+      area.setSelectionRange(area.value.length, area.value.length);
+      el.scrollIntoView({ block: "nearest" });
+    } catch (e) {
+      new Notice(String(e));
+    }
   }
   private async original(d: string) {
     const f = this.app.vault.getAbstractFileByPath(
@@ -435,7 +643,7 @@ export class Folio extends ItemView {
     this.calendar();
     this.stats();
     this.size =
-      this.mode === 1 ? 64 : this.mode === 2 ? 182 : this.compact ? 206 : 184;
+      this.mode === 1 ? 64 : this.mode === 2 ? 182 : this.compact ? 264 : 246;
     const cols = this.mode === 2 ? 2 : 1;
     this.canvas.style.height =
       Math.max(1, Math.ceil(this.data.length / cols)) * this.size + "px";
@@ -454,96 +662,150 @@ export class Folio extends ItemView {
     this.paint();
   }
   private paint() {
-    if (!this.ready || this.mode === 3) return;
-    const top = this.scroll.scrollTop - this.cal.offsetHeight;
+    if (!this.ready) return;
+    if (this.mode || !this.data.includes(this.expanded)) this.expanded = "";
+    const index = this.data.indexOf(this.active?.d || this.expanded);
+    if (this.active && (this.mode !== 0 || index < 0)) this.endEdit();
+    if (this.mode === 3) {
+      this.clearCards();
+      this.slice = "";
+      return;
+    }
     const cols = this.mode === 2 ? 2 : 1;
+    const extra = this.active ? 156 : this.expanded ? 320 : 0;
+    if (this.active) {
+      this.active.el.style.top = index * this.size + "px";
+      this.active.el.style.height = this.size + extra + "px";
+    }
+    const n = Math.ceil(this.data.length / cols);
+    this.canvas.style.height = Math.max(1, n) * this.size + extra + "px";
+    const top = this.scroll.scrollTop - this.cal.offsetHeight;
     const [start, end] = range(
-      top,
-      this.scroll.clientHeight,
+      top > index * this.size ? top - extra : top,
+      this.scroll.clientHeight + extra,
       this.size,
-      Math.ceil(this.data.length / cols),
+      n,
     );
-
     const slice = start + ":" + end;
     if (this.slice === slice) return;
     this.slice = slice;
-    this.canvas.empty();
-    if (!this.data.length) this.canvas.createEl("p", { text: "暂无匹配记录" });
+    this.canvas.querySelector(".df-empty")?.remove();
+    if (!this.data.length)
+      this.canvas.createEl("p", { cls: "df-empty", text: "暂无匹配记录" });
+    const keep = new Set<string>();
     for (
       let j = start * cols;
       j < Math.min(end * cols, this.data.length);
       j++
     ) {
-      const d = this.data[j],
-        summary = this.p.catalog.rows.get(d),
-        exists = this.p.catalog.paths.has(d);
-      const row = this.canvas.createDiv({
-        cls: "df-entry df-mode" + this.mode,
-      });
-      row.style.top = Math.floor(j / cols) * this.size + "px";
-      row.style.height = this.size + "px";
-      if (cols === 2) row.style.left = j % 2 ? "50%" : "0";
-      const open = () => {
-        if (this.mode) this.go(d);
-        else if (exists) void this.original(d);
-        else this.p.compose(d, 1);
-      };
-      const line = row.createDiv({ cls: "df-head" });
-      button(line, d + (d === day() ? " · 今天" : ""), open, "", "df-date");
-      line.createDiv({ cls: "df-spacer" });
-      if (!this.mode) {
-        button(line, "那年今日", () => this.history(d), "history");
-        if (exists) button(line, "打开原文编辑", open, "pencil");
-      }
-      if (this.mode === 2 && summary?.photo) {
-        const photo = this.app.metadataCache.getFirstLinkpathDest(
-          summary.photo,
-          this.p.catalog.paths.get(d)!,
-        );
-        if (photo)
-          row.createEl("img", {
-            attr: {
-              src: this.app.vault.getResourcePath(photo),
-              loading: "lazy",
-              alt: "",
-            },
-          });
-      }
-      if (this.mode) {
-        button(row, this.text(d) || "查看日记", open, "", "df-preview");
-        continue;
-      }
-      if (!summary?.count) {
-        const quick = row.createDiv({ cls: "df-quick" });
-        for (let i = 0; i < 2; i++)
-          button(
-            quick,
-            labels[i],
-            () => this.p.compose(d, i),
-            i ? "pencil-line" : "book-open",
-            "label",
-          );
-        row.createEl("small", {
-          text: exists ? "打开原文查看完整内容" : "尚未落笔 · 保存后创建文件",
+      const d = this.data[j];
+      if (d === this.active?.d) continue;
+      keep.add(d);
+      const summary = this.p.catalog.rows.get(d);
+      const signature = [
+        this.mode,
+        this.filter,
+        this.p.opts.folder,
+        summary?.stamp,
+        this.expanded === d,
+        this.p.catalog.paths.has(d),
+        this.lastDay,
+      ].join("/");
+      let card = this.cards.get(d);
+      if (!card || card.signature !== signature) {
+        card?.owner.unload();
+        card?.el.remove();
+        const el = this.canvas.createDiv({
+          cls: "df-entry df-mode" + this.mode,
         });
+        const owner = new Component();
+        owner.load();
+        card = { el, owner, signature };
+        this.cards.set(d, card);
+        void this.renderDay(d, el, owner).catch(() => {
+          el.createEl("small", { text: "预览不可用，请打开原文" });
+        });
+      }
+      card.el.style.top =
+        Math.floor(j / cols) * this.size + (j > index ? extra : 0) + "px";
+      card.el.toggleClass("df-expanded", this.expanded === d);
+      card.el.style.height =
+        this.size + (this.expanded === d ? extra : 0) + "px";
+      if (cols === 2) card.el.style.left = j % 2 ? "50%" : "0";
+    }
+    for (const [d, card] of this.cards)
+      if (!keep.has(d)) {
+        card.el.remove();
+        card.owner.unload();
+        this.cards.delete(d);
+      }
+  }
+  private async renderDay(d: string, row: HTMLElement, owner: Component) {
+    const path = this.p.catalog.paths.get(d);
+    const mode = this.mode;
+    const open = () =>
+      mode ? this.go(d) : path ? void this.original(d) : void this.edit(d, 1);
+    const line = row.createDiv({ cls: "df-head" });
+    button(line, d + (d === day() ? " · 今天" : ""), open, "", "df-date");
+    line.createDiv({ cls: "df-spacer" });
+    if (!mode) {
+      if (path)
+        button(
+          line,
+          this.expanded === d ? "收起" : "展开全文",
+          () => {
+            this.expanded = this.expanded === d ? "" : d;
+            this.endEdit();
+            this.paint();
+          },
+          this.expanded === d ? "chevrons-up" : "chevrons-down",
+        );
+      button(line, "那年今日", () => this.history(d), "history");
+      if (path) button(line, "在新标签页打开原文", open, "file-text");
+    }
+    const file = path && this.app.vault.getAbstractFileByPath(path);
+    const raw =
+      file instanceof TFile ? await this.app.vault.cachedRead(file) : "";
+    if (row.parentElement !== this.canvas) return;
+    const parts = previewSections(raw);
+    if (mode) {
+      const md = parts.filter(Boolean).join("\n\n");
+      const preview = row.createDiv({ cls: "df-excerpt" });
+      preview.tabIndex = 0;
+      preview.onclick = (e) => {
+        if (!(e.target as HTMLElement).closest("a")) open();
+      };
+      preview.onkeydown = (e) => {
+        if (e.key === "Enter") open();
+      };
+      await this.markdown(preview, md || "查看日记", path || "", owner);
+      return;
+    }
+    if (!path) row.createEl("small", { text: "尚未落笔 · 保存后创建文件" });
+    for (let i = 0; i < 3; i++) {
+      const text = parts[i];
+      if ((this.filter >= 0 && i !== this.filter) || (i === 2 && !text))
         continue;
-      }
-      for (let i = 0; i < 3; i++) {
-        const text = summary?.parts[i];
-        if ((this.filter >= 0 && i !== this.filter) || (i === 2 && !text))
-          continue;
-        const part = row.createDiv({ cls: "df-part" });
-        if (i < 2)
-          button(
-            part,
-            labels[i],
-            () => this.p.compose(d, i),
-            i ? "pencil-line" : "book-open",
-            "label",
-          );
-        if (text) button(part, text, open, "", "df-preview");
-        else if (i < 2) button(part, "＋", () => this.p.compose(d, i));
-      }
+      const part = row.createDiv({ cls: "df-part" });
+      const edit = () => void this.edit(d, i);
+      if (i < 2)
+        button(part, labels[i], edit, i ? "pencil-line" : "book-open", "label");
+      const body = part.createDiv({ cls: "df-body" });
+      body.tabIndex = 0;
+      body.setAttribute("aria-label", "编辑" + labels[i]);
+      body.onclick = (e) => {
+        if (
+          (e.target as HTMLElement).closest("a,button,input,video,audio") ||
+          body.ownerDocument.getSelection()?.isCollapsed === false
+        )
+          return;
+        edit();
+      };
+      body.onkeydown = (e) => {
+        if (e.key === "Enter" && e.target === body) edit();
+      };
+      if (text) void this.markdown(body, text, path || "", owner);
+      else body.createEl("small", { text: "点击写入…" });
     }
   }
 }

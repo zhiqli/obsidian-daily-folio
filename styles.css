@@ -202,8 +202,7 @@
   scrollbar-width: thin;
 }
 .df-reader,
-.df-card,
-.df button.df-memory {
+.df-card {
   background: var(--paper);
   border-radius: 18px;
   box-shadow: 0 2px 9px #10132906;
@@ -221,8 +220,7 @@
 .df-numbers div + div {
   border-left: 1px solid var(--line);
 }
-.df-numbers strong,
-.df-memory strong {
+.df-numbers strong {
   display: block;
   font:
     500 25px "Avenir Next",
@@ -255,21 +253,10 @@
 .df .df-heat button:hover {
   outline: 1px solid var(--blue);
 }
-.df button.df-memory,
 .df button.df-metric {
   display: block;
   width: 100%;
   text-align: left;
-}
-.df button.df-memory,
-.df button.df-memory:hover {
-  padding: 20px;
-  margin-bottom: 16px;
-  color: var(--onprimary);
-  background: linear-gradient(155deg, var(--primary) 35%, var(--mark));
-}
-.df-memory strong {
-  margin: 12px 0 4px;
 }
 .df button.df-metric {
   padding: 10px 0;
@@ -370,13 +357,6 @@
   background: var(--warm);
   color: var(--bronze);
 }
-.df button.df-preview {
-  display: block;
-  text-align: left;
-  font-size: 15px;
-  padding: 6px 5px;
-  max-width: 100%;
-}
 .df-mode1 {
   display: flex;
   align-items: center;
@@ -402,16 +382,6 @@
   display: block;
   border-radius: 8px;
 }
-.df .df-mode2 button.df-preview {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  padding: 0;
-}
-.df .df-mode2 img + button.df-preview {
-  -webkit-line-clamp: 1;
-}
 .df-alone .df-layout,
 .df-insight .df-layout {
   grid-template-columns: minmax(0, 1fr);
@@ -429,28 +399,12 @@
 .df[data-theme="vellum"] :is(.df-card, .df-reader) {
   border-radius: 9px;
 }
-.df:is([data-theme="vellum"], [data-theme="ember"]) .df-preview {
-  font:
-    17px/1.65 "Songti SC",
-    serif;
-}
 .df[data-theme="grove"] :is(.df-month, .df-heat) button.df-btn {
   border-radius: 50%;
 }
-.df-input,
-.df-search,
-.df-original {
+.df-search {
   width: 100%;
   margin: 12px 0;
-}
-.df-input {
-  min-height: 180px;
-  resize: vertical;
-}
-.df-original {
-  max-height: 28vh;
-  overflow: auto;
-  white-space: pre-wrap;
 }
 @container (max-width:600px) {
   .df-layout {
@@ -516,53 +470,6 @@
 .df .df-month-title:focus-within {
   outline: 2px solid var(--mark);
 }
-.df-quick {
-  display: flex;
-  gap: 10px;
-  margin: 12px 0;
-}
-.df .df-quick .df-btn {
-  background: var(--soft);
-  color: var(--blue);
-  flex: 1;
-  padding: 12px 4px;
-}
-.df .df-quick .df-btn + button {
-  background: var(--warm);
-  color: var(--bronze);
-}
-.df button.df-photo {
-  position: relative;
-  isolation: isolate;
-  color: white;
-  min-height: 175px;
-}
-.df-photo img,
-.df-photo:before {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  z-index: -2;
-}
-.df-photo:before {
-  content: "";
-  background: linear-gradient(0deg, #081425c9, #08142555);
-  z-index: -1;
-}
-.df .df-memory span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.df .df-part .df-preview {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
-  overflow-wrap: anywhere;
-}
 @container (max-width:450px) {
   .df .df-month-title {
     font-size: 21px;
@@ -573,7 +480,148 @@
   .df .df-toolbar button.df-btn {
     padding: 5px;
   }
-  .df .df-quick .df-btn {
-    font-size: 12px;
-  }
+}
+.df button.df-year {
+  display: flex;
+  width: 100%;
+  margin-top: 9px;
+  justify-content: flex-start;
+  color: var(--blue);
+  background: var(--soft);
+  padding: 10px 14px;
+}
+.df-hover {
+  position: fixed;
+  z-index: calc(var(--layer-modal, 800) + 20);
+  background: var(--paper);
+  color: var(--ink);
+  width: min(490px, calc(100vw - 16px));
+  max-height: min(550px, 70vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 12px 50px #071d3f38;
+  padding: 20px 24px;
+  user-select: text;
+}
+.df-hover strong {
+  font-size: 17px;
+}
+.df .df-md {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.65;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.df .df-md a {
+  color: var(--blue);
+}
+.df .df-md :is(p, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 0.4em;
+}
+.df .df-md :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+.df .df-md :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.08em;
+  color: var(--ink);
+}
+.df .df-md :is(code, pre) {
+  color: var(--ink);
+  background: var(--soft);
+}
+.df .df-md img {
+  max-width: 100%;
+  height: auto;
+}
+.df .df-md input[type="checkbox"] {
+  pointer-events: none;
+}
+.df .df-body,
+.df .df-excerpt {
+  cursor: text;
+  flex: 1;
+  min-width: 0;
+  max-height: 51px;
+  overflow: hidden;
+  padding: 0 5px;
+  border-radius: 6px;
+}
+.df .df-body:hover,
+.df .df-body:focus-visible {
+  background: var(--soft);
+}
+.df .df-body {
+  min-height: 32px;
+}
+.df .df-part {
+  align-items: flex-start;
+  min-height: 40px;
+}
+.df .df-part .df-body img {
+  height: 48px;
+  width: auto;
+}
+.df .df-mode1 .df-excerpt {
+  cursor: pointer;
+  max-height: 26px;
+}
+.df .df-mode2 .df-excerpt {
+  cursor: pointer;
+  max-height: 112px;
+}
+.df .df-mode2 .df-excerpt img {
+  height: 102px;
+  width: 100%;
+  object-fit: cover;
+}
+.df .df-entry.df-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.df textarea.df-inline {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  resize: none;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--mark);
+  border-radius: 12px;
+  padding: 14px;
+  font: 16px/1.7 var(--font-text);
+  user-select: text;
+}
+.df .df-edit button {
+  flex-shrink: 0;
+}
+.df .df-edit b {
+  font-size: 13px;
+}
+.df:is([data-theme="vellum"], [data-theme="ember"]) .df-md {
+  font-family: "Songti SC", serif;
+}
+
+.df-entry.df-expanded {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.df .df-expanded .df-body {
+  max-height: none;
+}
+.df .df-expanded .df-part .df-body img {
+  height: auto;
+}
+.df .df-expanded .df-head {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  z-index: 1;
+}
+.df .df-body .list-bullet:after {
+  background-color: var(--sub);
 }

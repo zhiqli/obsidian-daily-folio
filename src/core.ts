@@ -157,3 +157,76 @@ export function range(top: number, height: number, size: number, n: number) {
     Math.min(n, Math.ceil((Math.max(0, top) + height) / size) + 3),
   ];
 }
+
+// Only the selected slice is replaced. Preserve the template and surrounding bytes.
+export function editable(raw: string, i: number) {
+  const { lines, unsafe } = scan(raw);
+  if (unsafe) throw Error("模板或代码块未闭合，请打开原文编辑");
+  const headers = lines.filter((l) => l.heading);
+  const hits = headers.filter((l) => l.section === i);
+  if (i < 2 && hits.length > 1) throw Error("存在重复栏目，请打开原文编辑");
+  if (i < 2 && !hits.length) return null;
+  let start = i === 2 ? metadataEnd(raw) : hits[0].end;
+  const limit =
+    i === 2
+      ? raw.length
+      : (headers.find((h) => h.index >= start)?.index ?? raw.length);
+  const part = raw.slice(start, limit);
+  const leading =
+    part.match(
+      /^(?:[ \t]*\r?\n)*(?:>\s*\[!warning\][^\n]*情绪稳定[^\n]*\n)?(?:[ \t]*\r?\n)*/,
+    )?.[0] || "";
+  start += leading.length;
+  const value = raw.slice(start, limit).replace(/(?:\r?\n)+$/, "");
+  return {
+    start,
+    end: start + value.length,
+    value: value.replace(/\r\n/g, "\n"),
+  };
+}
+export function replacePart(raw: string, i: number, text: string) {
+  const slot = editable(raw, i);
+  if (!slot) return append(raw, i, text);
+  const nl = raw.includes("\r\n") ? "\r\n" : "\n";
+  const before = raw.slice(0, slot.start),
+    after = raw.slice(slot.end);
+  return (
+    before +
+    (before && !before.endsWith("\n") ? nl : "") +
+    text.replace(/\r?\n/g, nl) +
+    (after && !after.startsWith(nl) ? nl + nl : "") +
+    after
+  );
+}
+function metadataEnd(raw: string) {
+  const meta = raw.match(
+    /^---[ \t]*\r?\n[\s\S]*?^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m,
+  );
+  return meta?.index === 0 ? meta[0].length : 0;
+}
+export function readable(raw: string) {
+  return raw
+    .slice(metadataEnd(raw))
+    .replace(/^---[ \t]*\r?\n/, "")
+    .replace(
+      /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
+      "",
+    )
+    .replace(/^今天是.*dateformat.*那年今日.*$/gm, "")
+    .replace(/^##\s*(?:📸\s*)?历史上的今天\s*$/gm, "")
+    .replace(/^>\s*\[!warning\].*情绪稳定.*$/gm, "")
+    .trim();
+}
+export function previewSections(raw: string) {
+  const heads = scan(raw).lines.filter((l) => l.heading);
+  const parts = ["", "", ""];
+  let offset = 0,
+    i = 2;
+  for (const h of heads) {
+    parts[i] += raw.slice(offset, h.index);
+    i = h.section < 0 ? 2 : h.section;
+    offset = i === 2 ? h.index : h.end;
+  }
+  parts[i] += raw.slice(offset);
+  return parts.map(readable);
+}

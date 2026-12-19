@@ -16,7 +16,7 @@ import {
   checkFolder,
   day,
   template,
-  titles,
+  replacePart,
   valid,
 } from "./core";
 import { Folio, TYPE, themes } from "./view";
@@ -56,7 +56,7 @@ export default class DailyFolio extends Plugin {
     this.addCommand({
       id: "today",
       name: "写今天",
-      callback: () => this.compose(day(), 1),
+      callback: () => void this.open().then((v) => v?.writeToday()),
     });
     this.addCommand({
       id: "history",
@@ -124,15 +124,13 @@ export default class DailyFolio extends Plugin {
     await w.revealLeaf(leaf);
     if (leaf.view instanceof Folio) return leaf.view;
   }
-  compose(d: string, i: number) {
-    if (valid(d)) new Write(this.app, this, d, i).open();
-  }
   async write(
     d: string,
     i: number,
     text: string,
     folder: string,
     base: string | null,
+    replace = false,
   ) {
     if (
       !valid(d) ||
@@ -152,7 +150,9 @@ export default class DailyFolio extends Plugin {
         await v.process(f, (raw) => {
           if (raw !== base)
             throw Error("原文已变化。草稿已保留，请先核对原文再重新打开草稿。");
-          return (written = append(raw, i, text));
+          return (written = replace
+            ? replacePart(raw, i, text)
+            : append(raw, i, text));
         });
       } else {
         if (f || base !== null) throw Error("文件状态已改变，请重新打开草稿");
@@ -223,74 +223,6 @@ export default class DailyFolio extends Plugin {
     this.catalog.close();
     window.clearTimeout(this.redraw);
     window.clearTimeout(this.schedule);
-  }
-}
-class Write extends Modal {
-  constructor(
-    app: App,
-    private plugin: DailyFolio,
-    private d: string,
-    private i: number,
-  ) {
-    super(app);
-  }
-  async onOpen() {
-    const { plugin: p, d, i, app, contentEl: c } = this;
-    const folder = p.opts.folder,
-      path = folder + "/" + d + ".md",
-      id = "daily-folio-draft:" + path + ":" + i;
-    this.setTitle(d + " · " + titles[i]);
-    const f = app.vault.getAbstractFileByPath(path);
-    let base: string | null = null;
-    try {
-      if (f instanceof TFile) base = await app.vault.read(f);
-    } catch {
-      new Notice("无法读取原文");
-      this.close();
-      return;
-    }
-    if (base !== null) {
-      const details = c.createEl("details");
-      details.createEl("summary", { text: "追加至已有文件 · 查看原文" });
-      details.createEl("pre", { text: base, cls: "df-original" });
-    } else c.createEl("small", { text: "保存后才创建 " + path });
-    if (p.opts.prompt && i === 1) c.createEl("p", { text: p.opts.prompt });
-    const area = c.createEl("textarea", {
-      cls: "df-input",
-      placeholder: "写点什么…",
-    });
-    area.value = app.loadLocalStorage(id) || "";
-    area.oninput = () => app.saveLocalStorage(id, area.value || null);
-    const actions = c.createDiv({ cls: "modal-button-container" });
-    const discard = actions.createEl("button", { text: "丢弃草稿" });
-    discard.onclick = () => {
-      app.saveLocalStorage(id, null);
-      this.close();
-    };
-    const submit = actions.createEl("button", { text: "保存", cls: "mod-cta" });
-    const save = async () => {
-      if (submit.disabled) return;
-      submit.disabled = discard.disabled = area.disabled = true;
-      try {
-        await p.write(d, i, area.value, folder, base);
-        if (app.loadLocalStorage(id) === area.value)
-          app.saveLocalStorage(id, null);
-        this.close();
-        new Notice("已保存 " + d);
-      } catch (e) {
-        new Notice(String(e), 8000);
-      } finally {
-        submit.disabled = discard.disabled = area.disabled = false;
-      }
-    };
-    submit.onclick = save;
-    area.onkeydown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        void save();
-      }
-    };
-    area.focus();
   }
 }
 class Settings extends PluginSettingTab {

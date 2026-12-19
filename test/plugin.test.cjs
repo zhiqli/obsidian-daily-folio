@@ -59,7 +59,19 @@ class ItemView {
   }
   register() {}
 }
+el.scrollIntoView = () => {};
 const fake = {
+  Component: class {
+    load() {}
+    unload() {}
+  },
+  MarkdownRenderer: {
+    render(app, md, host, path) {
+      host.textContent = md;
+      host.dataset.source = path;
+    },
+  },
+
   Plugin,
   TFile,
   ItemView,
@@ -89,6 +101,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     getMarkdownFiles: () => [...files.keys()].map((k) => new TFile(k)),
     getAbstractFileByPath: (k) =>
       files.has(k) ? new TFile(k) : k === "daily" ? {} : null,
+    read: (f) => files.get(f.path),
     cachedRead: (f) => files.get(f.path),
     create: async (k, v) => {
       assert(!files.has(k));
@@ -140,7 +153,39 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.equal(files.get(path), raw);
   await p.write("2026-12-19", 0, "new", "daily", raw);
   assert(files.get(path).includes("new") && files.get(path).includes("test"));
+  v.go("2026-12-19");
+  await new Promise((r) => setTimeout(r, 20));
+  const body = c.querySelector('.df-body[data-source="daily/2026-12-19.md"]');
+  assert(body);
+  assert(!c.textContent.includes("记一笔"));
+  body.click();
+  await new Promise((r) => setTimeout(r, 10));
+  const area = c.querySelector("textarea");
+  assert.equal(area.value, "new");
+  area.value = "**edited**";
+  area.oninput();
+  v.update();
+  assert.equal(c.querySelector("textarea"), area);
+  c.querySelector(".df-edit .active").click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert(
+    files.get(path).includes("**edited**") && !files.get(path).includes("new"),
+  );
+  assert(!c.querySelector("textarea"));
+  for (const year of [2024, 2025]) {
+    const k = year + "-12-19";
+    const pth = "daily/" + k + ".md";
+    files.set(pth, "Long ".repeat(400));
+    p.catalog.paths.set(k, pth);
+  }
+  v.update();
+  const history = c.querySelectorAll(".df-year");
+  assert.equal(history.length, 2);
+  history[0].onmouseenter();
+  await new Promise((r) => setTimeout(r, 200));
+  assert(window.document.querySelector(".df-hover").textContent.length > 1900);
   await v.onClose();
+  assert(!window.document.querySelector(".df-hover"));
   p.onunload();
   window.close();
 });
