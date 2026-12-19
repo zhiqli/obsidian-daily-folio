@@ -13,6 +13,7 @@ export class Catalog {
     private app: App,
     readonly folder: string,
     private notify: () => void,
+    private names: string[],
   ) {}
   async start() {
     const files = this.app.vault.getMarkdownFiles();
@@ -76,7 +77,14 @@ export class Catalog {
     if (!path || this.closed) return;
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!(f instanceof TFile)) return;
-    const stamp = f.stat.mtime + ":" + f.stat.size + ":" + f.stat.ctime;
+    const stamp =
+      JSON.stringify(this.names) +
+      ":" +
+      f.stat.mtime +
+      ":" +
+      f.stat.size +
+      ":" +
+      f.stat.ctime;
     const rev = this.generation.get(d);
     const current = () => !this.closed && rev === this.generation.get(d);
     try {
@@ -93,7 +101,7 @@ export class Catalog {
       if (!row || row.stamp !== stamp) {
         const raw = await this.app.vault.cachedRead(f);
         if (!current()) return;
-        row = { ...summarize(raw), stamp };
+        row = { ...summarize(raw, this.names), stamp };
         this.rows.set(d, row);
         this.store()?.put(row, d);
       } else this.rows.set(d, row);

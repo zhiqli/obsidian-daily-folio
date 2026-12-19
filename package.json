@@ -1,6 +1,6 @@
 {
   "name": "daily-folio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && esbuild src/main.ts --bundle --external:obsidian --external:node:* --platform=node --target=es2020 --format=cjs --outfile=main.js",

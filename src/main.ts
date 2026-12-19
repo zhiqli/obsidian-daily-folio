@@ -12,7 +12,11 @@ import {
 import { Catalog } from "./catalog";
 import {
   append,
-  builtin,
+  builtinFor,
+  defaults as basic,
+  sectionsOf,
+  inferSections,
+  key,
   checkFolder,
   day,
   template,
@@ -22,6 +26,7 @@ import {
 import { Folio, TYPE, themes } from "./view";
 import { git, identity, Repo, sync } from "./git";
 const defaults = {
+  sections: basic,
   folder: "daily",
   theme: "mist",
   startup: false,
@@ -41,16 +46,17 @@ export default class DailyFolio extends Plugin {
   private stopped = false;
   private writing = new Set<string>();
   async onload() {
+    const saved = this.app.loadLocalStorage("daily-folio-settings");
     this.opts = {
       ...defaults,
-      ...this.app.loadLocalStorage("daily-folio-settings"),
+      ...saved,
     };
     if (!checkFolder(this.opts.folder)) this.opts.folder = "daily";
     this.registerView(TYPE, (l) => new Folio(l, this));
-    this.addRibbonIcon("book-open", "打开日页", () => void this.open());
+    this.addRibbonIcon("calendar-heart", "打开拾日", () => void this.open());
     this.addCommand({
       id: "open",
-      name: "打开日页",
+      name: "打开拾日",
       callback: () => void this.open(),
     });
     this.addCommand({
@@ -64,13 +70,32 @@ export default class DailyFolio extends Plugin {
       callback: () => void this.open().then((v) => v?.history(day())),
     });
     this.addSettingTab(new Settings(this.app, this));
-    this.catalog = new Catalog(this.app, this.opts.folder, () =>
-      this.refresh(),
+    this.catalog = new Catalog(
+      this.app,
+      this.opts.folder,
+      () => this.refresh(),
+      this.opts.sections,
     );
     const vault = this.app.vault;
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return;
-      void this.catalog.start();
+      if (!saved?.sections) {
+        const recent = vault
+          .getMarkdownFiles()
+          .filter((f) => key(f.path, this.opts.folder))
+          .sort((a, b) => b.path.localeCompare(a.path))
+          .slice(0, 3);
+        const samples = recent.map(
+          (f) =>
+            this.app.metadataCache
+              ?.getFileCache?.(f)
+              ?.headings?.filter((h) => h.level === 2)
+              .map((h) => h.heading) || [],
+        );
+        this.opts.sections = inferSections(samples);
+        this.save();
+        this.reset();
+      } else void this.catalog.start();
       for (const event of ["create", "modify", "delete"] as const) {
         const callback = (f: { path: string }) =>
           this.catalog.change(f.path, event === "delete");
@@ -99,10 +124,38 @@ export default class DailyFolio extends Plugin {
   }
   reset() {
     this.catalog?.close();
-    this.catalog = new Catalog(this.app, this.opts.folder, () =>
-      this.refresh(),
+    this.catalog = new Catalog(
+      this.app,
+      this.opts.folder,
+      () => this.refresh(),
+      this.opts.sections,
     );
     void this.catalog.start();
+  }
+  configureSections() {
+    const m = new Modal(this.app);
+    m.setTitle("日记栏目");
+    m.contentEl.createEl("p", {
+      text: "每行一个二级标题，支持普通文字、表情和 [[双链]]。可增删或调整顺序。仅影响识别和新日记，不批量改写旧文件。",
+    });
+    const input = m.contentEl.createEl("textarea", { cls: "df-config" });
+    input.value = this.opts.sections.join("\n");
+    const save = m.contentEl.createEl("button", {
+      text: "应用栏目",
+      cls: "mod-cta",
+    });
+    save.onclick = () => {
+      try {
+        const list = sectionsOf(input.value);
+        this.opts.sections = list;
+        this.save();
+        this.reset();
+        m.close();
+      } catch (e) {
+        new Notice(String(e));
+      }
+    };
+    m.open();
   }
   save() {
     this.app.saveLocalStorage("daily-folio-settings", this.opts);
@@ -151,19 +204,19 @@ export default class DailyFolio extends Plugin {
           if (raw !== base)
             throw Error("原文已变化。草稿已保留，请先核对原文再重新打开草稿。");
           return (written = replace
-            ? replacePart(raw, i, text)
-            : append(raw, i, text));
+            ? replacePart(raw, i, text, this.opts.sections)
+            : append(raw, i, text, this.opts.sections));
         });
       } else {
         if (f || base !== null) throw Error("文件状态已改变，请重新打开草稿");
-        let raw = builtin;
+        let raw = builtinFor(this.opts.sections);
         if (this.opts.template) {
           const t = v.getAbstractFileByPath(this.opts.template);
           if (!(t instanceof TFile) || t.extension !== "md")
             throw Error("未找到模板");
           raw = await v.read(t);
         }
-        written = append(template(raw, d), i, text);
+        written = append(template(raw, d), i, text, this.opts.sections);
         if (!v.getAbstractFileByPath(folder)) await v.createFolder(folder);
         await v.create(path, written);
       }
@@ -235,9 +288,9 @@ class Settings extends PluginSettingTab {
   display() {
     const { containerEl: c, p } = this;
     c.empty();
-    new Setting(c).setName("日页 · Daily Folio").setHeading();
+    new Setting(c).setName("拾日 · Daily Folio").setHeading();
     new Setting(c)
-      .setName("启动时打开日页")
+      .setName("启动时打开拾日")
       .setDesc("只打开视图，不创建文件")
       .addToggle((t) =>
         t.setValue(p.opts.startup).onChange((v) => {
@@ -254,6 +307,12 @@ class Settings extends PluginSettingTab {
           p.save();
         }),
     );
+    new Setting(c)
+      .setName("日记栏目")
+      .setDesc("管理标题、顺序与新日记模板")
+      .addButton((b) =>
+        b.setButtonText("编辑栏目").onClick(() => p.configureSections()),
+      );
     let folder = p.opts.folder;
     new Setting(c)
       .setName("日记目录")
@@ -291,7 +350,7 @@ class Settings extends PluginSettingTab {
           }),
       );
     new Setting(c)
-      .setName("碎碎念提示")
+      .setName("写作提示")
       .setDesc("仅在写作时显示")
       .addText((t) =>
         t.setValue(p.opts.prompt).onChange((v) => {
@@ -342,7 +401,7 @@ class Settings extends PluginSettingTab {
             m.setTitle("允许将日记推送至此远端？");
             m.contentEl.createEl("p", { text: repo.url + " · " + repo.branch });
             m.contentEl.createEl("p", {
-              text: "仅推送日页写入的日期文件，包含完整正文。不会自动拉取或合并。",
+              text: "仅推送拾日写入的日期文件，包含完整正文。不会自动拉取或合并。",
             });
             m.contentEl.createEl("button", { text: "允许自动推送" }).onclick =
               () => {

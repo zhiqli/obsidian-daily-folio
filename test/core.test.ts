@@ -52,9 +52,9 @@ test("edit only selected body and preserve original whitespace, reminder and que
     "type: journal",
     "---",
     "---",
-    "## 📖 [[每日读了听了看了]]",
+    "## 📖 [[记录]]",
     "",
-    "## 📝 [[每日碎碎念]]",
+    "## 📝 [[随想]]",
     "> [!warning] 情绪稳定",
     "",
     "- **old**",
@@ -76,5 +76,38 @@ test("edit only selected body and preserve original whitespace, reminder and que
   );
   assert.deepEqual(previewSections(raw), ["", "- **old**\r\n- [[Book]]", ""]);
   assert(!readable(raw).includes("FROM"));
-  assert.throws(() => replacePart(raw + "\n## 每日碎碎念", 1, "test"));
+  assert.throws(() => replacePart(raw + "\n## 随想", 1, "test"));
+});
+import { sectionsOf, inferSections, builtinFor, rowAt } from "../src/core";
+test("personal headings are inferred from repeated local headings and fully configurable", () => {
+  const names = sectionsOf("## 📚 [[Books]]\nWork\nNotes");
+  assert.deepEqual(
+    inferSections([[...names, "📸 历史上的今天"], names, names]),
+    names,
+  );
+  const raw = append(
+    template(builtinFor(names), "2026-12-19"),
+    2,
+    "new",
+    names,
+  );
+  assert.deepEqual(previewSections(raw, names), ["", "", "new", ""]);
+  assert.deepEqual(summarize(raw, names).parts, ["", "", "new", ""]);
+  const edited = replacePart(raw, 0, "Book", names);
+  assert.equal(editable(edited, 0, names)?.value, "Book");
+  assert.equal(editable(edited, 2, names)?.value, "new");
+  assert(!edited.includes("碎碎念"));
+  assert.throws(() => sectionsOf("Books\n📚 [[Books]]"));
+});
+test("variable heights and rapid scrollbar jumps clamp to real rows", () => {
+  const offsets = [0];
+  for (let i = 0; i < 10000; i++)
+    offsets.push(offsets.at(-1)! + (i % 17 ? 170 : 4000));
+  for (let i = 0; i < 10000; i++) {
+    const j = (i * 7127) % 10000;
+    assert.equal(rowAt(offsets, offsets[j]), j);
+    assert.equal(rowAt(offsets, offsets[j + 1] - 0.1), j);
+  }
+  assert.equal(rowAt(offsets, Infinity), 9999);
+  assert.equal(rowAt(offsets, -5), 0);
 });

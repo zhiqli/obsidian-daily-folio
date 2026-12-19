@@ -8,6 +8,7 @@ const { window } = new JSDOM('<body><div class="view-content"></div></body>', {
 global.window = window;
 global.ResizeObserver = class {
   observe() {}
+  disconnect() {}
 };
 global.cancelAnimationFrame = () => {};
 const el = window.HTMLElement.prototype;
@@ -94,7 +95,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       "daily/" +
       new Date(Date.UTC(2026, 11, 18 - i)).toISOString().slice(0, 10) +
       ".md";
-    files.set(path, "## 📝 [[每日碎碎念]]\nA paragraph <script>test</script>");
+    files.set(path, "## 📝 [[随想]]\nA paragraph <script>test</script>");
   }
   const vault = {
     on() {},
@@ -184,6 +185,58 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   history[0].onmouseenter();
   await new Promise((r) => setTimeout(r, 200));
   assert(window.document.querySelector(".df-hover").textContent.length > 1900);
+  history[0].onmouseleave();
+  await new Promise((r) => setTimeout(r, 300));
+  assert(window.document.querySelector(".df-hover"));
+  window.document.body.dispatchEvent(
+    new window.Event("pointerdown", { bubbles: true }),
+  );
+  assert(!window.document.querySelector(".df-hover"));
+  const wiki = c.createEl("a", { cls: "internal-link" });
+  wiki.dataset.href = "Other";
+  p.app.metadataCache = {
+    getFirstLinkpathDest: (dest, source) =>
+      dest === "Other" ? new TFile("daily/2024-12-19.md") : null,
+  };
+  const md = fake.MarkdownRenderer.render;
+  fake.MarkdownRenderer.render = (_a, _m, h) => h.append(wiki);
+  const host = c.createDiv();
+  await v.markdown(host, "[[Other]]", "daily/2026-12-19.md", {});
+  fake.MarkdownRenderer.render = md;
+  wiki.onmouseenter();
+  await new Promise((r) => setTimeout(r, 200));
+  assert(
+    window.document.querySelector(".df-hover-body").textContent.length > 1900,
+  );
+  assert(!c.textContent.includes("月度片段"));
+  for (let i = 0; i < 15; i++) {
+    const prev = v.selected;
+    c.querySelector(".df-random").click();
+    assert.notEqual(prev, v.selected);
+  }
+  c.querySelector(".df-today").click();
+  assert.equal(v.selected, v.lastDay);
+  const reader = c.querySelector(".df-reader");
+  Object.defineProperty(reader, "clientHeight", { value: 800 });
+  for (const [j, d] of v.data.entries())
+    v.cells.set(d, j % 5 === 0 ? 1700 : 150);
+  v.rebuild();
+  for (const fraction of [0, 1, 0.1, 0.82, 0.15, 1, 0.6, 0.3, 0.99, 0]) {
+    reader.scrollTop = Math.floor(fraction * v.offsets.at(-1));
+    v.paint();
+    const cards = Array.from(c.querySelectorAll(".df-entry"));
+    assert(cards.length > 0 && cards.length < 16);
+    assert(
+      cards.some((el) => {
+        const i = v.data.indexOf(el.dataset.date);
+        return (
+          v.offsets[i] <= reader.scrollTop &&
+          v.offsets[i + 1] >= reader.scrollTop
+        );
+      }),
+    );
+    assert(cards.every((el) => !el.style.height));
+  }
   await v.onClose();
   assert(!window.document.querySelector(".df-hover"));
   p.onunload();

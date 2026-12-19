@@ -606,22 +606,76 @@
   font-family: "Songti SC", serif;
 }
 
-.df-entry.df-expanded {
+.df .df-mode0 .df-body {
+  max-height: none;
+  overflow: visible;
+  min-width: 0;
+}
+.df .df-mode0 .df-body img {
+  height: auto;
+  width: auto;
+  max-width: 100%;
+}
+.df .df-mode0 .df-body :is(pre, table) {
+  max-width: 100%;
+  overflow: auto;
+}
+.df .df-part .label {
+  max-width: 35%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.df .df-mode2 .df-excerpt {
+  height: calc(100% - 40px);
+  max-height: none;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  cursor: auto;
+  touch-action: pan-y;
 }
-.df .df-expanded .df-body {
-  max-height: none;
-}
-.df .df-expanded .df-part .df-body img {
+.df .df-mode2 .df-excerpt img {
   height: auto;
-}
-.df .df-expanded .df-head {
-  position: sticky;
-  top: 0;
-  background: var(--paper);
-  z-index: 1;
+  object-fit: contain;
 }
 .df .df-body .list-bullet:after {
   background-color: var(--sub);
+}
+.df-hover {
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  padding: 12px 18px;
+  overflow: hidden;
+}
+.df-hover .df-head {
+  flex: none;
+}
+.df-hover-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 4px;
+  scrollbar-width: thin;
+}
+.df-hover-body img {
+  max-width: 100%;
+}
+.df button.df-today {
+  font-weight: 600;
+  padding-left: 0;
+}
+.df button.df-random {
+  display: flex;
+  width: 100%;
+  margin: 10px 0;
+  justify-content: center;
+  background: var(--warm);
+  color: var(--bronze);
+}
+textarea.df-config {
+  display: block;
+  width: 100%;
+  min-height: 140px;
+  margin-bottom: 16px;
 }

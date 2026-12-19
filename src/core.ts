@@ -28,21 +28,54 @@ export function checkFolder(f: string) {
       )
   );
 }
-export const titles = ["每日读了听了看了", "每日碎碎念"];
-export const headings = ["## 📖 [[每日读了听了看了]]", "## 📝 [[每日碎碎念]]"];
-export const builtin = [
-  "---",
-  "type: 日记",
-  "date: {{date}}",
-  "weather:",
-  "---",
-  "",
-  headings[0],
-  "",
-  "",
-  headings[1],
-  "",
-].join("\n");
+export const defaults = ["记录", "随想"];
+export function label(s: string) {
+  return s
+    .trim()
+    .replace(/^##\s+/, "")
+    .replace(/^(?:\p{Extended_Pictographic}\uFE0F?\s*)+/u, "")
+    .replace(/^\[\[([^|\]]+)(?:\|[^\]]+)?\]\]$/, "$1")
+    .trim();
+}
+export function sectionsOf(input: string) {
+  const list = input
+    .split(/\r?\n/)
+    .map((s) => s.trim().replace(/^##\s+/, ""))
+    .filter(Boolean);
+  const names = list.map(label);
+  if (
+    !list.length ||
+    names.some((s) => !s || /^#|^历史上的今天$|<%|\{\{/.test(s)) ||
+    new Set(names).size !== list.length
+  )
+    throw Error("请填写不重复的二级标题，每行一个，不含脚本或历史上的今天");
+  return list;
+}
+export function inferSections(samples: string[][]) {
+  if (samples.length < 2) return defaults;
+  const common = samples[0].filter(
+    (h) =>
+      samples.every((list) => list.includes(h)) && label(h) !== "历史上的今天",
+  );
+  try {
+    return sectionsOf(common.join("\n"));
+  } catch {
+    return defaults;
+  }
+}
+export function builtinFor(names: string[]) {
+  return [
+    "---",
+    "type: 日记",
+    "date: {{date}}",
+    "weather:",
+    "---",
+    "",
+    ...names.map((s) => "## " + s + "\n"),
+    "",
+  ].join("\n");
+}
+export const builtin = builtinFor(defaults);
 export function template(raw: string, d: string) {
   if (
     !valid(d) ||
@@ -60,8 +93,9 @@ type Line = {
   section: number;
   heading: boolean;
 };
-function scan(raw: string) {
+function scan(raw: string, names = defaults) {
   const lines: Line[] = [];
+  const normalized = names.map(label);
   let yaml = false,
     fence = "",
     section = -1;
@@ -91,19 +125,20 @@ function scan(raw: string) {
     }
     const heading = /^#{1,2}\s/.test(m[0]);
     if (heading)
-      section = titles.findIndex(
-        (t) =>
-          text
-            .replace(/^##\s+(?:📖|📝)?\s*/, "")
-            .replace(/^\[\[(.*)\]\]$/, "$1") === t,
-      );
+      section = text.startsWith("## ") ? normalized.indexOf(label(text)) : -1;
     lines.push({ text, index, end: index + m[0].length, section, heading });
   }
   return { lines, unsafe: !!(yaml || fence) };
 }
-export function append(raw: string, section: number, input: string) {
+export function append(
+  raw: string,
+  section: number,
+  input: string,
+  names = defaults,
+) {
+  const headings = names.map((s) => "## " + s);
   if (!input.trim() || !headings[section]) throw Error("请输入内容");
-  const { lines, unsafe } = scan(raw);
+  const { lines, unsafe } = scan(raw, names);
   const targets = lines.filter((l) => l.heading && l.section === section);
   if (unsafe || targets.length > 1)
     throw Error("标题重复或代码块未闭合，请打开原文编辑");
@@ -123,11 +158,11 @@ export function append(raw: string, section: number, input: string) {
     raw.slice(stop ?? raw.length)
   );
 }
-export function summarize(raw: string) {
-  const parts = ["", "", ""];
+export function summarize(raw: string, names = defaults) {
+  const parts: string[] = Array(names.length + 1).fill("");
   let count = 0,
     photo = "";
-  for (const { text, heading, section } of scan(raw).lines) {
+  for (const { text, heading, section } of scan(raw, names).lines) {
     if (
       !text ||
       text === "---" ||
@@ -143,7 +178,7 @@ export function summarize(raw: string) {
     const s = text
       .replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2")
       .replace(/^#+\s*/, "");
-    const i = section < 0 ? 2 : section;
+    const i = section < 0 ? names.length : section;
     if (parts[i].length < 240)
       parts[i] = (parts[i] + " " + s).trim().slice(0, 240);
     count += s.replace(/\s/g, "").length;
@@ -159,16 +194,17 @@ export function range(top: number, height: number, size: number, n: number) {
 }
 
 // Only the selected slice is replaced. Preserve the template and surrounding bytes.
-export function editable(raw: string, i: number) {
-  const { lines, unsafe } = scan(raw);
+export function editable(raw: string, i: number, names = defaults) {
+  const { lines, unsafe } = scan(raw, names);
   if (unsafe) throw Error("模板或代码块未闭合，请打开原文编辑");
   const headers = lines.filter((l) => l.heading);
   const hits = headers.filter((l) => l.section === i);
-  if (i < 2 && hits.length > 1) throw Error("存在重复栏目，请打开原文编辑");
-  if (i < 2 && !hits.length) return null;
-  let start = i === 2 ? metadataEnd(raw) : hits[0].end;
+  if (i < names.length && hits.length > 1)
+    throw Error("存在重复栏目，请打开原文编辑");
+  if (i < names.length && !hits.length) return null;
+  let start = i === names.length ? metadataEnd(raw) : hits[0].end;
   const limit =
-    i === 2
+    i === names.length
       ? raw.length
       : (headers.find((h) => h.index >= start)?.index ?? raw.length);
   const part = raw.slice(start, limit);
@@ -184,9 +220,14 @@ export function editable(raw: string, i: number) {
     value: value.replace(/\r\n/g, "\n"),
   };
 }
-export function replacePart(raw: string, i: number, text: string) {
-  const slot = editable(raw, i);
-  if (!slot) return append(raw, i, text);
+export function replacePart(
+  raw: string,
+  i: number,
+  text: string,
+  names = defaults,
+) {
+  const slot = editable(raw, i, names);
+  if (!slot) return append(raw, i, text, names);
   const nl = raw.includes("\r\n") ? "\r\n" : "\n";
   const before = raw.slice(0, slot.start),
     after = raw.slice(slot.end);
@@ -212,21 +253,37 @@ export function readable(raw: string) {
       /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
       "",
     )
+    .replace(
+      /^([ \t]*(?:>[ \t]*)+)(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\1\2[ \t]*\r?$/gim,
+      "",
+    )
     .replace(/^今天是.*dateformat.*那年今日.*$/gm, "")
     .replace(/^##\s*(?:📸\s*)?历史上的今天\s*$/gm, "")
     .replace(/^>\s*\[!warning\].*情绪稳定.*$/gm, "")
     .trim();
 }
-export function previewSections(raw: string) {
-  const heads = scan(raw).lines.filter((l) => l.heading);
-  const parts = ["", "", ""];
+export function previewSections(raw: string, names = defaults) {
+  const heads = scan(raw, names).lines.filter((l) => l.heading);
+  const parts: string[] = Array(names.length + 1).fill("");
   let offset = 0,
-    i = 2;
+    i = names.length;
   for (const h of heads) {
     parts[i] += raw.slice(offset, h.index);
-    i = h.section < 0 ? 2 : h.section;
-    offset = i === 2 ? h.index : h.end;
+    i = h.section < 0 ? names.length : h.section;
+    offset = i === names.length ? h.index : h.end;
   }
   parts[i] += raw.slice(offset);
   return parts.map(readable);
+}
+
+// Prefix sums include the trailing edge. Clamp elastic overscroll at both ends.
+export function rowAt(offsets: number[], pixel: number) {
+  let lo = 0,
+    hi = offsets.length - 1;
+  while (lo + 1 < hi) {
+    const m = (lo + hi) >>> 1;
+    if (offsets[m] <= pixel) lo = m;
+    else hi = m;
+  }
+  return lo;
 }
