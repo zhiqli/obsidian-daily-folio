@@ -13,6 +13,8 @@ import { imagePath, withCover } from "./covers";
 import { Catalog } from "./catalog";
 import {
   append,
+  completeTodo,
+  type Todo,
   builtinFor,
   defaults as basic,
   sectionsOf,
@@ -189,6 +191,26 @@ export default class DailyFolio extends Plugin {
       this.pending.set(path, written);
       this.status = "本地已存 · 待同步";
       this.defer();
+    }
+  }
+  async finishTodo(d: string, todo: Todo) {
+    const path = this.catalog.paths.get(d);
+    const row = this.catalog.rows.get(d);
+    const vault = this.app.vault;
+    const file = path && vault.getAbstractFileByPath(path);
+    if (!path || !(file instanceof TFile) || !row?.todos.includes(todo))
+      throw Error("待办已变化，请刷新后重试");
+    if (this.writing.has(path)) throw Error("正在保存");
+    this.writing.add(path);
+    try {
+      const written = await vault.process(file, (raw) => {
+        if (row !== this.catalog.rows.get(d) || file.path !== path)
+          throw Error("日记已变化，请刷新后重试");
+        return completeTodo(raw, todo);
+      });
+      this.saved(path, written);
+    } finally {
+      this.writing.delete(path);
     }
   }
   draftCover(d: string): string {

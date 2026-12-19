@@ -9,6 +9,13 @@ import {
   Modal,
   Notice,
 } from "obsidian";
+import {
+  clipboardImage,
+  copyImage,
+  filePicker,
+  pasteImages,
+  saveImage,
+} from "./images";
 import { coverOf, imagePath } from "./covers";
 import type DailyFolio from "./main";
 import {
@@ -26,6 +33,8 @@ import {
   rowAt,
   label,
 } from "./core";
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split(" ");
 export const TYPE = "daily-folio";
 export const themes: Record<string, string> = {
   mist: "雾蓝",
@@ -242,7 +251,7 @@ export class Folio extends ItemView {
     const head = el.createDiv({ cls: "df-head" });
     const monthTitle = head.createEl("label", {
       cls: "df-month-title",
-      text: t.getMonth() + 1 + " 月 ",
+      text: MONTHS[t.getMonth()] + " ",
     });
     monthTitle.createEl("em", { text: String(t.getFullYear()) });
     const jump = monthTitle.createEl("input", {
@@ -268,7 +277,7 @@ export class Folio extends ItemView {
     button(head, "下月", () => month(1), "chevron-right");
     button(head, "今天", () => this.go(day()));
     const grid = el.createDiv({ cls: "df-month" });
-    for (const s of "一二三四五六日") grid.createEl("small", { text: s });
+    for (const s of WEEKDAYS) grid.createEl("small", { text: s });
     const start = (dateOf(m + "-01").getDay() + 6) % 7;
     for (let n = 0; n < start; n++) grid.createSpan();
     for (let n = 1; n <= 31; n++) {
@@ -333,7 +342,7 @@ export class Folio extends ItemView {
         "label df-random",
       );
     this.years(memory, this.selected);
-    this.album(a, today);
+    this.todos(a, today);
     if (rows.size !== paths.size)
       a.createEl("small", { text: "已索引 " + rows.size + " / " + paths.size });
     if (this.p.status) a.createEl("small", { text: this.p.status });
@@ -342,9 +351,8 @@ export class Folio extends ItemView {
     const days = heatWindow(today, this.selected);
     const heat = card.createDiv({ cls: "df-heat" });
     const monday = weekStart(this.selected);
-    const currentWeek = weekStart(today);
-    const month = (d: string) => Number(d.slice(5, 7)) + "月";
-    const weekday = (i: number) => "周" + "一二三四五六日"[i % 7];
+    const month = (d: string) => MONTHS[Number(d.slice(5, 7)) - 1];
+    const weekday = (i: number) => WEEKDAYS[i % 7];
     const place = (el: HTMLElement, col: number, row: number) => {
       el.style.gridColumn = String(col + 2);
       el.style.gridRow = String(row + 2);
@@ -391,11 +399,7 @@ export class Folio extends ItemView {
     const key = card.createDiv({ cls: "df-heat-key" });
     const short = (d: string) => d.slice(5).replace("-", ".");
     key.createSpan({
-      text:
-        (monday === currentWeek ? "本周 " : "") +
-        short(monday) +
-        " – " +
-        short(shift(monday, 6)),
+      text: short(monday) + " – " + short(shift(monday, 6)),
     });
     key.createDiv({ cls: "df-spacer" });
     key.createSpan({ text: "少" });
@@ -422,49 +426,126 @@ export class Folio extends ItemView {
       },
     });
   }
-  private album(side: HTMLElement, today: string) {
-    const start = weekStart(this.selected);
-    const { rows, paths } = this.p.catalog;
-    const photos: [string, TFile][] = [];
-    const collect = (d: string) => {
-      const row = rows.get(d);
-      const source = paths.get(d) || "";
-      const cover = source ? row?.cover : this.p.draftCover(d);
-      const file =
-        this.imageFile(cover || "", source) ||
-        this.imageFile(row?.photo || "", source);
-      if (file) photos.push([d, file]);
-    };
-    for (let i = 0; i < 7; i++) collect(shift(start, i));
-    const weekly = !!photos.length;
-    if (!weekly) {
-      for (const d of this.dates) {
-        if (d >= start) continue;
-        const row = rows.get(d);
-        if (row?.cover || row?.photo) collect(d);
-        if (photos.length === 3) break;
+  private todoPage = 0;
+  private todos(side: HTMLElement, today: string) {
+    const card = side.createDiv({ cls: "df-card df-todos" });
+    const head = card.createDiv({ cls: "df-head" });
+    head.createEl("b", { text: "待办" });
+    const count = head.createEl("small");
+    head.createDiv({ cls: "df-spacer" });
+    button(head, "添加今天的待办", () => this.addTodo(), "plus");
+    const limit = 5;
+    let total = 0;
+    const list = card.createDiv({ cls: "df-todo-list" });
+    for (const d of this.dates) {
+      const tasks = this.p.catalog.rows.get(d)?.todos;
+      if (!tasks?.length) continue;
+      const start = this.todoPage * limit - total;
+      total += tasks.length;
+      if (start >= tasks.length || start + limit <= 0) continue;
+      for (const task of tasks.slice(Math.max(0, start), start + limit)) {
+        const row = list.createDiv({ cls: "df-todo" });
+        const check = row.createEl("input", {
+          type: "checkbox",
+          attr: { "aria-label": "完成 " + task.text },
+        });
+        check.onchange = async () => {
+          check.disabled = true;
+          try {
+            if (this.active?.d === d) throw Error("请先保存或收起当天的编辑");
+            await this.p.finishTodo(d, task);
+          } catch (e) {
+            check.checked = false;
+            check.disabled = false;
+            new Notice(String(e));
+          }
+        };
+        const title = task.text
+          .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1")
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
+        const link = button(row, title, () => this.go(d), "", "df-todo-link");
+        link.title = d + " · " + task.text;
+        link.createEl("small", {
+          text:
+            d === today
+              ? "今天"
+              : d.slice(0, 4) === today.slice(0, 4)
+                ? d.slice(5).replace("-", ".")
+                : d.slice(2).replaceAll("-", "."),
+        });
       }
     }
-    if (!photos.length) return;
-    const card = side.createDiv({ cls: "df-card df-album" });
-    card.createEl("b", {
-      text: weekly
-        ? start === weekStart(today)
-          ? "本周相册"
-          : "这周的照片"
-        : "最近照片",
-    });
-    const grid = card.createDiv({ cls: "df-photos" });
-    grid.style.gridTemplateColumns =
-      "repeat(" +
-      Math.min(photos.length, photos.length > 6 ? 4 : 3) +
-      ",minmax(0,1fr))";
-    for (const [d, file] of photos) {
-      const tile = button(grid, "打开 " + d + " 的日记", () => this.go(d));
-      tile.empty();
-      this.photo(tile, file, "df-thumb");
-      tile.createSpan({ text: d.slice(5).replace("-", ".") });
+    count.textContent = String(total);
+    const pages = Math.ceil(total / limit);
+    if (this.todoPage && this.todoPage >= pages) {
+      this.todoPage = Math.max(0, pages - 1);
+      card.remove();
+      this.todos(side, today);
+      return;
     }
+    if (!total) card.createEl("small", { text: "没有待办事项" });
+    if (pages > 1) {
+      const nav = card.createDiv({ cls: "df-todo-nav" });
+      const turn = (n: number) => {
+        this.todoPage += n;
+        this.stats();
+      };
+      button(nav, "上一页待办", () => turn(-1), "chevron-left").disabled =
+        !this.todoPage;
+      nav.createEl("small", { text: this.todoPage + 1 + " / " + pages });
+      button(nav, "下一页待办", () => turn(1), "chevron-right").disabled =
+        this.todoPage === pages - 1;
+    }
+  }
+  private addTodo() {
+    const d = day();
+    const { folder, sections } = this.p.opts;
+    const i = sections.length - 1;
+    const modal = new Modal(this.app);
+    modal.setTitle("添加待办");
+    const panel = modal.contentEl;
+    panel.createEl("small", { text: d + " · " + label(sections[i]) });
+    const input = panel.createEl("input", {
+      type: "text",
+      cls: "df-search",
+      placeholder: "要做什么？",
+    });
+    const save = button(
+      panel,
+      "添加到今天",
+      async () => {
+        const text = input.value.trim();
+        if (!text || save.disabled) return;
+        save.disabled = input.disabled = true;
+        try {
+          if (this.active?.d === d) throw Error("请先保存或收起今天的编辑");
+          if (sections !== this.p.opts.sections || day() !== d)
+            throw Error("日期或栏目已变化，请重新打开");
+          const file = this.app.vault.getAbstractFileByPath(
+            folder + "/" + d + ".md",
+          );
+          const base =
+            file instanceof TFile ? await this.app.vault.read(file) : null;
+          await this.p.write(d, i, "- [ ] " + text, folder, base);
+          this.todoPage = 0;
+          modal.close();
+        } catch (e) {
+          new Notice(String(e));
+          save.disabled = input.disabled = false;
+        }
+      },
+      "",
+      "mod-cta",
+    );
+    input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        save.click();
+      }
+    };
+    modal.open();
+    input.focus();
   }
   private randomDay() {
     const candidates = this.written.filter((k) => k !== this.selected);
@@ -737,6 +818,49 @@ export class Folio extends ItemView {
           this.update();
         }
       };
+      const insert = async (image: File) => {
+        if (save.disabled || area.readOnly || this.active?.el !== el) return;
+        const start = area.selectionStart,
+          end = area.selectionEnd;
+        area.readOnly =
+          save.disabled =
+          discard.disabled =
+          upload.disabled =
+            true;
+        try {
+          const attachment = await saveImage(this.app, path, image);
+          if (this.active?.el !== el || config !== this.config)
+            throw Error("编辑已关闭，图片已保存在 " + attachment.path);
+          const link = this.app.fileManager.generateMarkdownLink(
+            attachment,
+            path,
+          );
+          area.setRangeText(
+            link.startsWith("!") ? link : "!" + link,
+            start,
+            end,
+            "end",
+          );
+          remember();
+          area.focus({ preventScroll: true });
+        } catch (e) {
+          new Notice(String(e));
+        } finally {
+          area.readOnly =
+            save.disabled =
+            discard.disabled =
+            upload.disabled =
+              false;
+        }
+      };
+      const upload = button(
+        head,
+        "插入图片",
+        filePicker(el, insert),
+        "image-plus",
+      );
+      upload.disabled = !!conflict;
+      pasteImages(area, insert);
       const discard = button(head, "取消", () => {
         this.app.saveLocalStorage(draft, null);
         finish();
@@ -770,11 +894,12 @@ export class Folio extends ItemView {
       );
       save.disabled = !!conflict;
       area.readOnly = !!conflict;
-      area.oninput = () =>
+      const remember = () =>
         this.app.saveLocalStorage(
           draft,
           area.value === initial ? null : { initial, text: area.value },
         );
+      area.oninput = remember;
       area.onkeydown = (e) => {
         if (e.isComposing) return;
         if (e.key === "Escape") {
@@ -968,6 +1093,7 @@ export class Folio extends ItemView {
         this.mode,
         this.config,
         summary?.stamp,
+        summary?.todos.length,
         this.p.catalog.paths.has(d),
         summary?.cover ??
           (!this.p.catalog.paths.has(d) ? this.p.draftCover(d) : ""),
@@ -1008,14 +1134,68 @@ export class Folio extends ItemView {
     const modal = new Modal(this.app);
     modal.setTitle(d + " · " + (cover ? "更换封面" : "选择封面"));
     const panel = modal.contentEl;
-    const apply = async (path: string) => {
+    const source = folder + "/" + d + ".md";
+    const doc = panel.ownerDocument;
+    let closed = false,
+      busy = false;
+    modal.onClose = () => {
+      closed = true;
+    };
+    const apply = async (value: string | Blob | Promise<Blob>) => {
+      if (busy || closed) return;
+      busy = true;
+      panel.setAttribute("aria-busy", "true");
+      let attachment = "";
       try {
+        let path: string;
+        if (typeof value === "string") path = value;
+        else {
+          const blob = await value;
+          if (closed || folder !== this.p.opts.folder) return;
+          attachment = (await saveImage(this.app, source, blob)).path;
+          if (closed) throw Error("已关闭封面选择");
+          path = attachment;
+        }
         await this.p.setCover(d, folder, base, path);
         modal.close();
       } catch (e) {
-        new Notice(String(e));
+        new Notice(
+          String(e) + (attachment ? "，图片保存在 " + attachment : ""),
+        );
+      } finally {
+        busy = false;
+        panel.removeAttribute("aria-busy");
       }
     };
+    const actions = panel.createDiv({ cls: "df-image-actions" });
+    const upload = (file: File) => void apply(file);
+    button(actions, "上传图片", filePicker(panel, upload), "upload", "label");
+    button(
+      actions,
+      "粘贴图片",
+      () => {
+        if (!busy) void apply(clipboardImage(doc));
+      },
+      "clipboard-paste",
+      "label",
+    ).title = "粘贴图片 · ⌘ / Ctrl + V";
+    pasteImages(panel, upload);
+    const current = this.imageFile(cover, source);
+    if (current)
+      button(
+        actions,
+        "复制图片",
+        async () => {
+          try {
+            await copyImage(this.app, doc, current);
+            new Notice("封面已复制");
+          } catch (e) {
+            new Notice(String(e));
+          }
+        },
+        "copy",
+        "label",
+      );
     const input = panel.createEl("input", {
       type: "search",
       cls: "df-search",
@@ -1055,7 +1235,9 @@ export class Folio extends ItemView {
       grid.empty();
       if (!matches.length)
         grid.createEl("p", {
-          text: files.length ? "没有匹配的图片" : "请先将图片放入笔记库。",
+          text: files.length
+            ? "没有匹配的图片"
+            : "上传图片或按 ⌘ / Ctrl + V 粘贴。",
         });
       for (const f of matches.slice(offset, offset + limit)) {
         const tile = button(grid, f.path, () => void apply(f.path));
@@ -1095,8 +1277,7 @@ export class Folio extends ItemView {
       date.empty();
       date.createEl("strong", { text: d.slice(-2) });
       date.createEl("small", {
-        text:
-          d === day() ? "今天" : "周" + "日一二三四五六"[dateOf(d).getDay()],
+        text: d === day() ? "今天" : WEEKDAYS[(dateOf(d).getDay() + 6) % 7],
       });
     } else
       button(line, d + (d === day() ? " · 今天" : ""), open, "", "df-date");
@@ -1123,8 +1304,6 @@ export class Folio extends ItemView {
         () => this.chooseCover(d, path ? raw : null, cover),
         cover ? "image" : "image-plus",
       );
-      button(line, "那年今日", () => this.history(d), "history");
-      if (path) button(line, "在新标签页打开原文", open, "file-text");
       if (image) this.photo(row, image, "df-cover");
       else if (cover)
         row.createEl("small", { text: "找不到封面图片，可重新选择" });

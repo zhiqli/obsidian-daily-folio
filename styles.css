@@ -228,7 +228,7 @@
 }
 .df-heat {
   display: grid;
-  grid-template-columns: 24px repeat(20, minmax(0, 1fr));
+  grid-template-columns: 26px repeat(20, minmax(0, 1fr));
   grid-template-rows: 16px repeat(7, auto);
   gap: 3px 2px;
   align-items: center;
@@ -494,7 +494,7 @@
 .df .df-month-title {
   position: relative;
   font:
-    600 28px "Songti SC",
+    600 28px Georgia,
     serif;
   white-space: nowrap;
   cursor: pointer;
@@ -782,13 +782,11 @@ textarea.df-config {
   background: var(--paper);
   margin: 12px 0;
 }
-.df-photos,
 .df-picker {
   display: grid;
   gap: 6px;
   margin-top: 12px;
 }
-.df .df-photos button.df-btn,
 .df-picker button.df-btn {
   position: relative;
   display: block;
@@ -799,28 +797,11 @@ textarea.df-config {
   border-radius: 9px;
   box-shadow: none;
 }
-.df .df-photos button.df-btn {
-  height: clamp(74px, 9cqw, 112px);
-  background: var(--soft);
-}
-.df .df-photos button.df-btn:hover {
-  outline: 2px solid var(--mark);
-}
 .df-thumb {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
-}
-.df-photos span {
-  position: absolute;
-  inset: auto 0 0;
-  padding: 18px 6px 5px;
-  background: linear-gradient(transparent, #0009);
-  color: white;
-  text-align: left;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 .df-picker {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -857,4 +838,83 @@ textarea.df-config {
     font-size: 12px;
     padding-left: 0;
   }
+}
+.df-image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.df-image-actions button.df-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+}
+.df-image-actions svg {
+  width: 15px;
+  height: 15px;
+}
+.df .df-todos .df-head {
+  margin: -4px -6px 8px 0;
+  gap: 8px;
+}
+.df .df-todos .df-head small {
+  padding: 2px 7px;
+  border-radius: 9px;
+  background: var(--soft);
+  color: var(--blue);
+  font-variant-numeric: tabular-nums;
+}
+.df .df-todos button.df-btn {
+  color: var(--blue);
+  padding: 6px;
+  font-size: 13px;
+}
+.df .df-todo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.df .df-todo + .df-todo {
+  border-top: 1px solid var(--line);
+}
+.df .df-todo input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+.df .df-todo button.df-todo-link {
+  display: flex;
+  justify-content: space-between;
+  flex: 1;
+  align-items: center;
+  text-align: left;
+  padding: 9px 2px;
+  color: var(--ink);
+}
+.df .df-todo-link span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.df .df-todo-link small {
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.df .df-todo-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 8px 0 -8px;
+}
+.df .df-todo-nav button:disabled {
+  opacity: 0.35;
+  cursor: default;
 }

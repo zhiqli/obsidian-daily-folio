@@ -1,4 +1,4 @@
-import { coverOf, embeddedPhoto, metadata } from "./covers";
+import { coverOf, metadata } from "./covers";
 export const pad = (n: number) => String(n).padStart(2, "0");
 export function day(t = new Date()) {
   return [t.getFullYear(), pad(t.getMonth() + 1), pad(t.getDate())].join("-");
@@ -173,11 +173,22 @@ export function append(
     raw.slice(stop ?? raw.length)
   );
 }
+export type Todo = { offset: number; text: string };
+
+// Only change the checkbox when the same task is still present in Markdown.
+export function completeTodo(raw: string, todo: Todo) {
+  const current = summarize(raw).todos.find((t) => t.offset === todo.offset);
+  if (!current || current.text !== todo.text)
+    throw Error("待办已变化，请刷新后重试");
+  return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
+}
+
 export function summarize(raw: string, names = defaults) {
   const parts: string[] = Array(names.length + 1).fill("");
-  let count = 0,
-    photo = "";
-  for (const { text, heading, section } of scan(raw, names).lines) {
+  let count = 0;
+  const todos: Todo[] = [];
+  let comment = "";
+  for (const { text, heading, section, index, end } of scan(raw, names).lines) {
     if (
       !text ||
       text === "---" ||
@@ -186,7 +197,18 @@ export function summarize(raw: string, names = defaults) {
       /^今天是.*dateformat.*那年今日/.test(text)
     )
       continue;
-    if (!photo && text.includes("![")) photo = embeddedPhoto(text);
+    if (comment) {
+      if (text.includes(comment)) comment = "";
+    } else if (text.startsWith("%%") && !text.includes("%%", 2)) comment = "%%";
+    else if (text.startsWith("<!--") && !text.includes("-->")) comment = "-->";
+    else {
+      const task = text.match(/^(?:[-*+]|\d+[.)])[ \t]+\[ \][ \t]+(.+)$/);
+      if (task)
+        todos.push({
+          offset: index + raw.slice(index, end).indexOf("[ ]") + 1,
+          text: task[1],
+        });
+    }
     const s = text
       .replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2")
       .replace(/^#+\s*/, "");
@@ -195,7 +217,7 @@ export function summarize(raw: string, names = defaults) {
       parts[i] = (parts[i] + " " + s).trim().slice(0, 240);
     count += s.replace(/\s/g, "").length;
   }
-  return { parts, count, photo, cover: coverOf(raw) };
+  return { parts, count, todos, cover: coverOf(raw) };
 }
 export type Summary = ReturnType<typeof summarize>;
 export function range(top: number, height: number, size: number, n: number) {

@@ -37,7 +37,6 @@ test("legacy content and CRLF survive", () => {
   const r = append(orig, 1, "first\nsecond");
   assert(r.startsWith(orig));
   assert(!/(?<!\r)\n/.test(r));
-  assert.equal(summarize(r).photo, "x.jpg");
 });
 test("ten thousand notes use a bounded DOM window", () => {
   for (let i = 0; i < 10000; i++) {
@@ -139,7 +138,7 @@ test("month view skips headings, properties and empty sections; preserves inline
 });
 
 import { weekStart, heatWindow } from "../src/core";
-import { coverOf, withCover, embeddedPhoto } from "../src/covers";
+import { coverOf, withCover } from "../src/covers";
 test("heatmap runs Monday to Sunday, including year and leap boundaries", () => {
   assert.equal(weekStart("2027-01-03"), "2026-12-28");
   const days = heatWindow("2024-02-29", "2024-02-29");
@@ -156,13 +155,10 @@ test("covers preserve unrelated metadata, line endings, body and counts", () => 
   const covered = withCover(base, path);
   assert.equal(coverOf(covered), path);
   assert.equal(summarize(covered).cover, path);
-  assert.equal(summarize(covered).photo, "a.jpg");
   assert.equal(summarize(covered).count, summarize(base).count);
   assert.equal(withCover(withCover(covered, "B.png"), ""), base);
   assert.equal(coverOf(withCover("Body", path)), path);
   assert.equal(coverOf("Body\n---\nfolio-cover: [[b.jpg]]\n---"), "");
-  assert.equal(embeddedPhoto("![pic](images/A%20day.png)"), "images/A day.png");
-  assert.equal(embeddedPhoto("![pic](https://example.org/c.png)"), "");
   for (const unsafe of [
     "https://a/b.png",
     "../img.png",
@@ -177,4 +173,39 @@ test("covers preserve unrelated metadata, line endings, body and counts", () => 
     "---\nfolio-cover: [[a.png]]\nfolio-cover: [[b.png]]\n---",
   ])
     assert.throws(() => withCover(unsafe, path));
+});
+
+import { completeTodo } from "../src/core";
+test("pending tasks exclude metadata, comments, code, empty and completed items", () => {
+  const raw = [
+    "---",
+    "tags:",
+    "- [ ] yaml",
+    "---",
+    "~~~",
+    "- [ ] fenced",
+    "~~~",
+    "%%",
+    "- [ ] hidden",
+    "%%",
+    "<!--",
+    "- [ ] comment",
+    "-->",
+    "- [ ] ",
+    "- [x] done",
+    "- [-] cancelled",
+    "## 记录",
+    "- [ ] one",
+    "  * [ ] two",
+    "2. [ ] one",
+    "plain [ ]",
+  ].join("\r\n");
+  const tasks = summarize(raw).todos;
+  assert.deepEqual(
+    tasks.map((t) => t.text),
+    ["one", "two", "one"],
+  );
+  assert.equal(completeTodo(raw, tasks[2]), raw.replace("2. [ ]", "2. [x]"));
+  assert.throws(() => completeTodo(raw.replace("two", "new"), tasks[1]));
+  assert.throws(() => completeTodo(completeTodo(raw, tasks[1]), tasks[1]));
 });

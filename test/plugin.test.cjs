@@ -62,7 +62,13 @@ class ItemView {
   register() {}
 }
 el.scrollIntoView = () => {};
+const notices = [];
 const fake = {
+  Notice: class {
+    constructor(message) {
+      notices.push(message);
+    }
+  },
   Component: class {
     load() {}
     unload() {}
@@ -111,16 +117,32 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       ".md";
     files.set(path, "## 📝 [[随想]]\nA paragraph <script>test</script>");
   }
+  const previousDay = "daily/2026-12-18.md";
+  files.set(
+    previousDay,
+    files.get(previousDay) +
+      "\n- [ ] 整理 [[笔记|读书笔记]]\n- [ ] 取快递\n- [ ] 确认酒店预订\n- [x] 已完成",
+  );
+  const bytes = new Map();
   const image = new TFile("photos/test.jpg");
   const vault = {
-    getFiles: () => [image],
+    getFiles: () => [
+      image,
+      ...Array.from(bytes.keys(), (path) => new TFile(path)),
+    ],
+    createBinary: async (path, data) => {
+      assert(!bytes.has(path));
+      bytes.set(path, data);
+      return new TFile(path);
+    },
+    readBinary: async (f) => bytes.get(f.path),
     getResourcePath: (f) => "app://local/" + f.path,
     on() {},
     getMarkdownFiles: () => [...files.keys()].map((k) => new TFile(k)),
     getAbstractFileByPath: (k) =>
       k === image.path
         ? image
-        : files.has(k)
+        : files.has(k) || bytes.has(k)
           ? new TFile(k)
           : k === "daily"
             ? {}
@@ -139,6 +161,13 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   };
   p.app = {
     vault,
+    fileManager: {
+      getAvailablePathForAttachment: async (filename, source) => {
+        assert.equal(source, "daily/2026-12-19.md");
+        return "images/" + bytes.size + "-" + filename;
+      },
+      generateMarkdownLink: (file, source) => "[[" + file.path + "]]",
+    },
     workspace: {
       onLayoutReady(fn) {
         fn();
@@ -165,11 +194,25 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.ok(
     c
       .querySelector('.df-heat [aria-current="date"]')
-      .title.includes("2026-12-19 · 周六"),
+      .title.includes("2026-12-19 · Sat"),
   );
-  assert(c.querySelector(".df-heat").textContent.includes("12月"));
+  assert(c.querySelector(".df-heat").textContent.includes("Dec"));
   assert(c.querySelector(".df-heat-key").textContent.includes("12.14 – 12.20"));
   assert(!c.querySelector(".df-album"));
+  assert(c.querySelector(".df-month-title").textContent.startsWith("Dec"));
+  assert.equal(c.querySelector(".df-month small").textContent, "Mon");
+  assert(c.querySelector(".df-heat").textContent.includes("Wed"));
+  assert(
+    !c.querySelector(
+      '.df-entry [aria-label="那年今日"],.df-entry [aria-label="在新标签页打开原文"]',
+    ),
+  );
+  assert.equal(c.querySelectorAll(".df-todo").length, 3);
+  assert.equal(
+    c.querySelector(".df-todo-link span").textContent,
+    "整理 读书笔记",
+  );
+  assert(c.querySelector(".df-todo-link").textContent.includes("12.18"));
   for (const mode of [0, 1, 2]) {
     v.go("2026-12-19", mode);
     c.querySelector(".df-write").click();
@@ -201,14 +244,14 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
         "</style>" +
         c.outerHTML,
     );
-  c.querySelector('[aria-label="添加封面"]').click();
+  c.querySelector('[data-date="2026-12-19"] [aria-label="添加封面"]').click();
   window.document.querySelector(".df-picker button").click();
   await new Promise((r) => setTimeout(r, 10));
   v.update();
   assert.equal(files.size, 120);
   assert.equal(p.draftCover("2026-12-19"), image.path);
   assert(c.querySelector(".df-mode0 .df-cover"));
-  assert(c.querySelector(".df-album .df-thumb"));
+  assert(!c.querySelector(".df-album"));
   v.go("2026-12-18", 1);
   await new Promise((r) => setTimeout(r, 10));
   assert.match(
@@ -230,8 +273,9 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   c.querySelector(".df-edit .active").click();
   await new Promise((r) => setTimeout(r, 20));
   v.go("2026-12-28");
-  assert(c.querySelector(".df-album").textContent.includes("最近照片"));
-  c.querySelector(".df-photos button").click();
+  c.querySelector(".df-todo-link").click();
+  assert.equal(v.selected, "2026-12-18");
+  v.go("2026-12-19");
   assert.equal(v.selected, "2026-12-19");
   assert.equal(files.size, 121);
   const path = "daily/2026-12-19.md",
@@ -267,6 +311,106 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     files.get(path).includes("**edited**") && !files.get(path).includes("new"),
   );
   assert(!c.querySelector("textarea"));
+  const wait = () => new Promise((r) => setTimeout(r, 10));
+  v.update();
+  const original = files.get(previousDay);
+  c.querySelector(".df-todo input").click();
+  await wait();
+  v.update();
+  assert.equal(files.get(previousDay), original.replace("[ ]", "[x]"));
+  assert.equal(c.querySelectorAll(".df-todo").length, 2);
+  c.querySelector('[aria-label="添加今天的待办"]').click();
+  window.document.querySelector(".df-search").value = "复习笔记";
+  window.document.querySelector('[aria-label="添加到今天"]').click();
+  await wait();
+  v.update();
+  assert(files.get(path).includes("- [ ] 复习笔记"));
+  assert.equal(c.querySelector(".df-todo-link span").textContent, "复习笔记");
+  const stale = p.catalog.rows.get("2026-12-19").todos[0];
+  const before = files.get(path);
+  files.set(path, before.replace("复习笔记", "整理笔记"));
+  await assert.rejects(p.finishTodo("2026-12-19", stale));
+  assert(files.get(path).includes("- [ ] 整理笔记"));
+  files.set(path, before);
+  const extra = "daily/2026-12-15.md";
+  files.set(extra, "- [ ] 1\n- [ ] 2\n- [ ] 3\n- [ ] 4\n");
+  p.catalog.change(extra);
+  await wait();
+  v.update();
+  assert.equal(c.querySelectorAll(".df-todo").length, 5);
+  c.querySelector('[aria-label="下一页待办"]').click();
+  assert.equal(c.querySelectorAll(".df-todo").length, 2);
+  c.querySelector('[aria-label="上一页待办"]').click();
+
+  const png = new File(
+    [
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    ],
+    "pic.png",
+    { type: "image/png" },
+  );
+  const paste = (target, files) => {
+    const e = new window.Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: { files } });
+    target.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const doc = window.document;
+  c.querySelector('[data-date="2026-12-19"] [aria-label="添加封面"]').click();
+  const choose = doc.querySelector('input[type="file"]');
+  Object.defineProperty(choose, "files", { value: [png] });
+  choose.onchange();
+  await wait();
+  v.update();
+  await wait();
+  assert.equal(bytes.size, 1, JSON.stringify(notices));
+  assert(files.get(path).includes('folio-cover: "[[images/0-'));
+  assert(c.querySelector(".df-cover"));
+  c.querySelector('[aria-label="更换或移除封面"]').click();
+  assert(!paste(doc.querySelector(".df-search"), []));
+  assert(paste(doc.querySelector(".df-search"), [png]));
+  await wait();
+  v.update();
+  await wait();
+  assert(files.get(path).includes('folio-cover: "[[images/1-'));
+  let copied;
+  window.ClipboardItem = class {
+    constructor(data) {
+      this.data = data;
+    }
+  };
+  Object.defineProperty(window.navigator, "clipboard", {
+    value: {
+      write: async (items) => {
+        copied = await items[0].data["image/png"];
+      },
+      read: async () => [{ types: ["image/png"], getType: async () => png }],
+    },
+  });
+  c.querySelector('[aria-label="更换或移除封面"]').click();
+  doc.querySelector('[aria-label="复制图片"]').click();
+  await wait();
+  assert.equal(copied.size, png.size);
+  assert.deepEqual(notices, ["封面已复制"]);
+  doc.querySelector('[aria-label="粘贴图片"]').click();
+  await wait();
+  v.update();
+  await wait();
+  assert(files.get(path).includes('folio-cover: "[[images/2-'));
+  c.querySelector('.df-body[data-source="daily/2026-12-19.md"]').click();
+  await wait();
+  const editor = c.querySelector("textarea");
+  assert(paste(editor, [png]));
+  await wait();
+  assert(editor.value.includes("![[images/3-"));
+  c.querySelector(".df-edit .active").click();
+  await wait();
+  assert(files.get(path).includes("![[images/3-"));
+  assert.equal(files.size, 121);
+  assert.equal(bytes.size, 4);
   for (const year of [2024, 2025]) {
     const k = year + "-12-19";
     const pth = "daily/" + k + ".md";

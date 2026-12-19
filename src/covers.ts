@@ -53,17 +53,3 @@ export function withCover(raw: string, path: string) {
   const end = start + (field?.[0].length || 0);
   return raw.slice(0, start) + line + raw.slice(end);
 }
-
-export function embeddedPhoto(text: string) {
-  for (const m of text.matchAll(
-    /!\[\[([^|\]]+)(?:\|[^\]]*)?\]\]|!\[[^\]]*\]\(<?([^)>]+)>?\)/g,
-  )) {
-    try {
-      const path = m[1] ?? decodeURIComponent(m[2]).replace(/^\.\//, "");
-      if (imagePath(path)) return path;
-    } catch {
-      // Ignore invalid URL escapes and continue to the next embed.
-    }
-  }
-  return "";
-}

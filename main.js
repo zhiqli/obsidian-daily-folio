@@ -68,18 +68,6 @@ function withCover(raw, path) {
   const end = start + (field?.[0].length || 0);
   return raw.slice(0, start) + line + raw.slice(end);
 }
-function embeddedPhoto(text) {
-  for (const m of text.matchAll(
-    /!\[\[([^|\]]+)(?:\|[^\]]*)?\]\]|!\[[^\]]*\]\(<?([^)>]+)>?\)/g
-  )) {
-    try {
-      const path = m[1] ?? decodeURIComponent(m[2]).replace(/^\.\//, "");
-      if (imagePath(path)) return path;
-    } catch {
-    }
-  }
-  return "";
-}
 
 // src/catalog.ts
 var import_obsidian = require("obsidian");
@@ -197,20 +185,39 @@ function append(raw, section, input, names = defaults) {
   const before = raw.slice(0, stop ?? raw.length);
   return before + (before && !before.endsWith("\n") ? nl : "") + (!targets.length ? nl + headings[section] + nl : "") + nl + input.trim().replace(/\r?\n/g, nl) + nl + nl + raw.slice(stop ?? raw.length);
 }
+function completeTodo(raw, todo) {
+  const current = summarize(raw).todos.find((t) => t.offset === todo.offset);
+  if (!current || current.text !== todo.text)
+    throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+  return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
+}
 function summarize(raw, names = defaults) {
   const parts = Array(names.length + 1).fill("");
-  let count = 0, photo = "";
-  for (const { text, heading, section } of scan(raw, names).lines) {
+  let count = 0;
+  const todos = [];
+  let comment = "";
+  for (const { text, heading, section, index, end } of scan(raw, names).lines) {
     if (!text || text === "---" || heading && (section >= 0 || text.includes("\u5386\u53F2\u4E0A\u7684\u4ECA\u5929")) || /^>\s*\[!warning\].*情绪稳定/.test(text) || /^今天是.*dateformat.*那年今日/.test(text))
       continue;
-    if (!photo && text.includes("![")) photo = embeddedPhoto(text);
+    if (comment) {
+      if (text.includes(comment)) comment = "";
+    } else if (text.startsWith("%%") && !text.includes("%%", 2)) comment = "%%";
+    else if (text.startsWith("<!--") && !text.includes("-->")) comment = "-->";
+    else {
+      const task = text.match(/^(?:[-*+]|\d+[.)])[ \t]+\[ \][ \t]+(.+)$/);
+      if (task)
+        todos.push({
+          offset: index + raw.slice(index, end).indexOf("[ ]") + 1,
+          text: task[1]
+        });
+    }
     const s = text.replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2").replace(/^#+\s*/, "");
     const i = section < 0 ? names.length : section;
     if (parts[i].length < 240)
       parts[i] = (parts[i] + " " + s).trim().slice(0, 240);
     count += s.replace(/\s/g, "").length;
   }
-  return { parts, count, photo, cover: coverOf(raw) };
+  return { parts, count, todos, cover: coverOf(raw) };
 }
 function editable(raw, i, names = defaults) {
   const { lines, unsafe } = scan(raw, names);
@@ -373,7 +380,7 @@ var Catalog = class {
     if (!path || this.closed) return;
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!(f instanceof import_obsidian.TFile)) return;
-    const stamp = "2:" + JSON.stringify(this.names) + ":" + f.stat.mtime + ":" + f.stat.size + ":" + f.stat.ctime;
+    const stamp = "3:" + JSON.stringify(this.names) + ":" + f.stat.mtime + ":" + f.stat.size + ":" + f.stat.ctime;
     const rev = this.generation.get(d);
     const current = () => !this.closed && rev === this.generation.get(d);
     try {
@@ -419,6 +426,95 @@ var Catalog = class {
 
 // src/view.ts
 var import_obsidian2 = require("obsidian");
+
+// src/images.ts
+var formats = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/avif": "avif"
+};
+function filePicker(host, select) {
+  const picker = host.createEl("input", { type: "file" });
+  picker.hidden = true;
+  picker.accept = Object.keys(formats).join(",");
+  picker.onchange = () => {
+    const file = picker.files?.[0];
+    picker.value = "";
+    if (file) select(file);
+  };
+  return () => picker.click();
+}
+function pasteImages(host, select) {
+  host.onpaste = (event) => {
+    const file = Array.from(event.clipboardData?.files || []).find(
+      (f) => f.type.startsWith("image/")
+    );
+    if (!file) return;
+    event.preventDefault();
+    event.stopPropagation();
+    select(file);
+  };
+}
+async function saveImage(app, source, image) {
+  const ext = formats[image.type];
+  if (!ext || !image.size)
+    throw Error("\u8BF7\u9009\u62E9 PNG\u3001JPEG\u3001GIF\u3001WebP \u6216 AVIF \u56FE\u7247");
+  const date = source.slice(-13, -3);
+  const path = await app.fileManager.getAvailablePathForAttachment(
+    date + "-" + Date.now() + "." + ext,
+    source
+  );
+  if (!imagePath(path)) throw Error("\u9644\u4EF6\u76EE\u5F55\u5305\u542B\u65E0\u6CD5\u7528\u4E8E\u56FE\u7247\u94FE\u63A5\u7684\u5B57\u7B26");
+  return app.vault.createBinary(path, await image.arrayBuffer());
+}
+async function clipboardImage(doc) {
+  const clipboard = doc.defaultView?.navigator.clipboard;
+  if (!clipboard?.read) throw Error("\u8BF7\u5728\u7A97\u53E3\u4E2D\u6309 \u2318 / Ctrl + V \u7C98\u8D34\u56FE\u7247");
+  const items = await clipboard.read();
+  for (const item of items) {
+    const type = item.types.find(
+      (t) => Object.prototype.hasOwnProperty.call(formats, t)
+    );
+    if (type) return item.getType(type);
+  }
+  throw Error("\u526A\u8D34\u677F\u91CC\u6CA1\u6709\u652F\u6301\u7684\u56FE\u7247");
+}
+async function png(app, doc, file) {
+  const bytes = await app.vault.readBinary(file);
+  if (/\.png$/i.test(file.path))
+    return new Blob([bytes], { type: "image/png" });
+  const bitmap = await createImageBitmap(new Blob([bytes]));
+  const canvas = doc.createElement("canvas");
+  try {
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw Error("\u65E0\u6CD5\u8F6C\u6362\u56FE\u7247");
+    context.drawImage(bitmap, 0, 0);
+    return await new Promise(
+      (resolve, reject) => canvas.toBlob(
+        (blob) => blob ? resolve(blob) : reject(Error("\u65E0\u6CD5\u590D\u5236\u56FE\u7247")),
+        "image/png"
+      )
+    );
+  } finally {
+    bitmap.close();
+  }
+}
+async function copyImage(app, doc, file) {
+  const win = doc.defaultView;
+  if (!win?.navigator.clipboard?.write || !win.ClipboardItem)
+    throw Error("\u5F53\u524D\u8BBE\u5907\u4E0D\u652F\u6301\u590D\u5236\u56FE\u7247");
+  await win.navigator.clipboard.write([
+    new win.ClipboardItem({ "image/png": png(app, doc, file) })
+  ]);
+}
+
+// src/view.ts
+var MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+var WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split(" ");
 var TYPE = "daily-folio";
 var themes = {
   mist: "\u96FE\u84DD",
@@ -454,6 +550,7 @@ var Folio = class extends import_obsidian2.ItemView {
     this.ready = false;
     this.target = "";
     this.lastDay = day();
+    this.todoPage = 0;
     this.pendingEdit = 0;
     this.cards = /* @__PURE__ */ new Map();
     this.offsets = [0];
@@ -612,7 +709,7 @@ var Folio = class extends import_obsidian2.ItemView {
     const head = el.createDiv({ cls: "df-head" });
     const monthTitle = head.createEl("label", {
       cls: "df-month-title",
-      text: t.getMonth() + 1 + " \u6708 "
+      text: MONTHS[t.getMonth()] + " "
     });
     monthTitle.createEl("em", { text: String(t.getFullYear()) });
     const jump = monthTitle.createEl("input", {
@@ -636,7 +733,7 @@ var Folio = class extends import_obsidian2.ItemView {
     button(head, "\u4E0B\u6708", () => month(1), "chevron-right");
     button(head, "\u4ECA\u5929", () => this.go(day()));
     const grid = el.createDiv({ cls: "df-month" });
-    for (const s of "\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D\u65E5") grid.createEl("small", { text: s });
+    for (const s of WEEKDAYS) grid.createEl("small", { text: s });
     const start = (dateOf(m + "-01").getDay() + 6) % 7;
     for (let n = 0; n < start; n++) grid.createSpan();
     for (let n = 1; n <= 31; n++) {
@@ -696,7 +793,7 @@ var Folio = class extends import_obsidian2.ItemView {
         "label df-random"
       );
     this.years(memory, this.selected);
-    this.album(a, today);
+    this.todos(a, today);
     if (rows.size !== paths.size)
       a.createEl("small", { text: "\u5DF2\u7D22\u5F15 " + rows.size + " / " + paths.size });
     if (this.p.status) a.createEl("small", { text: this.p.status });
@@ -705,9 +802,8 @@ var Folio = class extends import_obsidian2.ItemView {
     const days = heatWindow(today, this.selected);
     const heat = card.createDiv({ cls: "df-heat" });
     const monday = weekStart(this.selected);
-    const currentWeek = weekStart(today);
-    const month = (d) => Number(d.slice(5, 7)) + "\u6708";
-    const weekday = (i) => "\u5468" + "\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D\u65E5"[i % 7];
+    const month = (d) => MONTHS[Number(d.slice(5, 7)) - 1];
+    const weekday = (i) => WEEKDAYS[i % 7];
     const place = (el, col, row) => {
       el.style.gridColumn = String(col + 2);
       el.style.gridRow = String(row + 2);
@@ -749,7 +845,7 @@ var Folio = class extends import_obsidian2.ItemView {
     const key2 = card.createDiv({ cls: "df-heat-key" });
     const short = (d) => d.slice(5).replace("-", ".");
     key2.createSpan({
-      text: (monday === currentWeek ? "\u672C\u5468 " : "") + short(monday) + " \u2013 " + short(shift(monday, 6))
+      text: short(monday) + " \u2013 " + short(shift(monday, 6))
     });
     key2.createDiv({ cls: "df-spacer" });
     key2.createSpan({ text: "\u5C11" });
@@ -773,40 +869,114 @@ var Folio = class extends import_obsidian2.ItemView {
       }
     });
   }
-  album(side, today) {
-    const start = weekStart(this.selected);
-    const { rows, paths } = this.p.catalog;
-    const photos = [];
-    const collect = (d) => {
-      const row = rows.get(d);
-      const source = paths.get(d) || "";
-      const cover = source ? row?.cover : this.p.draftCover(d);
-      const file = this.imageFile(cover || "", source) || this.imageFile(row?.photo || "", source);
-      if (file) photos.push([d, file]);
-    };
-    for (let i = 0; i < 7; i++) collect(shift(start, i));
-    const weekly = !!photos.length;
-    if (!weekly) {
-      for (const d of this.dates) {
-        if (d >= start) continue;
-        const row = rows.get(d);
-        if (row?.cover || row?.photo) collect(d);
-        if (photos.length === 3) break;
+  todos(side, today) {
+    const card = side.createDiv({ cls: "df-card df-todos" });
+    const head = card.createDiv({ cls: "df-head" });
+    head.createEl("b", { text: "\u5F85\u529E" });
+    const count = head.createEl("small");
+    head.createDiv({ cls: "df-spacer" });
+    button(head, "\u6DFB\u52A0\u4ECA\u5929\u7684\u5F85\u529E", () => this.addTodo(), "plus");
+    const limit = 5;
+    let total = 0;
+    const list = card.createDiv({ cls: "df-todo-list" });
+    for (const d of this.dates) {
+      const tasks = this.p.catalog.rows.get(d)?.todos;
+      if (!tasks?.length) continue;
+      const start = this.todoPage * limit - total;
+      total += tasks.length;
+      if (start >= tasks.length || start + limit <= 0) continue;
+      for (const task of tasks.slice(Math.max(0, start), start + limit)) {
+        const row = list.createDiv({ cls: "df-todo" });
+        const check = row.createEl("input", {
+          type: "checkbox",
+          attr: { "aria-label": "\u5B8C\u6210 " + task.text }
+        });
+        check.onchange = async () => {
+          check.disabled = true;
+          try {
+            if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u5F53\u5929\u7684\u7F16\u8F91");
+            await this.p.finishTodo(d, task);
+          } catch (e) {
+            check.checked = false;
+            check.disabled = false;
+            new import_obsidian2.Notice(String(e));
+          }
+        };
+        const title = task.text.replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
+        const link2 = button(row, title, () => this.go(d), "", "df-todo-link");
+        link2.title = d + " \xB7 " + task.text;
+        link2.createEl("small", {
+          text: d === today ? "\u4ECA\u5929" : d.slice(0, 4) === today.slice(0, 4) ? d.slice(5).replace("-", ".") : d.slice(2).replaceAll("-", ".")
+        });
       }
     }
-    if (!photos.length) return;
-    const card = side.createDiv({ cls: "df-card df-album" });
-    card.createEl("b", {
-      text: weekly ? start === weekStart(today) ? "\u672C\u5468\u76F8\u518C" : "\u8FD9\u5468\u7684\u7167\u7247" : "\u6700\u8FD1\u7167\u7247"
-    });
-    const grid = card.createDiv({ cls: "df-photos" });
-    grid.style.gridTemplateColumns = "repeat(" + Math.min(photos.length, photos.length > 6 ? 4 : 3) + ",minmax(0,1fr))";
-    for (const [d, file] of photos) {
-      const tile = button(grid, "\u6253\u5F00 " + d + " \u7684\u65E5\u8BB0", () => this.go(d));
-      tile.empty();
-      this.photo(tile, file, "df-thumb");
-      tile.createSpan({ text: d.slice(5).replace("-", ".") });
+    count.textContent = String(total);
+    const pages = Math.ceil(total / limit);
+    if (this.todoPage && this.todoPage >= pages) {
+      this.todoPage = Math.max(0, pages - 1);
+      card.remove();
+      this.todos(side, today);
+      return;
     }
+    if (!total) card.createEl("small", { text: "\u6CA1\u6709\u5F85\u529E\u4E8B\u9879" });
+    if (pages > 1) {
+      const nav = card.createDiv({ cls: "df-todo-nav" });
+      const turn = (n) => {
+        this.todoPage += n;
+        this.stats();
+      };
+      button(nav, "\u4E0A\u4E00\u9875\u5F85\u529E", () => turn(-1), "chevron-left").disabled = !this.todoPage;
+      nav.createEl("small", { text: this.todoPage + 1 + " / " + pages });
+      button(nav, "\u4E0B\u4E00\u9875\u5F85\u529E", () => turn(1), "chevron-right").disabled = this.todoPage === pages - 1;
+    }
+  }
+  addTodo() {
+    const d = day();
+    const { folder, sections } = this.p.opts;
+    const i = sections.length - 1;
+    const modal = new import_obsidian2.Modal(this.app);
+    modal.setTitle("\u6DFB\u52A0\u5F85\u529E");
+    const panel = modal.contentEl;
+    panel.createEl("small", { text: d + " \xB7 " + label(sections[i]) });
+    const input = panel.createEl("input", {
+      type: "text",
+      cls: "df-search",
+      placeholder: "\u8981\u505A\u4EC0\u4E48\uFF1F"
+    });
+    const save = button(
+      panel,
+      "\u6DFB\u52A0\u5230\u4ECA\u5929",
+      async () => {
+        const text = input.value.trim();
+        if (!text || save.disabled) return;
+        save.disabled = input.disabled = true;
+        try {
+          if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u4ECA\u5929\u7684\u7F16\u8F91");
+          if (sections !== this.p.opts.sections || day() !== d)
+            throw Error("\u65E5\u671F\u6216\u680F\u76EE\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
+          const file = this.app.vault.getAbstractFileByPath(
+            folder + "/" + d + ".md"
+          );
+          const base = file instanceof import_obsidian2.TFile ? await this.app.vault.read(file) : null;
+          await this.p.write(d, i, "- [ ] " + text, folder, base);
+          this.todoPage = 0;
+          modal.close();
+        } catch (e) {
+          new import_obsidian2.Notice(String(e));
+          save.disabled = input.disabled = false;
+        }
+      },
+      "",
+      "mod-cta"
+    );
+    input.onkeydown = (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        save.click();
+      }
+    };
+    modal.open();
+    input.focus();
   }
   randomDay() {
     const candidates = this.written.filter((k) => k !== this.selected);
@@ -1021,6 +1191,40 @@ var Folio = class extends import_obsidian2.ItemView {
           this.update();
         }
       };
+      const insert = async (image) => {
+        if (save.disabled || area.readOnly || this.active?.el !== el) return;
+        const start = area.selectionStart, end = area.selectionEnd;
+        area.readOnly = save.disabled = discard.disabled = upload.disabled = true;
+        try {
+          const attachment = await saveImage(this.app, path, image);
+          if (this.active?.el !== el || config !== this.config)
+            throw Error("\u7F16\u8F91\u5DF2\u5173\u95ED\uFF0C\u56FE\u7247\u5DF2\u4FDD\u5B58\u5728 " + attachment.path);
+          const link2 = this.app.fileManager.generateMarkdownLink(
+            attachment,
+            path
+          );
+          area.setRangeText(
+            link2.startsWith("!") ? link2 : "!" + link2,
+            start,
+            end,
+            "end"
+          );
+          remember();
+          area.focus({ preventScroll: true });
+        } catch (e) {
+          new import_obsidian2.Notice(String(e));
+        } finally {
+          area.readOnly = save.disabled = discard.disabled = upload.disabled = false;
+        }
+      };
+      const upload = button(
+        head,
+        "\u63D2\u5165\u56FE\u7247",
+        filePicker(el, insert),
+        "image-plus"
+      );
+      upload.disabled = !!conflict;
+      pasteImages(area, insert);
       const discard = button(head, "\u53D6\u6D88", () => {
         this.app.saveLocalStorage(draft, null);
         finish();
@@ -1054,10 +1258,11 @@ var Folio = class extends import_obsidian2.ItemView {
       );
       save.disabled = !!conflict;
       area.readOnly = !!conflict;
-      area.oninput = () => this.app.saveLocalStorage(
+      const remember = () => this.app.saveLocalStorage(
         draft,
         area.value === initial ? null : { initial, text: area.value }
       );
+      area.oninput = remember;
       area.onkeydown = (e) => {
         if (e.isComposing) return;
         if (e.key === "Escape") {
@@ -1223,6 +1428,7 @@ var Folio = class extends import_obsidian2.ItemView {
         this.mode,
         this.config,
         summary?.stamp,
+        summary?.todos.length,
         this.p.catalog.paths.has(d),
         summary?.cover ?? (!this.p.catalog.paths.has(d) ? this.p.draftCover(d) : ""),
         this.lastDay
@@ -1260,14 +1466,67 @@ var Folio = class extends import_obsidian2.ItemView {
     const modal = new import_obsidian2.Modal(this.app);
     modal.setTitle(d + " \xB7 " + (cover ? "\u66F4\u6362\u5C01\u9762" : "\u9009\u62E9\u5C01\u9762"));
     const panel = modal.contentEl;
-    const apply = async (path) => {
+    const source = folder + "/" + d + ".md";
+    const doc = panel.ownerDocument;
+    let closed = false, busy = false;
+    modal.onClose = () => {
+      closed = true;
+    };
+    const apply = async (value) => {
+      if (busy || closed) return;
+      busy = true;
+      panel.setAttribute("aria-busy", "true");
+      let attachment = "";
       try {
+        let path;
+        if (typeof value === "string") path = value;
+        else {
+          const blob = await value;
+          if (closed || folder !== this.p.opts.folder) return;
+          attachment = (await saveImage(this.app, source, blob)).path;
+          if (closed) throw Error("\u5DF2\u5173\u95ED\u5C01\u9762\u9009\u62E9");
+          path = attachment;
+        }
         await this.p.setCover(d, folder, base, path);
         modal.close();
       } catch (e) {
-        new import_obsidian2.Notice(String(e));
+        new import_obsidian2.Notice(
+          String(e) + (attachment ? "\uFF0C\u56FE\u7247\u4FDD\u5B58\u5728 " + attachment : "")
+        );
+      } finally {
+        busy = false;
+        panel.removeAttribute("aria-busy");
       }
     };
+    const actions = panel.createDiv({ cls: "df-image-actions" });
+    const upload = (file) => void apply(file);
+    button(actions, "\u4E0A\u4F20\u56FE\u7247", filePicker(panel, upload), "upload", "label");
+    button(
+      actions,
+      "\u7C98\u8D34\u56FE\u7247",
+      () => {
+        if (!busy) void apply(clipboardImage(doc));
+      },
+      "clipboard-paste",
+      "label"
+    ).title = "\u7C98\u8D34\u56FE\u7247 \xB7 \u2318 / Ctrl + V";
+    pasteImages(panel, upload);
+    const current = this.imageFile(cover, source);
+    if (current)
+      button(
+        actions,
+        "\u590D\u5236\u56FE\u7247",
+        async () => {
+          try {
+            await copyImage(this.app, doc, current);
+            new import_obsidian2.Notice("\u5C01\u9762\u5DF2\u590D\u5236");
+          } catch (e) {
+            new import_obsidian2.Notice(String(e));
+          }
+        },
+        "copy",
+        "label"
+      );
     const input = panel.createEl("input", {
       type: "search",
       cls: "df-search",
@@ -1303,7 +1562,7 @@ var Folio = class extends import_obsidian2.ItemView {
       grid.empty();
       if (!matches.length)
         grid.createEl("p", {
-          text: files.length ? "\u6CA1\u6709\u5339\u914D\u7684\u56FE\u7247" : "\u8BF7\u5148\u5C06\u56FE\u7247\u653E\u5165\u7B14\u8BB0\u5E93\u3002"
+          text: files.length ? "\u6CA1\u6709\u5339\u914D\u7684\u56FE\u7247" : "\u4E0A\u4F20\u56FE\u7247\u6216\u6309 \u2318 / Ctrl + V \u7C98\u8D34\u3002"
         });
       for (const f of matches.slice(offset, offset + limit)) {
         const tile = button(grid, f.path, () => void apply(f.path));
@@ -1336,7 +1595,7 @@ var Folio = class extends import_obsidian2.ItemView {
       date.empty();
       date.createEl("strong", { text: d.slice(-2) });
       date.createEl("small", {
-        text: d === day() ? "\u4ECA\u5929" : "\u5468" + "\u65E5\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D"[dateOf(d).getDay()]
+        text: d === day() ? "\u4ECA\u5929" : WEEKDAYS[(dateOf(d).getDay() + 6) % 7]
       });
     } else
       button(line, d + (d === day() ? " \xB7 \u4ECA\u5929" : ""), open, "", "df-date");
@@ -1362,8 +1621,6 @@ var Folio = class extends import_obsidian2.ItemView {
         () => this.chooseCover(d, path ? raw : null, cover),
         cover ? "image" : "image-plus"
       );
-      button(line, "\u90A3\u5E74\u4ECA\u65E5", () => this.history(d), "history");
-      if (path) button(line, "\u5728\u65B0\u6807\u7B7E\u9875\u6253\u5F00\u539F\u6587", open, "file-text");
       if (image) this.photo(row, image, "df-cover");
       else if (cover)
         row.createEl("small", { text: "\u627E\u4E0D\u5230\u5C01\u9762\u56FE\u7247\uFF0C\u53EF\u91CD\u65B0\u9009\u62E9" });
@@ -1675,6 +1932,26 @@ var DailyFolio = class extends import_obsidian3.Plugin {
       this.pending.set(path, written);
       this.status = "\u672C\u5730\u5DF2\u5B58 \xB7 \u5F85\u540C\u6B65";
       this.defer();
+    }
+  }
+  async finishTodo(d, todo) {
+    const path = this.catalog.paths.get(d);
+    const row = this.catalog.rows.get(d);
+    const vault = this.app.vault;
+    const file = path && vault.getAbstractFileByPath(path);
+    if (!path || !(file instanceof import_obsidian3.TFile) || !row?.todos.includes(todo))
+      throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+    if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
+    this.writing.add(path);
+    try {
+      const written = await vault.process(file, (raw) => {
+        if (row !== this.catalog.rows.get(d) || file.path !== path)
+          throw Error("\u65E5\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+        return completeTodo(raw, todo);
+      });
+      this.saved(path, written);
+    } finally {
+      this.writing.delete(path);
     }
   }
   draftCover(d) {
