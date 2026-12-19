@@ -1,65 +1,50 @@
-# Daily Folio
+# Daily Folio · 拾日
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+Browse daily notes in a continuous journal, revisit past years, and write directly to Markdown.
 
-Daily Folio gives your Obsidian daily notes a continuous reading view. Scroll through one day after another, skim a month at a glance, or see what you wrote on the same date in earlier years. Click a section to write where you’re reading.
+Daily Folio 是一个 Obsidian 日记视图插件。打开今天、翻月、搜索和查看统计都不会创建日记。第一次保存内容时，插件才按日期创建 Markdown 文件。
 
-Each day is still a Markdown file in your vault. You can open today, browse the calendar, and search your journal before writing a word. Daily Folio creates the note on the first save with content.
+## 安装 0.5.0
 
-![Daily Folio overview. The journal, month view, collage, and year-over-year reflections use the same dated Markdown files.](docs/overview.svg)
+1. 下载本仓库的 [ZIP](https://github.com/zhiqli/obsidian-daily-folio/archive/refs/heads/main.zip)，解压后取出根目录的 `manifest.json`、`main.js`、`styles.css`。
+2. 把这三个文件放入笔记库的 `.obsidian/plugins/daily-folio/`。目录名须与插件 ID `daily-folio` 一致。
+3. 重启 Obsidian，在第三方插件中启用 **Daily Folio**。需要 Obsidian 1.8.7 或更新版本。建议先用测试库试写。
+4. 点击爱心日历图标，或执行命令 **Daily Folio → 打开拾日**。默认读取库根目录下的 `daily/`。如需更换，在设置中输入相对路径并点击「应用」，不会移动文件。
 
-## Install
+无需 Daily Notes、Daily Notes Editor、Dataview 或 Templater。请在每台设备关闭其他插件的启动建档选项，尤其是 Daily Notes Editor 的 Create and open on startup。官方 Daily Notes 可以保留，它的打开今日命令仍可能建档。请将常用快捷键绑定到拾日命令。
 
-1. Download the [repository ZIP](https://github.com/zhiqli/obsidian-daily-folio/archive/refs/heads/main.zip) and extract `manifest.json`, `main.js`, and `styles.css` from its root.
-2. Put the three files in `<vault>/.obsidian/plugins/daily-folio/`. The folder name must match the plugin ID, `daily-folio`.
-3. Restart Obsidian and enable **Daily Folio** under **Community plugins**. Requires Obsidian 1.8.7 or later.
-4. Click the heart-calendar icon or run **Daily Folio → 打开拾日** from the command palette. The plugin’s controls are currently in Chinese.
+## 使用
 
-Daily Folio looks in `daily/` by default. To use another folder, open **Settings → Daily Folio → 日记目录**, enter a vault-relative path, and click **应用** (Apply). Your files stay where they are.
+- **写今天** 新的一天在日记流、当月月览和拼贴中都有入口。没有文件时点「写今天」进入最后一个栏目，或在日记流点击任意栏目。插件运行时每分钟检查一次本地日期，跨午夜保留正在编辑的草稿。首次保存正文或添加待办时建档。
+- **日记封面** 在日记流点日期旁的图片图标，可从库内搜索、上传本地文件或粘贴剪贴板图片。已有封面可点「复制图片」复制为静态 PNG。已有日记会立即更新 Markdown 属性，例如 `folio-cover: "[[photos/lake.jpg]]"`。尚未建档时先在本机暂存选择，随首次正文保存一起写入。移除封面只移除引用，保留图片。内置 Git 只提交日记文件，图片需通过现有方式同步。
+- **插入图片** 在正文编辑框点击图片图标选文件，或按 ⌘ / Ctrl + V 粘贴图片。支持 PNG、JPEG、GIF、WebP、AVIF。图片立即保存在 Obsidian 配置的附件目录，正文按库内设置插入图片链接。丢弃草稿或取消引用会保留已导入的附件。剪贴板按钮需要系统授权，无法读取时可直接用粘贴快捷键。
+- **日记流** 连续滚动日期文件。点栏目或正文原位编辑，点日期打开原文件。预览使用 Obsidian Markdown 渲染器，日记流按实际高度展示完整正文，双链悬停可预览。顶部日历图标返回月份选择器。
+- **月览 / 拼贴** 选择月份后切换视图，或执行「打开拾日月览」。月览按天显示最多三行正文，跳过空栏目和模板标题。拼贴卡片内可独立滚动查看长文和图片。点击条目返回日记流。
+- **点阵图** 月历、点阵图和月览使用英文月份、星期缩写。点阵图默认展示截至本周的 20 周，每列从周一到周日，描边标记今天和所选日期。悬停可看日期、星期和估算字符数，点格子跳到当天。选择范围外的日期时，点阵图随之切换。
+- **待办** 「历史上的今天」下方按日期倒序汇总日记中的未完成任务，如 `- [ ] 预约体检`。每页显示五条，点击文字跳转到来源日期。勾选后原日记的复选框会改成 `[x]`。点击「＋」向今天日记的最后一个配置栏目追加待办，保存后才写入 Markdown。
+- **洞察** 查看热力图、连续天数、随机回顾。宽窗同时显示侧栏，窄窗可单独进入洞察。侧栏的「历史上的今天」列出全部往年同日，悬停日期可滚动阅读正文，点外部、关闭按钮或按 Esc 关闭。反复点击随机回顾可切换记录，点击「历史上的今天」标题回到今天。
+- **搜索** 匹配日期和每个栏目开头的 240 个字符。全文检索请用 Obsidian 自带搜索。
+- **主题** 雾蓝、宣纸、松庭、夜灯、暮紫或跟随 Obsidian。调色板菜单可切换专注模式。
+- **快速写入** 通过「写今天」命令或日期下的栏目按钮打开草稿。按 ⌘/Ctrl + Enter 保存。按 Esc 收起后，可从同一日期和栏目恢复本机草稿。编辑期间原文改变会阻止覆盖，请先核对原文。
 
-Daily Notes, Daily Notes Editor, Dataview, and Templater are optional. To keep today’s file from being created on startup, disable automatic daily-note creation in other plugins on each device. If your daily-note shortcut also creates files, bind it to **Daily Folio → 写今天** instead.
+## 文件与模板
 
-## Read and write
+只处理所选目录直属的 `YYYY-MM-DD.md`。不需要重命名或批量转换。在 **设置 → Daily Folio → 日记栏目 → 编辑栏目** 或顶部调色板菜单中管理栏目，每行一个二级标题，支持表情和双链。首次配置时尝试从最近三篇日记的共同二级标题推断，至少需要两篇。若无法识别，则使用「记录」和「随想」。栏目设置存储在本机，不会批量更改已有文件。内置模板会使用设置中的标题生成新日记。外部模板请留意标题是否匹配。
 
-| View | What you can do |
-| --- | --- |
-| **Journal · 日记流** | Read full entries in a continuous scroll with Obsidian’s Markdown rendering and link previews. Click a section or its text to edit it in place. Click the date to open the original note. |
-| **Month · 月览** | Skim up to three lines per day, with empty sections and template headings omitted. Select an entry to return to that day in the journal. |
-| **Collage · 拼贴** | Browse the month as cards with text and images. Scroll within a card to read a longer entry. |
-| **Insights · 洞察** | Jump to a day from the 20-week activity grid, check your streak, or open a random entry. **历史上的今天** shows entries from the same month and day in earlier years. On narrow screens, open Insights from the toolbar. |
+现有文件按标题定位，目标栏目不存在时会加到末尾。重复标题和未闭合代码块会阻止快速修改，复杂文档请用原生编辑器。未匹配的栏目保留在正文中。日期文件数量包含空文件，连续天数按摘要是否非空估算。自定义提示、旧模板标题等可能被计入，代码块不计入。
 
-Run **Daily Folio → 写今天** to open a draft for today, or click a section on the date you want to edit. Press <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> to save. <kbd>Esc</kbd> closes the editor and keeps the draft on this device. Reopen the same date and section to resume. If the source note changes while you’re editing, Daily Folio keeps the draft and asks you to check the note before saving.
+模板设置接受静态 Markdown 文件路径，支持 `{{date}}`。含 Templater 或其他未支持变量的模板会停止建档。请避免其他插件同时改写新文件。历史回顾在视图中显示，无需把查询写入新文件。
 
-Use the image button beside a date to choose a cover from your vault. The cover is stored as a Markdown property, such as `folio-cover: "[[photos/lake.jpg]]"`. For a date without a note, the selection is kept locally until the first save. The weekly photo panel uses each day’s cover or its first local image.
+## 隐私与同步
 
-Journal search matches dates and the first 240 characters of each section. Use Obsidian search for full-text queries. The palette menu offers five built-in themes, an option to follow Obsidian’s theme, and a focus mode.
+Markdown 文件是已保存日记的唯一来源。摘要和未完成的任务以明文缓存在本机 IndexedDB，草稿及偏好使用 Obsidian 的本地存储。缓存可重建，未提交的草稿不跨设备同步。删除插件不会主动清理浏览器存储。插件没有遥测。笔记中的外部资源遵循 Obsidian 渲染行为。
 
-## Files and templates
+默认由现有工具同步。可选桌面 Git 模式需要系统 Git、以库为根的仓库、同名上游分支和可用凭据。启用前请确认是自己控制的私有远端，关闭其他自动 Git 工具。该功能会执行本机 Git 配置与钩子，限可信仓库。
 
-Daily Folio reads files named `YYYY-MM-DD.md` directly inside the selected folder. Point it at your existing journals to start reading.
+- 开启后，拾日保存约 60 秒后尝试 fetch、提交并推送本次写入的日期文件。附件及原生编辑器的独立修改不在范围内。关闭应用会取消内存中的任务，日记仍保留在磁盘。
+- 未跟踪的其他文件、已暂存内容、本地和远端提交不一致均可能暂停同步。请在外部 Git 工具核对并处理。失败可能留下暂存文件或未推送提交。
+- 这个版本不自动拉取、合并、强推或解决离线双写。跨设备编辑前先同步到本地。使用网盘或已有 Git 工作流时保持关闭。
 
-Set your sections under **Settings → Daily Folio → 日记栏目 → 编辑栏目**. Enter one level-two heading per line. Headings can include emoji and wikilinks. On first setup, Daily Folio looks for headings shared by the most recent notes and falls back to **记录** (Notes) and **随想** (Thoughts). Section settings apply to new notes and how existing notes are displayed.
+## 开发
 
-The built-in template uses your configured section headings. You can also point **模板文件** at a static Markdown template in the vault. It accepts `{{date}}`. Unsupported placeholders, including Templater expressions, stop note creation.
-
-When you write to an existing note, Daily Folio finds the section by heading and appends a missing section at the end. Use Obsidian’s editor for notes with duplicate headings or unclosed code fences. The file count includes empty notes. The streak uses a local text summary to estimate which days contain an entry.
-
-## Storage and sync
-
-Saved entries are ordinary vault files and sync through your existing setup. Daily Folio keeps a rebuildable summary cache in local IndexedDB and stores preferences and unfinished drafts on the current device. Drafts stay on that device. Daily Folio sends no telemetry.
-
-Optional desktop Git sync requires system Git, a repository rooted at the vault, a same-named upstream branch, and working credentials. Use a private remote you control and a repository whose Git configuration and hooks you trust. Disable other automatic Git tools before enabling it.
-
-About a minute after a save, Daily Folio checks the upstream, then attempts to commit and push the dated notes it wrote. Attachments and edits made directly in Obsidian sync through your usual tools. Staged changes, unrelated files, or a branch mismatch can pause the job. Resolve those conditions in your Git client. Pulls and merges are handled separately in that client.
-
-## Development
-
-With Node.js 22 or later, run:
-
-```sh
-npm ci
-npm test
-npm run pack:plugin
-```
-
-The installable archive is written to `dist/daily-folio.zip`.
+使用 Node.js 22 或更新版本，运行 `npm ci`、`npm test`、`npm run pack:plugin`。打包输出为 `dist/daily-folio.zip`。测试覆盖 Markdown 解析、日期边界、虚拟列表窗口、模拟 Obsidian API 以及本地临时 Git 远端。模拟测试不等于真实桌面或移动设备兼容性验证。
