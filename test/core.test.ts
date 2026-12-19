@@ -1,0 +1,47 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  append,
+  builtin,
+  day,
+  key,
+  range,
+  shift,
+  summarize,
+  template,
+  checkFolder,
+} from "../src/core";
+test("strict dates and paths", () => {
+  assert.equal(key("daily/2024-02-29.md", "daily"), "2024-02-29");
+  for (const file of ["2025-02-29", "other", "foo/2024-01-01", "2024-1-01"])
+    assert.equal(key("daily/" + file + ".md", "daily"), "");
+  for (const path of ["../daily", ".git", "/daily", "a//b", "a/../b"])
+    assert(!checkFolder(path));
+  assert.equal(shift("2024-03-01", -1), "2024-02-29");
+});
+test("empty template, user text and Dataview", () => {
+  const base =
+    template(builtin, "2026-01-01") +
+    '\n## 📸 历史上的今天\n```dataview\nFROM "daily"\n```\n';
+  assert.equal(summarize(base).count, 0);
+  const raw = append(append(base, 1, "Hello"), 0, "[[Book]]");
+  assert.deepEqual(summarize(raw).parts, ["Book", "Hello", ""]);
+  assert(raw.endsWith(base.slice(base.indexOf("## 📸"))));
+  assert.throws(() => template("<% include %>", day()));
+  assert.throws(() => append(base, 0, "   "));
+  assert.throws(() => append(base + builtin, 0, "x"));
+  assert.throws(() => append(base + "\n~~~js", 1, "test"));
+});
+test("legacy content and CRLF survive", () => {
+  const orig = "## old\r\n![[x.jpg]]\r\n";
+  const r = append(orig, 1, "first\nsecond");
+  assert(r.startsWith(orig));
+  assert(!/(?<!\r)\n/.test(r));
+  assert.equal(summarize(r).photo, "x.jpg");
+});
+test("ten thousand notes use a bounded DOM window", () => {
+  for (let i = 0; i < 10000; i++) {
+    const [a, b] = range(i * 200, 800, 200, 10000);
+    assert(a <= i && b > i && b - a <= 10);
+  }
+});
