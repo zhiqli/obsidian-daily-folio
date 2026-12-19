@@ -287,3 +287,38 @@ export function rowAt(offsets: number[], pixel: number) {
   }
   return lo;
 }
+
+// Month rows show the first meaningful line of each populated section.
+// Keep inline Markdown intact and never render a template heading as the excerpt.
+export function monthExcerpt(raw: string, names = defaults): string[] {
+  const found = new Map<number, string[]>();
+  let attachment = false;
+  let code = false;
+  const source = readable(raw);
+  for (const { text, section } of scan(source, names).lines) {
+    if (!text || /^#{1,6}(?:\s|$)|^(?:-{3,}|_{3,}|\*{3,})$/.test(text))
+      continue;
+    const value = text
+      .replace(/^(?:>\s*)+/, "")
+      .replace(/^\[![^\]]+\][+-]?\s*/, "")
+      .replace(/^(?:[-+*]|\d+[.)])(?:\s+\[[ xX-]\])?(?:\s+|$)/, "")
+      .replace(/!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)/g, () => {
+        attachment = true;
+        return "";
+      })
+      .trim();
+    if (!value || /^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value)) continue;
+    const lines = found.get(section) || [];
+    if (lines.length < 3) lines.push(value);
+    found.set(section, lines);
+  }
+  if (!found.size) {
+    if (attachment) return ["含附件"];
+    code = /^(?:`{3,}|~{3,})/m.test(source);
+    return [code ? "含代码片段" : "暂无正文"];
+  }
+  const groups = Array.from(found.values());
+  const choices = groups.map((lines) => lines[0]);
+  if (choices.length === 1) choices.push(...groups[0].slice(1));
+  return choices.slice(0, 3);
+}

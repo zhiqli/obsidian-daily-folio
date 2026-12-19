@@ -12,6 +12,7 @@ import {
 import type DailyFolio from "./main";
 import {
   readable,
+  monthExcerpt,
   previewSections,
   editable,
   day,
@@ -537,6 +538,9 @@ export class Folio extends ItemView {
     m.onClose = () => this.closeHover();
     m.open();
   }
+  openMonth() {
+    this.go(day(), 1);
+  }
   writeToday() {
     this.go(day());
     void this.edit(day(), this.p.opts.sections.length - 1);
@@ -780,7 +784,7 @@ export class Folio extends ItemView {
     this.calendar();
     this.stats();
     this.size =
-      this.mode === 1 ? 64 : this.mode === 2 ? 210 : this.compact ? 270 : 240;
+      this.mode === 1 ? 106 : this.mode === 2 ? 210 : this.compact ? 270 : 240;
     this.rebuild();
     if (this.target) {
       const j = this.data.indexOf(this.target);
@@ -885,7 +889,16 @@ export class Folio extends ItemView {
           ? void this.original(d)
           : void this.edit(d, this.p.opts.sections.length - 1);
     const line = row.createDiv({ cls: "df-head" });
-    button(line, d + (d === day() ? " · 今天" : ""), open, "", "df-date");
+    if (mode === 1) {
+      const date = button(line, d, open, "", "df-date");
+      date.empty();
+      date.createEl("strong", { text: d.slice(-2) });
+      date.createEl("small", {
+        text:
+          d === day() ? "今天" : "周" + "日一二三四五六"[dateOf(d).getDay()],
+      });
+    } else
+      button(line, d + (d === day() ? " · 今天" : ""), open, "", "df-date");
     line.createDiv({ cls: "df-spacer" });
     if (!mode) {
       button(line, "那年今日", () => this.history(d), "history");
@@ -897,7 +910,8 @@ export class Folio extends ItemView {
     if (row.parentElement !== this.canvas) return;
     const names = this.p.opts.sections;
     if (mode) {
-      const md = readable(raw);
+      const md =
+        mode === 1 ? monthExcerpt(raw, names).join("  \n") : readable(raw);
       const preview = row.createDiv({ cls: "df-excerpt" });
       preview.tabIndex = 0;
       preview.onclick = (e) => {

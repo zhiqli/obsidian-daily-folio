@@ -60,6 +60,11 @@ export default class DailyFolio extends Plugin {
       callback: () => void this.open(),
     });
     this.addCommand({
+      id: "month",
+      name: "打开拾日月览",
+      callback: () => void this.open().then((v) => v?.openMonth()),
+    });
+    this.addCommand({
       id: "today",
       name: "写今天",
       callback: () => void this.open().then((v) => v?.writeToday()),

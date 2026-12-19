@@ -142,7 +142,15 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
         c.outerHTML,
     );
   v.go("2026-12-18", 1);
-  assert(c.querySelector(".df-mode1"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(
+    c.querySelector(".df-mode1 .df-excerpt").textContent,
+    /^A paragraph/,
+  );
+  assert(
+    !c.querySelector(".df-mode1 .df-excerpt").textContent.includes("随想"),
+  );
+  assert.equal(c.querySelector(".df-mode1 .df-date strong").textContent, "18");
   v.go("2026-12-18", 2);
   assert(c.querySelector(".df-mode2"));
   await p.write("2026-12-19", 1, "test", "daily", null);

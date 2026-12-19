@@ -214,6 +214,33 @@ function rowAt(offsets, pixel) {
   }
   return lo;
 }
+function monthExcerpt(raw, names = defaults) {
+  const found = /* @__PURE__ */ new Map();
+  let attachment = false;
+  let code = false;
+  const source = readable(raw);
+  for (const { text, section } of scan(source, names).lines) {
+    if (!text || /^#{1,6}(?:\s|$)|^(?:-{3,}|_{3,}|\*{3,})$/.test(text))
+      continue;
+    const value = text.replace(/^(?:>\s*)+/, "").replace(/^\[![^\]]+\][+-]?\s*/, "").replace(/^(?:[-+*]|\d+[.)])(?:\s+\[[ xX-]\])?(?:\s+|$)/, "").replace(/!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)/g, () => {
+      attachment = true;
+      return "";
+    }).trim();
+    if (!value || /^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value)) continue;
+    const lines = found.get(section) || [];
+    if (lines.length < 3) lines.push(value);
+    found.set(section, lines);
+  }
+  if (!found.size) {
+    if (attachment) return ["\u542B\u9644\u4EF6"];
+    code = /^(?:`{3,}|~{3,})/m.test(source);
+    return [code ? "\u542B\u4EE3\u7801\u7247\u6BB5" : "\u6682\u65E0\u6B63\u6587"];
+  }
+  const groups = Array.from(found.values());
+  const choices = groups.map((lines) => lines[0]);
+  if (choices.length === 1) choices.push(...groups[0].slice(1));
+  return choices.slice(0, 3);
+}
 
 // src/catalog.ts
 var Catalog = class {
@@ -780,6 +807,9 @@ var Folio = class extends import_obsidian2.ItemView {
     m.onClose = () => this.closeHover();
     m.open();
   }
+  openMonth() {
+    this.go(day(), 1);
+  }
   writeToday() {
     this.go(day());
     void this.edit(day(), this.p.opts.sections.length - 1);
@@ -974,7 +1004,7 @@ var Folio = class extends import_obsidian2.ItemView {
     this.bar();
     this.calendar();
     this.stats();
-    this.size = this.mode === 1 ? 64 : this.mode === 2 ? 210 : this.compact ? 270 : 240;
+    this.size = this.mode === 1 ? 106 : this.mode === 2 ? 210 : this.compact ? 270 : 240;
     this.rebuild();
     if (this.target) {
       const j = this.data.indexOf(this.target);
@@ -1069,7 +1099,15 @@ var Folio = class extends import_obsidian2.ItemView {
     const mode = this.mode;
     const open = () => mode ? this.go(d) : path ? void this.original(d) : void this.edit(d, this.p.opts.sections.length - 1);
     const line = row.createDiv({ cls: "df-head" });
-    button(line, d + (d === day() ? " \xB7 \u4ECA\u5929" : ""), open, "", "df-date");
+    if (mode === 1) {
+      const date = button(line, d, open, "", "df-date");
+      date.empty();
+      date.createEl("strong", { text: d.slice(-2) });
+      date.createEl("small", {
+        text: d === day() ? "\u4ECA\u5929" : "\u5468" + "\u65E5\u4E00\u4E8C\u4E09\u56DB\u4E94\u516D"[dateOf(d).getDay()]
+      });
+    } else
+      button(line, d + (d === day() ? " \xB7 \u4ECA\u5929" : ""), open, "", "df-date");
     line.createDiv({ cls: "df-spacer" });
     if (!mode) {
       button(line, "\u90A3\u5E74\u4ECA\u65E5", () => this.history(d), "history");
@@ -1080,7 +1118,7 @@ var Folio = class extends import_obsidian2.ItemView {
     if (row.parentElement !== this.canvas) return;
     const names = this.p.opts.sections;
     if (mode) {
-      const md = readable(raw);
+      const md = mode === 1 ? monthExcerpt(raw, names).join("  \n") : readable(raw);
       const preview = row.createDiv({ cls: "df-excerpt" });
       preview.tabIndex = 0;
       preview.onclick = (e) => {
@@ -1251,6 +1289,11 @@ var DailyFolio = class extends import_obsidian3.Plugin {
       id: "open",
       name: "\u6253\u5F00\u62FE\u65E5",
       callback: () => void this.open()
+    });
+    this.addCommand({
+      id: "month",
+      name: "\u6253\u5F00\u62FE\u65E5\u6708\u89C8",
+      callback: () => void this.open().then((v) => v?.openMonth())
     });
     this.addCommand({
       id: "today",

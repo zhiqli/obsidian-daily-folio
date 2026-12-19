@@ -111,3 +111,29 @@ test("variable heights and rapid scrollbar jumps clamp to real rows", () => {
   assert.equal(rowAt(offsets, Infinity), 9999);
   assert.equal(rowAt(offsets, -5), 0);
 });
+import { monthExcerpt } from "../src/core";
+test("month view skips headings, properties and empty sections; preserves inline formatting", () => {
+  const templateText = template(builtin, "2026-12-19");
+  assert.deepEqual(monthExcerpt(templateText), ["暂无正文"]);
+  const raw = append(
+    templateText,
+    1,
+    "- **正文**\n- [[双链]]\n- [文章](https://example.com)",
+  );
+  assert.deepEqual(monthExcerpt(raw), [
+    "**正文**",
+    "[[双链]]",
+    "[文章](https://example.com)",
+  ]);
+  assert.deepEqual(monthExcerpt(append(raw, 0, "- 阅读内容")), [
+    "阅读内容",
+    "**正文**",
+  ]);
+  assert.deepEqual(
+    monthExcerpt(
+      '## 📖 [[阅读]]\n## 📝 [[想法]]\n- 真的正文\n## 历史上的今天\n```dataview\nFROM "daily"\n```',
+    ),
+    ["真的正文"],
+  );
+  assert.deepEqual(monthExcerpt("## 图片\n![[x.jpg]]"), ["含附件"]);
+});

@@ -4,7 +4,7 @@ Browse daily notes in a continuous journal, revisit past years, and write direct
 
 Daily Folio 是一个 Obsidian 日记视图插件。打开今天、翻月、搜索和查看统计都不会创建日记。第一次保存内容时，插件才按日期创建 Markdown 文件。
 
-## 安装 0.3.0
+## 安装 0.3.1
 
 1. 下载本仓库的 [ZIP](https://github.com/zhiqli/obsidian-daily-folio/archive/refs/heads/main.zip)，解压后取出根目录的 `manifest.json`、`main.js`、`styles.css`。
 2. 把这三个文件放入笔记库的 `.obsidian/plugins/daily-folio/`。目录名须与插件 ID `daily-folio` 一致。
@@ -16,7 +16,7 @@ Daily Folio 是一个 Obsidian 日记视图插件。打开今天、翻月、搜�
 ## 使用
 
 - **日记流** 连续滚动日期文件。点栏目或正文原位编辑，点日期打开原文件。预览使用 Obsidian Markdown 渲染器，日记流按实际高度展示完整正文，双链悬停可预览。顶部日历图标返回月份选择器。
-- **月览 / 拼贴** 选择月份后切换视图。拼贴卡片内可独立滚动查看长文和图片。点击条目返回日记流。
+- **月览 / 拼贴** 选择月份后切换视图，或执行「打开拾日月览」。月览按天显示最多三行正文，跳过空栏目和模板标题。拼贴卡片内可独立滚动查看长文和图片。点击条目返回日记流。
 - **洞察** 查看热力图、连续天数、随机回顾。宽窗同时显示侧栏，窄窗可单独进入洞察。侧栏和日期旁的历史按钮列出全部往年同日，悬停日期可滚动阅读正文，点外部、关闭按钮或按 Esc 关闭。反复点击随机回顾可切换记录，点击「历史上的今天」标题回到今天。
 - **搜索** 匹配日期和每个栏目开头的 240 个字符。全文检索请用 Obsidian 自带搜索。
 - **主题** 雾蓝、宣纸、松庭、夜灯、暮紫或跟随 Obsidian。调色板菜单可切换专注模式。

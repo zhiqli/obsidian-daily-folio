@@ -567,7 +567,38 @@
 }
 .df .df-mode1 .df-excerpt {
   cursor: pointer;
-  max-height: 26px;
+  max-height: 75px;
+  line-height: 25px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.df .df-mode1 .df-excerpt p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-height: 25px;
+  margin: 0;
+  overflow: hidden;
+}
+.df .df-mode1 .df-head {
+  width: 54px;
+}
+.df .df-mode1 button.df-date {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 4px;
+  gap: 1px;
+}
+.df .df-mode1 .df-date strong {
+  font-size: 24px;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.df .df-mode1 .df-date small {
+  font-weight: 400;
+  font-size: 12px;
 }
 .df .df-mode2 .df-excerpt {
   cursor: pointer;
