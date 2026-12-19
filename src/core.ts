@@ -1,3 +1,4 @@
+import { coverOf, embeddedPhoto, metadata } from "./covers";
 export const pad = (n: number) => String(n).padStart(2, "0");
 export function day(t = new Date()) {
   return [t.getFullYear(), pad(t.getMonth() + 1), pad(t.getDate())].join("-");
@@ -9,6 +10,20 @@ export function shift(d: string, by: number) {
   const t = dateOf(d);
   t.setDate(t.getDate() + by);
   return day(t);
+}
+export function weekStart(d: string) {
+  return shift(d, -((dateOf(d).getDay() + 6) % 7));
+}
+
+// Keep the chart still while navigating within its twenty visible weeks.
+export function heatWindow(today: string, selected: string) {
+  const end = shift(weekStart(today), 6);
+  const start = shift(end, -139);
+  const first =
+    selected < start || selected > end
+      ? shift(weekStart(selected), -133)
+      : start;
+  return Array.from({ length: 140 }, (_, i) => shift(first, i));
 }
 export function key(path: string, folder: string) {
   const d = path.slice(folder.length + 1, -3);
@@ -171,10 +186,7 @@ export function summarize(raw: string, names = defaults) {
       /^今天是.*dateformat.*那年今日/.test(text)
     )
       continue;
-    photo ||=
-      text.match(
-        /!\[\[([^|\]]+\.(?:png|jpe?g|webp|gif))(?:\|[^\]]*)?\]\]/i,
-      )?.[1] || "";
+    if (!photo && text.includes("![")) photo = embeddedPhoto(text);
     const s = text
       .replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2")
       .replace(/^#+\s*/, "");
@@ -183,7 +195,7 @@ export function summarize(raw: string, names = defaults) {
       parts[i] = (parts[i] + " " + s).trim().slice(0, 240);
     count += s.replace(/\s/g, "").length;
   }
-  return { parts, count, photo };
+  return { parts, count, photo, cover: coverOf(raw) };
 }
 export type Summary = ReturnType<typeof summarize>;
 export function range(top: number, height: number, size: number, n: number) {
@@ -240,10 +252,7 @@ export function replacePart(
   );
 }
 function metadataEnd(raw: string) {
-  const meta = raw.match(
-    /^---[ \t]*\r?\n[\s\S]*?^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m,
-  );
-  return meta?.index === 0 ? meta[0].length : 0;
+  return metadata(raw)?.length ?? 0;
 }
 export function readable(raw: string) {
   return raw

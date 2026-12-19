@@ -214,7 +214,7 @@
 .df-numbers {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  margin: 16px -8px;
+  margin: 0 -8px 16px;
   text-align: center;
 }
 .df-numbers div + div {
@@ -228,12 +228,56 @@
 }
 .df-heat {
   display: grid;
-  grid-template-rows: repeat(7, 1fr);
-  grid-auto-flow: column;
+  grid-template-columns: 24px repeat(20, minmax(0, 1fr));
+  grid-template-rows: 16px repeat(7, auto);
+  gap: 3px 2px;
+  align-items: center;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--sub);
+}
+.df .df-heat span {
+  height: 0;
+  line-height: 0;
+}
+.df .df-heat .df-heat-month {
+  font-size: 11px;
+}
+.df .df-heat .df-heat-right {
+  justify-self: end;
+}
+.df .df-heat .df-current {
+  font-weight: 600;
+  color: var(--ink);
+}
+.df .df-heat button[aria-current="date"] {
+  outline: 1.5px solid var(--ink);
+}
+.df .df-heat button.df-selected:not([aria-current]) {
+  outline: 1.5px solid var(--blue);
+}
+.df .df-heat .df-future {
+  opacity: 0.28;
+}
+.df-heat-key {
+  margin-top: 14px;
+  display: flex;
   gap: 3px;
+  align-items: center;
+  font-size: 10px;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.df-heat-key span:empty {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
 }
 .df .df-heat button.df-btn {
   border-radius: 2px;
+  width: 100%;
+  min-height: 0;
   aspect-ratio: 1;
   padding: 0;
   background: var(--heat1);
@@ -709,4 +753,108 @@ textarea.df-config {
   width: 100%;
   min-height: 140px;
   margin-bottom: 16px;
+}
+
+.df button.df-write {
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--soft);
+  color: var(--blue);
+}
+.df .df-mode0 .df-cover {
+  display: block;
+  width: 100%;
+  height: clamp(120px, 20cqw, 216px);
+  border-radius: 12px;
+  object-fit: cover;
+  margin: 8px 0 14px;
+}
+.df .df-mode1 .df-cover {
+  width: clamp(44px, 10%, 76px);
+  height: 64px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.df .df-mode2 .df-cover + .df-excerpt {
+  height: calc(100% - 116px);
+}
+.df .df-mode2 button.df-write {
+  background: var(--paper);
+  margin: 12px 0;
+}
+.df-photos,
+.df-picker {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.df .df-photos button.df-btn,
+.df-picker button.df-btn {
+  position: relative;
+  display: block;
+  height: auto;
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 9px;
+  box-shadow: none;
+}
+.df .df-photos button.df-btn {
+  height: clamp(74px, 9cqw, 112px);
+  background: var(--soft);
+}
+.df .df-photos button.df-btn:hover {
+  outline: 2px solid var(--mark);
+}
+.df-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.df-photos span {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 18px 6px 5px;
+  background: linear-gradient(transparent, #0009);
+  color: white;
+  text-align: left;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.df-picker {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow-y: auto;
+  max-height: 48vh;
+  padding: 3px;
+  grid-auto-rows: max-content;
+}
+.df-picker p {
+  grid-column: 1/-1;
+}
+.df-picker .df-thumb {
+  height: 92px;
+}
+.df-picker span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px;
+  font-size: 12px;
+}
+.df-picker-controls {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+@container (max-width:440px) {
+  .df .df-mode0 .df-head button.df-write svg {
+    display: none;
+  }
+  .df .df-mode0 .df-head button.df-date {
+    font-size: 12px;
+    padding-left: 0;
+  }
 }

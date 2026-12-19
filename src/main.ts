@@ -9,6 +9,7 @@ import {
   Setting,
   TFile,
 } from "obsidian";
+import { imagePath, withCover } from "./covers";
 import { Catalog } from "./catalog";
 import {
   append,
@@ -182,6 +183,56 @@ export default class DailyFolio extends Plugin {
     await w.revealLeaf(leaf);
     if (leaf.view instanceof Folio) return leaf.view;
   }
+  private saved(path: string, written: string) {
+    this.catalog.change(path);
+    if (this.repo) {
+      this.pending.set(path, written);
+      this.status = "本地已存 · 待同步";
+      this.defer();
+    }
+  }
+  draftCover(d: string): string {
+    return (
+      this.app.loadLocalStorage(
+        "daily-folio-cover:" + this.opts.folder + "/" + d + ".md",
+      ) || ""
+    );
+  }
+  async setCover(
+    d: string,
+    folder: string,
+    base: string | null,
+    image: string,
+  ) {
+    const v = this.app.vault;
+    if (!valid(d) || folder !== this.opts.folder || !checkFolder(folder))
+      throw Error("日记目录或日期已变化");
+    if (
+      image &&
+      (!imagePath(image) || !(v.getAbstractFileByPath(image) instanceof TFile))
+    )
+      throw Error("找不到库内图片");
+    const path = folder + "/" + d + ".md";
+    if (this.writing.has(path)) throw Error("正在保存");
+    this.writing.add(path);
+    try {
+      const file = v.getAbstractFileByPath(path);
+      if (!file && base === null) {
+        this.app.saveLocalStorage("daily-folio-cover:" + path, image || null);
+        this.refresh();
+        return;
+      }
+      if (!(file instanceof TFile) || base === null)
+        throw Error("文件状态已变化，请重新选择");
+      const written = await v.process(file, (raw) => {
+        if (raw !== base) throw Error("日记已变化，请重新选择封面");
+        return withCover(raw, image);
+      });
+      this.saved(path, written);
+    } finally {
+      this.writing.delete(path);
+    }
+  }
   async write(
     d: string,
     i: number,
@@ -222,15 +273,13 @@ export default class DailyFolio extends Plugin {
           raw = await v.read(t);
         }
         written = append(template(raw, d), i, text, this.opts.sections);
+        const cover = this.draftCover(d);
+        if (cover) written = withCover(written, cover);
         if (!v.getAbstractFileByPath(folder)) await v.createFolder(folder);
         await v.create(path, written);
+        if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
-      this.catalog.change(path);
-      if (this.repo) {
-        this.pending.set(path, written);
-        this.status = "本地已存 · 待同步";
-        this.defer();
-      }
+      this.saved(path, written);
     } finally {
       this.writing.delete(path);
     }

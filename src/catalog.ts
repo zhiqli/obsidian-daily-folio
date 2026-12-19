@@ -78,6 +78,7 @@ export class Catalog {
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!(f instanceof TFile)) return;
     const stamp =
+      "2:" +
       JSON.stringify(this.names) +
       ":" +
       f.stat.mtime +

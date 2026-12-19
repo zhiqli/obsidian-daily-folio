@@ -40,6 +40,7 @@ el.empty = function () {
 class TFile {
   constructor(path) {
     this.path = path;
+    this.name = path.split("/").at(-1);
     this.stat = { mtime: 1, size: 50, ctime: 1 };
   }
 }
@@ -77,7 +78,16 @@ const fake = {
   TFile,
   ItemView,
   PluginSettingTab: class {},
-  Modal: class {},
+  Modal: class {
+    contentEl = window.document.createElement("div");
+    setTitle() {}
+    open() {
+      window.document.body.append(this.contentEl);
+    }
+    close() {
+      this.contentEl.remove();
+    }
+  },
   Platform: {},
   setIcon: (el, n) => (el.textContent = n),
 };
@@ -86,7 +96,11 @@ new Function("module", "require", fs.readFileSync("main.js", "utf8"))(
   exportsObj,
   (k) => (k === "obsidian" ? fake : require(k)),
 );
-test("compiled plugin loads, browses, detects stale writes and saves into Markdown", async () => {
+test("compiled plugin loads, browses, detects stale writes and saves into Markdown", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date(2026, 11, 19, 12).getTime(),
+  });
   const p = new exportsObj.exports.default();
   const files = new Map(),
     store = new Map();
@@ -97,18 +111,31 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       ".md";
     files.set(path, "## 📝 [[随想]]\nA paragraph <script>test</script>");
   }
+  const image = new TFile("photos/test.jpg");
   const vault = {
+    getFiles: () => [image],
+    getResourcePath: (f) => "app://local/" + f.path,
     on() {},
     getMarkdownFiles: () => [...files.keys()].map((k) => new TFile(k)),
     getAbstractFileByPath: (k) =>
-      files.has(k) ? new TFile(k) : k === "daily" ? {} : null,
+      k === image.path
+        ? image
+        : files.has(k)
+          ? new TFile(k)
+          : k === "daily"
+            ? {}
+            : null,
     read: (f) => files.get(f.path),
     cachedRead: (f) => files.get(f.path),
     create: async (k, v) => {
       assert(!files.has(k));
       files.set(k, v);
     },
-    process: async (f, fn) => files.set(f.path, fn(files.get(f.path))),
+    process: async (f, fn) => {
+      const written = fn(files.get(f.path));
+      files.set(f.path, written);
+      return written;
+    },
   };
   p.app = {
     vault,
@@ -133,6 +160,39 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.equal(c.querySelectorAll("script").length, 0);
   assert(c.querySelectorAll(".df-entry").length < 12);
   assert.equal(c.querySelectorAll(".df-month button").length, 31);
+  assert(!c.textContent.includes("记录足迹"));
+  assert.equal(c.querySelectorAll(".df-heat button").length, 140);
+  assert.ok(
+    c
+      .querySelector('.df-heat [aria-current="date"]')
+      .title.includes("2026-12-19 · 周六"),
+  );
+  assert(c.querySelector(".df-heat").textContent.includes("12月"));
+  assert(c.querySelector(".df-heat-key").textContent.includes("12.14 – 12.20"));
+  assert(!c.querySelector(".df-album"));
+  for (const mode of [0, 1, 2]) {
+    v.go("2026-12-19", mode);
+    c.querySelector(".df-write").click();
+    assert(c.querySelector("textarea"));
+    c.querySelector("textarea").onkeydown({
+      key: "Escape",
+      stopPropagation() {},
+    });
+    assert.equal(files.size, 120);
+  }
+  c.querySelector(".df-write").click();
+  const late = c.querySelector("textarea");
+  late.value = "test";
+  late.oninput();
+  t.mock.timers.setTime(new Date(2026, 11, 20, 0, 1).getTime());
+  v.update();
+  assert.equal(v.selected, "2026-12-20");
+  assert.equal(c.querySelector("textarea"), late);
+  assert(c.querySelector('[data-date="2026-12-20"] .df-write'));
+  assert.equal(files.size, 120);
+  late.onkeydown({ key: "Escape", stopPropagation() {} });
+  t.mock.timers.setTime(new Date(2026, 11, 19, 12).getTime());
+  v.update();
   if (process.env.FOLIO_HTML)
     fs.writeFileSync(
       process.env.FOLIO_HTML,
@@ -141,6 +201,14 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
         "</style>" +
         c.outerHTML,
     );
+  c.querySelector('[aria-label="添加封面"]').click();
+  window.document.querySelector(".df-picker button").click();
+  await new Promise((r) => setTimeout(r, 10));
+  v.update();
+  assert.equal(files.size, 120);
+  assert.equal(p.draftCover("2026-12-19"), image.path);
+  assert(c.querySelector(".df-mode0 .df-cover"));
+  assert(c.querySelector(".df-album .df-thumb"));
   v.go("2026-12-18", 1);
   await new Promise((r) => setTimeout(r, 10));
   assert.match(
@@ -150,18 +218,36 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert(
     !c.querySelector(".df-mode1 .df-excerpt").textContent.includes("随想"),
   );
-  assert.equal(c.querySelector(".df-mode1 .df-date strong").textContent, "18");
+  assert.equal(
+    c.querySelector('.df-mode1[data-date="2026-12-18"] .df-date strong')
+      .textContent,
+    "18",
+  );
   v.go("2026-12-18", 2);
   assert(c.querySelector(".df-mode2"));
-  await p.write("2026-12-19", 1, "test", "daily", null);
+  c.querySelector(".df-write").click();
+  assert.equal(c.querySelector("textarea").value, "test");
+  c.querySelector(".df-edit .active").click();
+  await new Promise((r) => setTimeout(r, 20));
+  v.go("2026-12-28");
+  assert(c.querySelector(".df-album").textContent.includes("最近照片"));
+  c.querySelector(".df-photos button").click();
+  assert.equal(v.selected, "2026-12-19");
   assert.equal(files.size, 121);
   const path = "daily/2026-12-19.md",
     raw = files.get(path);
   assert(raw.includes("test"));
+  assert(raw.includes('folio-cover: "[[photos/test.jpg]]"'));
+  assert.equal(p.draftCover("2026-12-19"), "");
   await assert.rejects(p.write("2026-12-19", 1, "duplicate", "daily", null));
   assert.equal(files.get(path), raw);
   await p.write("2026-12-19", 0, "new", "daily", raw);
   assert(files.get(path).includes("new") && files.get(path).includes("test"));
+  await assert.rejects(p.setCover("2026-12-19", "daily", raw, ""));
+  assert(files.get(path).includes("folio-cover"));
+  await p.setCover("2026-12-19", "daily", files.get(path), "");
+  assert(!files.get(path).includes("folio-cover"));
+  assert(files.get(path).includes("new"));
   v.go("2026-12-19");
   await new Promise((r) => setTimeout(r, 20));
   const body = c.querySelector('.df-body[data-source="daily/2026-12-19.md"]');

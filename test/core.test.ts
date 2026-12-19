@@ -137,3 +137,44 @@ test("month view skips headings, properties and empty sections; preserves inline
   );
   assert.deepEqual(monthExcerpt("## 图片\n![[x.jpg]]"), ["含附件"]);
 });
+
+import { weekStart, heatWindow } from "../src/core";
+import { coverOf, withCover, embeddedPhoto } from "../src/covers";
+test("heatmap runs Monday to Sunday, including year and leap boundaries", () => {
+  assert.equal(weekStart("2027-01-03"), "2026-12-28");
+  const days = heatWindow("2024-02-29", "2024-02-29");
+  assert.equal(days.length, 140);
+  assert.equal(days.at(-1), "2024-03-03");
+  assert.equal(days.at(-7), "2024-02-26");
+  assert.deepEqual(heatWindow("2024-02-29", days[1]), days);
+  assert.equal(heatWindow("2024-02-29", "2023-01-01").at(-1), "2023-01-01");
+});
+test("covers preserve unrelated metadata, line endings, body and counts", () => {
+  const base =
+    "---\r\ntitle: Hi\r\ntags:\r\n  - journal\r\n---\r\n## 随想\r\n![[a.jpg]]";
+  const path = "photos/晚 霞.jpg";
+  const covered = withCover(base, path);
+  assert.equal(coverOf(covered), path);
+  assert.equal(summarize(covered).cover, path);
+  assert.equal(summarize(covered).photo, "a.jpg");
+  assert.equal(summarize(covered).count, summarize(base).count);
+  assert.equal(withCover(withCover(covered, "B.png"), ""), base);
+  assert.equal(coverOf(withCover("Body", path)), path);
+  assert.equal(coverOf("Body\n---\nfolio-cover: [[b.jpg]]\n---"), "");
+  assert.equal(embeddedPhoto("![pic](images/A%20day.png)"), "images/A day.png");
+  assert.equal(embeddedPhoto("![pic](https://example.org/c.png)"), "");
+  for (const unsafe of [
+    "https://a/b.png",
+    "../img.png",
+    "a\n.jpg",
+    "bad]]name.jpeg",
+    "a.md",
+  ])
+    assert.throws(() => withCover(base, unsafe));
+  for (const unsafe of [
+    "---\na: b\n",
+    "---\nfolio-cover: |\n  x\n---",
+    "---\nfolio-cover: [[a.png]]\nfolio-cover: [[b.png]]\n---",
+  ])
+    assert.throws(() => withCover(unsafe, path));
+});
