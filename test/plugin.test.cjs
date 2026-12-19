@@ -197,7 +197,12 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       .title.includes("2026-12-19 · Sat"),
   );
   assert(c.querySelector(".df-heat").textContent.includes("Dec"));
-  assert(c.querySelector(".df-heat-key").textContent.includes("12.14 – 12.20"));
+  assert.equal(c.querySelector(".df-heat-week").textContent, "12.14 – 12.20");
+  assert(!c.querySelector(".df-heat-key"));
+  assert(!c.querySelector('.df-cal [aria-label="今天"]'));
+  assert(
+    c.querySelector('.df-toolbar [aria-label="今天"] + [aria-label="搜索"]'),
+  );
   assert(!c.querySelector(".df-album"));
   assert(c.querySelector(".df-month-title").textContent.startsWith("Dec"));
   assert.equal(c.querySelector(".df-month small").textContent, "Mon");
@@ -213,6 +218,35 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     "整理 读书笔记",
   );
   assert(c.querySelector(".df-todo-link").textContent.includes("12.18"));
+  const taskDays = ["2026-11-19", "2026-11-20", "2026-12-20"];
+  for (const d of taskDays) {
+    const path = "daily/" + d + ".md";
+    files.set(path, "- [ ] task " + d);
+    p.catalog.change(path);
+  }
+  await new Promise((r) => setTimeout(r, 10));
+  v.go("2026-11-19", 1);
+  const todoText = () => c.querySelector(".df-todos").textContent;
+  assert.equal(c.querySelector(".df-todos .df-head small").textContent, "4");
+  assert(!todoText().includes("task 2026-11-19"));
+  assert(todoText().includes("task 2026-11-20"));
+  assert(!todoText().includes("task 2026-12-20"));
+  c.querySelector('.df-toolbar [aria-label="今天"]').click();
+  assert.equal(v.selected, "2026-12-19");
+  assert(c.querySelector(".df-mode0 .df-write"));
+  t.mock.timers.setTime(new Date(2026, 11, 20, 0, 1).getTime());
+  v.update();
+  assert(!todoText().includes("task 2026-11-20"));
+  assert(todoText().includes("task 2026-12-20"));
+  t.mock.timers.setTime(new Date(2026, 11, 19, 12).getTime());
+  for (const d of taskDays) {
+    const path = "daily/" + d + ".md";
+    assert.equal(files.get(path), "- [ ] task " + d);
+    if (d === "2026-12-20") files.delete(path);
+    else files.set(path, "## 记录");
+    p.catalog.change(path, !files.has(path));
+  }
+  await new Promise((r) => setTimeout(r, 10));
   for (const mode of [0, 1, 2]) {
     v.go("2026-12-19", mode);
     c.querySelector(".df-write").click();

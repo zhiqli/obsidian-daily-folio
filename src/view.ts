@@ -161,9 +161,9 @@ export class Folio extends ItemView {
         this.mode === i ? "active" : "",
       );
     });
-    t.createDiv({ cls: "df-spacer" });
+    const actions = t.createDiv({ cls: "df-toolbar-actions" });
     button(
-      t,
+      actions,
       "回到月历",
       () => {
         this.scroll.scrollTop = 0;
@@ -172,12 +172,13 @@ export class Folio extends ItemView {
       "calendar-days",
     );
     if (this.compact || this.p.opts.focus) {
-      button(t, "随机回顾", () => this.randomDay(), "shuffle");
-      button(t, "历史上的今天", () => this.go(day()), "history");
+      button(actions, "随机回顾", () => this.randomDay(), "shuffle");
+      button(actions, "历史上的今天", () => this.history(day()), "history");
     }
-    button(t, "搜索", () => this.search(), "search");
+    button(actions, "今天", () => this.go(day()));
+    button(actions, "搜索", () => this.search(), "search");
     button(
-      t,
+      actions,
       "主题与布局",
       () => {
         const menu = new Menu();
@@ -275,7 +276,6 @@ export class Folio extends ItemView {
     head.createDiv({ cls: "df-spacer" });
     button(head, "上月", () => month(-1), "chevron-left");
     button(head, "下月", () => month(1), "chevron-right");
-    button(head, "今天", () => this.go(day()));
     const grid = el.createDiv({ cls: "df-month" });
     for (const s of WEEKDAYS) grid.createEl("small", { text: s });
     const start = (dateOf(m + "-01").getDay() + 6) % 7;
@@ -396,16 +396,11 @@ export class Folio extends ItemView {
       if (d === this.selected) cell.addClass("df-selected");
       if (d > today && !n) cell.addClass("df-future");
     });
-    const key = card.createDiv({ cls: "df-heat-key" });
     const short = (d: string) => d.slice(5).replace("-", ".");
-    key.createSpan({
+    card.createDiv({
+      cls: "df-heat-week",
       text: short(monday) + " – " + short(shift(monday, 6)),
     });
-    key.createDiv({ cls: "df-spacer" });
-    key.createSpan({ text: "少" });
-    for (let i = 1; i <= 5; i++)
-      key.createSpan().style.backgroundColor = "var(--heat" + i + ")";
-    key.createSpan({ text: "多" });
   }
 
   private imageFile(path: string, source: string) {
@@ -432,12 +427,16 @@ export class Folio extends ItemView {
     const head = card.createDiv({ cls: "df-head" });
     head.createEl("b", { text: "待办" });
     const count = head.createEl("small");
+    count.title = "近 30 天未完成的待办";
     head.createDiv({ cls: "df-spacer" });
     button(head, "添加今天的待办", () => this.addTodo(), "plus");
     const limit = 5;
     let total = 0;
     const list = card.createDiv({ cls: "df-todo-list" });
+    const firstDay = shift(today, -29);
     for (const d of this.dates) {
+      if (d > today) continue;
+      if (d < firstDay) break;
       const tasks = this.p.catalog.rows.get(d)?.todos;
       if (!tasks?.length) continue;
       const start = this.todoPage * limit - total;

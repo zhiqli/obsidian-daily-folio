@@ -139,6 +139,7 @@
   box-sizing: border-box;
 }
 .df-toolbar,
+.df-toolbar-actions,
 .df-head,
 .df-part {
   display: flex;
@@ -150,6 +151,10 @@
   padding: 10px 3%;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
+}
+.df-toolbar-actions {
+  gap: inherit;
+  margin-left: auto;
 }
 .df-spacer {
   flex: 1;
@@ -260,19 +265,12 @@
 .df .df-heat .df-future {
   opacity: 0.28;
 }
-.df-heat-key {
-  margin-top: 14px;
-  display: flex;
-  gap: 3px;
-  align-items: center;
-  font-size: 10px;
+.df-heat-week {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 11px;
   color: var(--sub);
   font-variant-numeric: tabular-nums;
-}
-.df-heat-key span:empty {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
 }
 .df .df-heat button.df-btn {
   border-radius: 2px;

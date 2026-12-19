@@ -28,11 +28,11 @@ Daily Notes, Daily Notes Editor, Dataview, and Templater are optional. To keep t
 | **Collage · 拼贴**   | Browse the month as cards with text and images. Scroll within a card to read a longer entry.                                                                                                                             |
 | **Insights · 洞察**  | Jump to a day from the 20-week activity grid, check your streak, or open a random entry. **历史上的今天** shows entries from the same month and day in earlier years. On narrow screens, open Insights from the toolbar. |
 
-Run **Daily Folio → 写今天** to open a draft for today, or click a section on the date you want to edit. Press <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> to save. <kbd>Esc</kbd> closes the editor and keeps the draft on this device. Reopen the same date and section to resume. If the source note changes while you’re editing, Daily Folio keeps the draft and asks you to check the note before saving.
+Click **今天** beside Search to return to today. Run **Daily Folio → 写今天** to open a draft for today, or click a section on the date you want to edit. Press <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> to save. <kbd>Esc</kbd> closes the editor and keeps the draft on this device. Reopen the same date and section to resume. If the source note changes while you’re editing, Daily Folio keeps the draft and asks you to check the note before saving.
 
-The **待办** (Tasks) panel gathers open Markdown checkboxes from your daily notes. Check one off to update its source note, or use **+** to add a task to today.
+The **待办** (Tasks) panel shows open Markdown tasks from the last 30 days, including today. Older tasks stay in their notes. Check one off to update its source note, or use **+** to add a task to today.
 
-Use the image button beside a date to choose a cover from your vault, import one, or paste it from the clipboard. The note stores the cover link in a Markdown property, such as `folio-cover: "[[photos/lake.jpg]]"`. For a date without a note, the selection stays on this device until the first save. The weekly photo panel uses each day’s cover or its first local image. You can also insert or paste images into the inline editor. Imported images are saved as vault attachments when inserted.
+Use the image button beside a date to choose a cover from your vault, import one, or paste it from the clipboard. The note stores the cover link in a Markdown property, such as `folio-cover: "[[photos/lake.jpg]]"`. For a date without a note, the selection stays on this device until the first save. You can also insert or paste images into the inline editor. Imported images are saved as vault attachments when inserted.
 
 Journal search matches dates and the first 240 characters of each section. Use Obsidian search for full-text queries. The palette menu offers five built-in themes, an option to follow Obsidian’s theme, and a focus mode.
 

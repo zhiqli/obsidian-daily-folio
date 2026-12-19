@@ -631,9 +631,9 @@ var Folio = class extends import_obsidian2.ItemView {
         this.mode === i ? "active" : ""
       );
     });
-    t.createDiv({ cls: "df-spacer" });
+    const actions = t.createDiv({ cls: "df-toolbar-actions" });
     button(
-      t,
+      actions,
       "\u56DE\u5230\u6708\u5386",
       () => {
         this.scroll.scrollTop = 0;
@@ -642,12 +642,13 @@ var Folio = class extends import_obsidian2.ItemView {
       "calendar-days"
     );
     if (this.compact || this.p.opts.focus) {
-      button(t, "\u968F\u673A\u56DE\u987E", () => this.randomDay(), "shuffle");
-      button(t, "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929", () => this.go(day()), "history");
+      button(actions, "\u968F\u673A\u56DE\u987E", () => this.randomDay(), "shuffle");
+      button(actions, "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929", () => this.history(day()), "history");
     }
-    button(t, "\u641C\u7D22", () => this.search(), "search");
+    button(actions, "\u4ECA\u5929", () => this.go(day()));
+    button(actions, "\u641C\u7D22", () => this.search(), "search");
     button(
-      t,
+      actions,
       "\u4E3B\u9898\u4E0E\u5E03\u5C40",
       () => {
         const menu = new import_obsidian2.Menu();
@@ -731,7 +732,6 @@ var Folio = class extends import_obsidian2.ItemView {
     head.createDiv({ cls: "df-spacer" });
     button(head, "\u4E0A\u6708", () => month(-1), "chevron-left");
     button(head, "\u4E0B\u6708", () => month(1), "chevron-right");
-    button(head, "\u4ECA\u5929", () => this.go(day()));
     const grid = el.createDiv({ cls: "df-month" });
     for (const s of WEEKDAYS) grid.createEl("small", { text: s });
     const start = (dateOf(m + "-01").getDay() + 6) % 7;
@@ -842,16 +842,11 @@ var Folio = class extends import_obsidian2.ItemView {
       if (d === this.selected) cell.addClass("df-selected");
       if (d > today && !n) cell.addClass("df-future");
     });
-    const key2 = card.createDiv({ cls: "df-heat-key" });
     const short = (d) => d.slice(5).replace("-", ".");
-    key2.createSpan({
+    card.createDiv({
+      cls: "df-heat-week",
       text: short(monday) + " \u2013 " + short(shift(monday, 6))
     });
-    key2.createDiv({ cls: "df-spacer" });
-    key2.createSpan({ text: "\u5C11" });
-    for (let i = 1; i <= 5; i++)
-      key2.createSpan().style.backgroundColor = "var(--heat" + i + ")";
-    key2.createSpan({ text: "\u591A" });
   }
   imageFile(path, source) {
     if (!imagePath(path)) return null;
@@ -874,12 +869,16 @@ var Folio = class extends import_obsidian2.ItemView {
     const head = card.createDiv({ cls: "df-head" });
     head.createEl("b", { text: "\u5F85\u529E" });
     const count = head.createEl("small");
+    count.title = "\u8FD1 30 \u5929\u672A\u5B8C\u6210\u7684\u5F85\u529E";
     head.createDiv({ cls: "df-spacer" });
     button(head, "\u6DFB\u52A0\u4ECA\u5929\u7684\u5F85\u529E", () => this.addTodo(), "plus");
     const limit = 5;
     let total = 0;
     const list = card.createDiv({ cls: "df-todo-list" });
+    const firstDay = shift(today, -29);
     for (const d of this.dates) {
+      if (d > today) continue;
+      if (d < firstDay) break;
       const tasks = this.p.catalog.rows.get(d)?.todos;
       if (!tasks?.length) continue;
       const start = this.todoPage * limit - total;
