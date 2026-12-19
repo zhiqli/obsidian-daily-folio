@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="536" viewBox="0 0 1200 536" role="img" aria-labelledby="title desc">
+  <title id="title">Daily Folio overview</title>
+  <desc id="desc">Dated Markdown files in an Obsidian vault supply the journal, month and collage views, and past-year reflections. Saving an entry writes to its date file.</desc>
+  <defs>
+    <pattern id="paper" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".8" fill="#888674" opacity=".22"/>
+    </pattern>
+    <linearGradient id="archive" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#e9ede3"/>
+      <stop offset="1" stop-color="#dce5dc"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="534" rx="24" fill="#f8f6ef" stroke="#d9d9cc" stroke-width="2"/>
+  <rect x="1" y="1" width="1198" height="534" rx="24" fill="url(#paper)"/>
+
+  <g font-family="Georgia, serif" fill="#253c35">
+    <text x="48" y="78" font-size="46" letter-spacing="-1.6">Daily Folio</text>
+    <text x="1152" y="75" text-anchor="end" font-family="system-ui, sans-serif" font-size="22" fill="#52685e">拾日</text>
+  </g>
+  <path d="M48 108H1152" stroke="#c5cbbf"/>
+
+  <rect x="48" y="138" width="382" height="350" rx="16" fill="url(#archive)" stroke="#b8c6b9"/>
+  <g fill="#283e36">
+    <text x="76" y="185" font-family="Georgia, serif" font-size="30">Obsidian vault</text>
+    <text x="77" y="215" font-family="system-ui, sans-serif" font-size="17" fill="#52685e">One Markdown file per day</text>
+  </g>
+  <rect x="76" y="244" width="326" height="153" rx="10" fill="#fcfbf7" stroke="#bbc9be"/>
+  <path d="M77 294H401M77 345H401" stroke="#e0e5dc"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="18" fill="#344d42">
+    <text x="122" y="276">daily/</text>
+    <text x="147" y="326">2026-12-18.md</text>
+    <text x="147" y="377">2026-12-19.md</text>
+  </g>
+  <g fill="none" stroke="#6a8577" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M97 261h8l3 4h9v12H97z"/>
+    <path d="M122 309h10l4 4v14h-14zM132 309v4h4"/>
+    <path d="M122 360h10l4 4v14h-14zM132 360v4h4"/>
+  </g>
+  <text x="77" y="449" font-family="system-ui, sans-serif" font-size="17" fill="#52685e">每天一篇 Markdown</text>
+
+  <g fill="none" stroke="#778a80" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M430 313h78M508 192v242M516 192h59M508 313h67M508 434h67"/>
+    <path d="M523 187l-7 5 7 5M568 187l7 5-7 5M568 308l7 5-7 5M568 429l7 5-7 5"/>
+  </g>
+  <circle cx="508" cy="313" r="4" fill="#778a80"/>
+
+  <g fill="#fcfbf7" stroke="#ccd3c7">
+    <rect x="590" y="138" width="562" height="108" rx="14"/>
+    <rect x="590" y="259" width="562" height="108" rx="14"/>
+    <rect x="590" y="380" width="562" height="108" rx="14"/>
+  </g>
+  <g fill="#283e36" font-family="Georgia, serif" font-size="28">
+    <text x="617" y="181">Journal</text>
+    <text x="617" y="302">Month &amp; collage</text>
+    <text x="617" y="423">Insights</text>
+  </g>
+  <g fill="#52685e" font-family="system-ui, sans-serif" font-size="16">
+    <text x="618" y="212">日记流 · Read and write inline</text>
+    <text x="618" y="333">月览与拼贴 · Skim by date</text>
+    <text x="618" y="454">洞察 · Revisit the same day in past years</text>
+  </g>
+
+  <g stroke="#c3d0c5" fill="#eef1e8">
+    <rect x="992" y="156" width="132" height="72" rx="7"/>
+    <rect x="992" y="277" width="132" height="72" rx="7"/>
+    <rect x="992" y="398" width="132" height="72" rx="7"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-width="3">
+    <path d="M1007 174h28m-28 29h28" stroke="#526f61"/>
+    <path d="M1007 183h99m-99 7h73m-73 22h86m-86 7h57" stroke="#b0beb3"/>
+    <path d="M1006 292h29m-29 11h36m-36 11h29m-29 11h36m-36 11h24" stroke="#aabbb0"/>
+  </g>
+  <rect x="1053" y="289" width="57" height="48" rx="4" fill="#c9d8c9"/>
+  <circle cx="1098" cy="301" r="4" fill="#f8f6ef"/>
+  <path d="M1053 327l17-17 10 10 9-7 21 19v5h-57z" fill="#789585"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="10" fill="#526f61">
+    <text x="1006" y="421">2025</text>
+    <text x="1006" y="438">2024</text>
+    <text x="1006" y="455">2023</text>
+  </g>
+  <path d="M1041 418h68m-68 17h53m-53 17h62" fill="none" stroke="#aabbb0" stroke-width="3" stroke-linecap="round"/>
+</svg>
