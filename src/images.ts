@@ -34,11 +34,15 @@ export function pasteImages(host: HTMLElement, select: (file: File) => void) {
   };
 }
 
-export async function saveImage(app: App, source: string, image: Blob) {
+export async function saveImage(
+  app: App,
+  source: string,
+  date: string,
+  image: Blob,
+) {
   const ext = formats[image.type];
   if (!ext || !image.size)
     throw Error("请选择 PNG、JPEG、GIF、WebP 或 AVIF 图片");
-  const date = source.slice(-13, -3);
   const path = await app.fileManager.getAvailablePathForAttachment(
     date + "-" + Date.now() + "." + ext,
     source,

@@ -8,6 +8,7 @@ import {
   PluginSettingTab,
   Setting,
   TFile,
+  TFolder,
 } from "obsidian";
 import { imagePath, withCover } from "./covers";
 import { Catalog } from "./catalog";
@@ -18,19 +19,32 @@ import {
   builtinFor,
   defaults as basic,
   sectionsOf,
+  aliasesOf,
+  type SectionAlias,
   inferSections,
-  key,
-  checkFolder,
   day,
   template,
   replacePart,
   valid,
 } from "./core";
 import { Folio, TYPE, themes } from "./view";
-import { git, identity, Repo, sync } from "./git";
+import { tasksApi } from "./todo";
+import { defaultDateFormat, JournalSource } from "./journal-source";
+import { openSourcePreview } from "./source-preview";
+import type { Repo } from "./git";
+
+// The community bundle excludes the desktop Git implementation entirely.
+declare const COMMUNITY_BUILD: boolean;
+const desktopGit: typeof import("./git") | null =
+  typeof COMMUNITY_BUILD !== "undefined" && COMMUNITY_BUILD
+    ? null
+    : require("./git");
 const defaults = {
   sections: basic,
+  aliases: [] as SectionAlias[],
   folder: "daily",
+  dateFormat: defaultDateFormat,
+  sourceReviewed: false,
   theme: "mist",
   startup: false,
   template: "",
@@ -48,13 +62,22 @@ export default class DailyFolio extends Plugin {
   private busy = false;
   private stopped = false;
   private writing = new Set<string>();
+  private sourceModal?: Modal;
   async onload() {
     const saved = this.app.loadLocalStorage("daily-folio-settings");
     this.opts = {
       ...defaults,
       ...saved,
+      sourceReviewed: saved?.sourceReviewed ?? !!saved,
     };
-    if (!checkFolder(this.opts.folder)) this.opts.folder = "daily";
+    let source: JournalSource;
+    try {
+      source = new JournalSource(this.opts.folder, this.opts.dateFormat);
+    } catch {
+      this.opts.folder = defaults.folder;
+      this.opts.dateFormat = defaults.dateFormat;
+      source = new JournalSource(this.opts.folder, this.opts.dateFormat);
+    }
     this.registerView(TYPE, (l) => new Folio(l, this));
     this.addRibbonIcon("calendar-heart", "打开拾日", () => void this.open());
     this.addCommand({
@@ -80,7 +103,7 @@ export default class DailyFolio extends Plugin {
     this.addSettingTab(new Settings(this.app, this));
     this.catalog = new Catalog(
       this.app,
-      this.opts.folder,
+      source,
       () => this.refresh(),
       this.opts.sections,
     );
@@ -90,11 +113,12 @@ export default class DailyFolio extends Plugin {
       if (!saved?.sections) {
         const recent = vault
           .getMarkdownFiles()
-          .filter((f) => key(f.path, this.opts.folder))
-          .sort((a, b) => b.path.localeCompare(a.path))
+          .map((f) => ({ f, date: source.key(f.path) }))
+          .filter(({ date }) => date)
+          .sort((a, b) => b.date.localeCompare(a.date))
           .slice(0, 3);
         const samples = recent.map(
-          (f) =>
+          ({ f }) =>
             this.app.metadataCache
               ?.getFileCache?.(f)
               ?.headings?.filter((h) => h.level === 2)
@@ -111,6 +135,10 @@ export default class DailyFolio extends Plugin {
       }
       this.registerEvent(
         vault.on("rename", (f, old) => {
+          if (f instanceof TFolder) {
+            this.reset();
+            return;
+          }
           this.catalog.change(old, true);
           this.catalog.change(f.path);
         }),
@@ -126,7 +154,7 @@ export default class DailyFolio extends Plugin {
         }
       }, 60000),
     );
-    if (Platform.isDesktopApp)
+    if (desktopGit && Platform.isDesktopApp)
       this.repo = this.app.loadLocalStorage("daily-folio-repo") || undefined;
     if (this.repo) this.status = "Git 已启用";
   }
@@ -134,28 +162,77 @@ export default class DailyFolio extends Plugin {
     this.catalog?.close();
     this.catalog = new Catalog(
       this.app,
-      this.opts.folder,
+      new JournalSource(this.opts.folder, this.opts.dateFormat),
       () => this.refresh(),
       this.opts.sections,
     );
     void this.catalog.start();
   }
+  path(d: string) {
+    return this.catalog.source.path(d);
+  }
+  configureSource(detect = false) {
+    this.sourceModal?.close();
+    this.sourceModal = openSourcePreview(this, detect);
+  }
+  previewSourceOnce() {
+    if (this.opts.sourceReviewed) return;
+    this.opts.sourceReviewed = true;
+    this.save();
+    this.configureSource(true);
+  }
+  applySource(source: JournalSource, templatePath: string) {
+    const changed =
+      source.folder !== this.opts.folder ||
+      source.format !== this.opts.dateFormat;
+    if (changed && this.repo) this.setRepo();
+    this.opts.folder = source.folder;
+    this.opts.dateFormat = source.format;
+    this.opts.template = templatePath;
+    this.opts.sourceReviewed = true;
+    this.save();
+    if (changed) this.reset();
+  }
   configureSections() {
     const m = new Modal(this.app);
-    m.setTitle("日记栏目");
+    m.setTitle("日记模板");
     m.contentEl.createEl("p", {
       text: "每行一个二级标题，支持普通文字、表情和 [[双链]]。可增删或调整顺序。仅影响识别和新日记，不批量改写旧文件。",
     });
     const input = m.contentEl.createEl("textarea", { cls: "df-config" });
+    input.setAttribute("aria-label", "日记栏目");
     input.value = this.opts.sections.join("\n");
+    m.contentEl.createEl("p", {
+      text: "旧标题每行一条，例如「随想 = 每日碎碎念」。用于搜索和筛选。",
+    });
+    const aliases = m.contentEl.createEl("textarea", {
+      cls: "df-config df-aliases",
+      attr: { "aria-label": "旧标题别名" },
+    });
+    aliases.value = this.opts.aliases
+      .map(([name, alias]) => name + " = " + alias)
+      .join("\n");
+    const templateFile = m.contentEl
+      .createEl("label", {
+        cls: "df-template-file",
+        text: "模板文件（选填）",
+      })
+      .createEl("input", {
+        type: "text",
+        value: this.opts.template,
+        attr: { placeholder: "留空使用内置模板", "aria-label": "模板文件" },
+      });
     const save = m.contentEl.createEl("button", {
-      text: "应用栏目",
+      text: "保存模板",
       cls: "mod-cta",
     });
     save.onclick = () => {
       try {
         const list = sectionsOf(input.value);
+        const mapping = aliasesOf(aliases.value, list);
         this.opts.sections = list;
+        this.opts.aliases = mapping;
+        this.opts.template = templateFile.value.trim();
         this.save();
         this.reset();
         m.close();
@@ -206,6 +283,15 @@ export default class DailyFolio extends Plugin {
       const written = await vault.process(file, (raw) => {
         if (row !== this.catalog.rows.get(d) || file.path !== path)
           throw Error("日记已变化，请刷新后重试");
+        const api = tasksApi(this.app);
+        if (api?.executeToggleTaskDoneCommand)
+          return completeTodo(raw, todo, (line) =>
+            api.executeToggleTaskDoneCommand!(line, path),
+          );
+        if (
+          /🔁|🏁\s*delete|(?:\[|\()(?:repeat|onCompletion)::/i.test(todo.text)
+        )
+          throw Error("请启用 Tasks 插件来处理重复规则或完成后操作");
         return completeTodo(raw, todo);
       });
       this.saved(path, written);
@@ -214,27 +300,26 @@ export default class DailyFolio extends Plugin {
     }
   }
   draftCover(d: string): string {
-    return (
-      this.app.loadLocalStorage(
-        "daily-folio-cover:" + this.opts.folder + "/" + d + ".md",
-      ) || ""
-    );
+    return this.app.loadLocalStorage("daily-folio-cover:" + this.path(d)) || "";
   }
   async setCover(
     d: string,
     folder: string,
     base: string | null,
     image: string,
+    expectedPath?: string,
   ) {
     const v = this.app.vault;
-    if (!valid(d) || folder !== this.opts.folder || !checkFolder(folder))
+    if (!valid(d) || folder !== this.opts.folder)
       throw Error("日记目录或日期已变化");
     if (
       image &&
       (!imagePath(image) || !(v.getAbstractFileByPath(image) instanceof TFile))
     )
       throw Error("找不到库内图片");
-    const path = folder + "/" + d + ".md";
+    const path = this.path(d);
+    if (expectedPath !== undefined && expectedPath !== path)
+      throw Error("日记来源已变化，请重新选择封面");
     if (this.writing.has(path)) throw Error("正在保存");
     this.writing.add(path);
     try {
@@ -247,7 +332,8 @@ export default class DailyFolio extends Plugin {
       if (!(file instanceof TFile) || base === null)
         throw Error("文件状态已变化，请重新选择");
       const written = await v.process(file, (raw) => {
-        if (raw !== base) throw Error("日记已变化，请重新选择封面");
+        if (this.path(d) !== path || raw !== base)
+          throw Error("日记已变化，请重新选择封面");
         return withCover(raw, image);
       });
       this.saved(path, written);
@@ -262,15 +348,23 @@ export default class DailyFolio extends Plugin {
     folder: string,
     base: string | null,
     replace = false,
+    expectedPath?: string,
   ) {
-    if (
-      !valid(d) ||
-      !text.trim() ||
-      folder !== this.opts.folder ||
-      !checkFolder(folder)
-    )
+    if (!valid(d) || !text.trim() || folder !== this.opts.folder)
       throw Error("请检查日期、目录和内容");
-    const path = folder + "/" + d + ".md";
+    const path = this.path(d);
+    const { sections, template: templatePath } = this.opts;
+    const check = () => {
+      if (
+        this.stopped ||
+        this.path(d) !== path ||
+        (expectedPath !== undefined && expectedPath !== path) ||
+        sections !== this.opts.sections ||
+        templatePath !== this.opts.template
+      )
+        throw Error("日记来源或模板已变化，请重新打开草稿");
+    };
+    check();
     if (this.writing.has(path)) throw Error("正在保存");
     this.writing.add(path);
     try {
@@ -279,25 +373,38 @@ export default class DailyFolio extends Plugin {
       let written = "";
       if (f instanceof TFile) {
         await v.process(f, (raw) => {
+          check();
           if (raw !== base)
             throw Error("原文已变化。草稿已保留，请先核对原文再重新打开草稿。");
           return (written = replace
-            ? replacePart(raw, i, text, this.opts.sections)
-            : append(raw, i, text, this.opts.sections));
+            ? replacePart(raw, i, text, sections)
+            : append(raw, i, text, sections));
         });
       } else {
         if (f || base !== null) throw Error("文件状态已改变，请重新打开草稿");
-        let raw = builtinFor(this.opts.sections);
-        if (this.opts.template) {
-          const t = v.getAbstractFileByPath(this.opts.template);
+        let raw = builtinFor(sections);
+        if (templatePath) {
+          const t = v.getAbstractFileByPath(templatePath);
           if (!(t instanceof TFile) || t.extension !== "md")
             throw Error("未找到模板");
           raw = await v.read(t);
         }
-        written = append(template(raw, d), i, text, this.opts.sections);
+        check();
+        written = append(template(raw, d), i, text, sections);
         const cover = this.draftCover(d);
         if (cover) written = withCover(written, cover);
-        if (!v.getAbstractFileByPath(folder)) await v.createFolder(folder);
+        let parent = "";
+        for (const part of path.split("/").slice(0, -1)) {
+          parent = parent ? parent + "/" + part : part;
+          if (v.getAbstractFileByPath(parent)) continue;
+          try {
+            await v.createFolder(parent);
+          } catch (error) {
+            if (!(v.getAbstractFileByPath(parent) instanceof TFolder))
+              throw error;
+          }
+          check();
+        }
         await v.create(path, written);
         if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
@@ -326,14 +433,19 @@ export default class DailyFolio extends Plugin {
     this.schedule = window.setTimeout(() => void this.flush(), 60000);
   }
   async flush() {
-    if (this.busy || !this.repo || this.stopped) return;
+    if (!desktopGit || this.busy || !this.repo || this.stopped) return;
     this.busy = true;
     const r = this.repo,
       files = new Map(this.pending);
     try {
       this.status = "检查 Git…";
       this.refresh();
-      await sync(this.root, r, files, () => this.repo === r && !this.stopped);
+      await desktopGit.sync(
+        this.root,
+        r,
+        files,
+        () => this.repo === r && !this.stopped,
+      );
       if (r !== this.repo) return;
       for (const [path, raw] of files)
         if (this.pending.get(path) === raw) this.pending.delete(path);
@@ -349,6 +461,7 @@ export default class DailyFolio extends Plugin {
   }
   onunload() {
     this.stopped = true;
+    this.sourceModal?.close();
     this.catalog.close();
     window.clearTimeout(this.redraw);
     window.clearTimeout(this.schedule);
@@ -384,32 +497,16 @@ class Settings extends PluginSettingTab {
         }),
     );
     new Setting(c)
-      .setName("日记栏目")
+      .setName("日记模板")
       .setDesc("管理标题、顺序与新日记模板")
       .addButton((b) =>
-        b.setButtonText("编辑栏目").onClick(() => p.configureSections()),
+        b.setButtonText("编辑模板").onClick(() => p.configureSections()),
       );
-    let folder = p.opts.folder;
     new Setting(c)
-      .setName("日记目录")
-      .setDesc("只识别此目录下 YYYY-MM-DD.md，切换目录会关闭 Git")
-      .addText((t) =>
-        t.setValue(folder).onChange((v) => {
-          folder = v.trim();
-        }),
-      )
+      .setName("日记来源")
+      .setDesc("预览匹配的日记，设置目录和日期格式")
       .addButton((b) =>
-        b.setButtonText("应用").onClick(() => {
-          if (!checkFolder(folder)) {
-            new Notice("无效目录");
-            return;
-          }
-          p.setRepo();
-          p.opts.folder = folder;
-          p.save();
-          p.reset();
-          this.display();
-        }),
+        b.setButtonText("预览与设置").onClick(() => p.configureSource()),
       );
     new Setting(c)
       .setName("模板文件")
@@ -434,7 +531,8 @@ class Settings extends PluginSettingTab {
           p.save();
         }),
       );
-    if (!Platform.isDesktopApp || !p.root) return;
+    if (!desktopGit || !Platform.isDesktopApp || !p.root) return;
+    const { git, identity } = desktopGit;
     new Setting(c).setName("Git · 当前设备").setHeading();
     new Setting(c)
       .setName("检查本地状态")

@@ -10,7 +10,73 @@ import {
   summarize,
   template,
   checkFolder,
+  aliasesOf,
+  journalMatcher,
+  historyDates,
 } from "../src/core";
+test("historical weeks are centered on earlier anniversaries across year and leap boundaries", () => {
+  const dates = [
+    "2026-01-02",
+    "2025-01-02",
+    "2025-01-01",
+    "2024-12-30",
+    "2024-12-28",
+  ];
+  assert.deepEqual(historyDates("2026-01-01", dates), ["2025-01-01"]);
+  assert.deepEqual(historyDates("2026-01-01", dates, true), [
+    "2025-01-02",
+    "2025-01-01",
+    "2024-12-30",
+  ]);
+  const leap = ["2023-03-01", "2023-02-28", "2020-02-29"];
+  assert.deepEqual(historyDates("2024-02-29", leap), ["2020-02-29"]);
+  assert.deepEqual(historyDates("2024-02-29", leap, true), leap);
+});
+test("journal search finds full paragraphs under old headings without changing write targets", () => {
+  const names = ["📖 [[记录]]", "随想"];
+  const aliases = aliasesOf("记录 = 📚 [[旧阅读|阅读]]\n随想 = 日日记", names);
+  const raw = [
+    "---\nhidden: Needle\n---",
+    "## 📚 [[旧阅读]]",
+    "开头".repeat(200),
+    "我记了 **needle (A+)** 和后半段。\n这是同一段。",
+    "另一段也有 NEEDLE (A+)",
+    "```dataview\nTABLE Needle\n```",
+    "## 随想",
+    "这里也有 Needle (A+)",
+    "## 📖 [[记录]]",
+    "现行标题下的内容",
+  ].join("\r\n\r\n");
+  const date = "2025-04-03";
+  const hits = journalMatcher(names, aliases, "Needle (A+)", "记录")(raw, date);
+  assert.equal(hits.length, 2);
+  assert.deepEqual(
+    hits.map((hit) => hit.excerpt?.match),
+    ["needle (A+)", "NEEDLE (A+)"],
+  );
+  assert(hits[0].markdown.includes("这是同一段"));
+  assert.equal(
+    journalMatcher(names, aliases, "TABLE Needle", "")(raw, date).length,
+    0,
+  );
+  assert.equal(
+    journalMatcher(names, aliases, "hidden:", "")(raw, date).length,
+    0,
+  );
+  const scoped = journalMatcher(names, aliases, "", "记录")(raw, date);
+  assert.equal(scoped.length, 2);
+  assert(scoped[0].markdown.startsWith("开头"));
+  assert.equal(scoped[1].markdown, "现行标题下的内容");
+  assert.equal(
+    journalMatcher(names, aliases, date, "")("## 随想\n", date).length,
+    1,
+  );
+  const written = append("## [[旧阅读]]\n原文\n", 0, "新记录", names);
+  assert(written.startsWith("## [[旧阅读]]\n原文\n"));
+  assert(written.includes("## 📖 [[记录]]\n\n新记录"));
+  assert.throws(() => aliasesOf("随想 = 记录", names), /旧标题重复/);
+  assert.throws(() => aliasesOf("未知 = 旧标题", names), /当前栏目/);
+});
 test("strict dates and paths", () => {
   assert.equal(key("daily/2024-02-29.md", "daily"), "2024-02-29");
   for (const file of ["2025-02-29", "other", "foo/2024-01-01", "2024-1-01"])
@@ -176,6 +242,66 @@ test("covers preserve unrelated metadata, line endings, body and counts", () => 
 });
 
 import { completeTodo } from "../src/core";
+import { taskLine } from "../src/task-line";
+test("task composer writes structured Tasks attributes with either notation", () => {
+  const fields = {
+    title: "整理 [[笔记]]",
+    status: "/",
+    priority: "high",
+    due: "2026-12-23",
+    start: "2026-12-20",
+    scheduled: "2026-12-21",
+    created: "2026-12-19",
+    completion: "2026-12-23",
+    cancelled: "2026-12-24",
+    repeat: "every week when done",
+    tags: "#任务 阅读，#任务",
+    onCompletion: "delete",
+    id: "read01",
+    depends: "first, second",
+  };
+  assert.equal(
+    taskLine(fields),
+    "- [/] 整理 [[笔记]] #任务 #阅读 ⏫ 📅 2026-12-23 🛫 2026-12-20 ⏳ 2026-12-21 ➕ 2026-12-19 ✅ 2026-12-23 ❌ 2026-12-24 🔁 every week when done 🏁 delete 🆔 read01 ⛔ first,second",
+  );
+  const dv = taskLine({
+    ...fields,
+    format: "dataview",
+    status: "custom",
+    marker: ">",
+  });
+  assert(
+    dv.startsWith(
+      "- [>] 整理 [[笔记]] #任务 #阅读 [priority:: high] [due:: 2026-12-23]",
+    ),
+  );
+  assert(
+    dv.endsWith(
+      "[repeat:: every week when done] [onCompletion:: delete] [id:: read01] [dependsOn:: first,second]",
+    ),
+  );
+  assert.throws(() => taskLine({ ...fields, due: "2026-02-29" }));
+  assert.throws(() => taskLine({ ...fields, depends: fields.id }));
+});
+
+test("Tasks completion can expand or remove precisely one source line", () => {
+  const raw = "before\r\n  - [/] 回顾 🔁 every day\r\nafter\r\n";
+  const [task] = summarize(raw).todos;
+  assert.equal(task.inProgress, true);
+  assert.throws(() => completeTodo(raw.replace("[/]", "[ ]"), task));
+  assert.equal(
+    completeTodo(raw, task, (line) => {
+      assert.equal(line, "  - [/] 回顾 🔁 every day");
+      return "  - [ ] 回顾 🔁 every day\n  - [x] 回顾 🔁 every day";
+    }),
+    "before\r\n  - [ ] 回顾 🔁 every day\r\n  - [x] 回顾 🔁 every day\r\nafter\r\n",
+  );
+  assert.equal(
+    completeTodo(raw, task, () => ""),
+    "before\r\nafter\r\n",
+  );
+});
+
 test("pending tasks exclude metadata, comments, code, empty and completed items", () => {
   const raw = [
     "---",

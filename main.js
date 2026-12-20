@@ -9,9 +9,9 @@ var __export = (target, all) => {
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
-    for (let key2 of __getOwnPropNames(from))
-      if (!__hasOwnProp.call(to, key2) && key2 !== except)
-        __defProp(to, key2, { get: () => from[key2], enumerable: !(desc = __getOwnPropDesc(from, key2)) || desc.enumerable });
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
   }
   return to;
 };
@@ -23,7 +23,7 @@ __export(main_exports, {
   default: () => DailyFolio
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian3 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 
 // src/covers.ts
 function imagePath(path) {
@@ -87,15 +87,34 @@ function shift(d, by) {
 function weekStart(d) {
   return shift(d, -((dateOf(d).getDay() + 6) % 7));
 }
+function historyDates(date, dates, around = false) {
+  if (!around)
+    return dates.filter((d) => d < date && d.slice(4) === date.slice(4));
+  const available = new Set(dates);
+  const year = Number(date.slice(0, 4));
+  const anchors = new Set(
+    dates.flatMap((d) => {
+      const y = Number(d.slice(0, 4));
+      return [y - 1, y, y + 1];
+    })
+  );
+  const found = /* @__PURE__ */ new Set();
+  for (const y of anchors) {
+    if (y >= year) continue;
+    const anniversary = y + date.slice(4);
+    const center = valid(anniversary) ? anniversary : y + "-02-28";
+    for (let offset = -3; offset <= 3; offset++) {
+      const d = shift(center, offset);
+      if (d < date && available.has(d)) found.add(d);
+    }
+  }
+  return [...found].sort().reverse();
+}
 function heatWindow(today, selected) {
   const end = shift(weekStart(today), 6);
   const start = shift(end, -139);
   const first = selected < start || selected > end ? shift(weekStart(selected), -133) : start;
   return Array.from({ length: 140 }, (_, i) => shift(first, i));
-}
-function key(path, folder) {
-  const d = path.slice(folder.length + 1, -3);
-  return path === folder + "/" + d + ".md" && valid(d) ? d : "";
 }
 function checkFolder(f) {
   return f.length > 0 && f.split("/").every(
@@ -112,6 +131,28 @@ function sectionsOf(input) {
   if (!list.length || names.some((s) => !s || /^#|^历史上的今天$|<%|\{\{/.test(s)) || new Set(names).size !== list.length)
     throw Error("\u8BF7\u586B\u5199\u4E0D\u91CD\u590D\u7684\u4E8C\u7EA7\u6807\u9898\uFF0C\u6BCF\u884C\u4E00\u4E2A\uFF0C\u4E0D\u542B\u811A\u672C\u6216\u5386\u53F2\u4E0A\u7684\u4ECA\u5929");
   return list;
+}
+function aliasesOf(input, names) {
+  const current = new Set(names.map(label));
+  const used = new Set(current);
+  const aliases = [];
+  for (const line of input.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const split = Array.from(line.matchAll(/=/g)).find(
+      ({ index }) => current.has(label(line.slice(0, index)))
+    )?.index;
+    if (split === void 0)
+      throw Error("\u8BF7\u6309\u300C\u5F53\u524D\u680F\u76EE = \u65E7\u6807\u9898\u300D\u586B\u5199\uFF0C\u6BCF\u884C\u4E00\u6761");
+    const section = label(line.slice(0, split));
+    const alias = line.slice(split + 1).trim();
+    const old = label(alias);
+    if (!old) throw Error("\u8BF7\u6309\u300C\u5F53\u524D\u680F\u76EE = \u65E7\u6807\u9898\u300D\u586B\u5199\uFF0C\u6BCF\u884C\u4E00\u6761");
+    if (used.has(old) || old === "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929")
+      throw Error("\u65E7\u6807\u9898\u91CD\u590D\u6216\u5DF2\u7528\u4F5C\u680F\u76EE\uFF1A" + old);
+    used.add(old);
+    aliases.push([section, alias]);
+  }
+  return aliases;
 }
 function inferSections(samples) {
   if (samples.length < 2) return defaults;
@@ -185,11 +226,20 @@ function append(raw, section, input, names = defaults) {
   const before = raw.slice(0, stop ?? raw.length);
   return before + (before && !before.endsWith("\n") ? nl : "") + (!targets.length ? nl + headings[section] + nl : "") + nl + input.trim().replace(/\r?\n/g, nl) + nl + nl + raw.slice(stop ?? raw.length);
 }
-function completeTodo(raw, todo) {
+function completeTodo(raw, todo, toggle) {
   const current = summarize(raw).todos.find((t) => t.offset === todo.offset);
-  if (!current || current.text !== todo.text)
+  if (!current || current.text !== todo.text || current.inProgress !== todo.inProgress)
     throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
-  return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
+  if (!toggle)
+    return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
+  const start = raw.lastIndexOf("\n", todo.offset) + 1;
+  const newline = raw.indexOf("\n", todo.offset);
+  const end = newline < 0 ? raw.length : newline - Number(raw[newline - 1] === "\r");
+  const updated = toggle(raw.slice(start, end));
+  if (!updated)
+    return raw.slice(0, start) + raw.slice(newline < 0 ? end : newline + 1);
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  return raw.slice(0, start) + updated.replace(/\r?\n/g, eol) + raw.slice(end);
 }
 function summarize(raw, names = defaults) {
   const parts = Array(names.length + 1).fill("");
@@ -204,11 +254,12 @@ function summarize(raw, names = defaults) {
     } else if (text.startsWith("%%") && !text.includes("%%", 2)) comment = "%%";
     else if (text.startsWith("<!--") && !text.includes("-->")) comment = "-->";
     else {
-      const task = text.match(/^(?:[-*+]|\d+[.)])[ \t]+\[ \][ \t]+(.+)$/);
+      const task = text.match(/^(?:[-*+]|\d+[.)])[ \t]+\[([ /])\][ \t]+(.+)$/);
       if (task)
         todos.push({
-          offset: index + raw.slice(index, end).indexOf("[ ]") + 1,
-          text: task[1]
+          offset: index + raw.slice(index, end).indexOf("[") + 1,
+          text: task[2],
+          ...task[1] === "/" ? { inProgress: true } : {}
         });
     }
     const s = text.replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, "$2").replace(/^#+\s*/, "");
@@ -252,7 +303,10 @@ function metadataEnd(raw) {
   return metadata(raw)?.length ?? 0;
 }
 function readable(raw) {
-  return raw.slice(metadataEnd(raw)).replace(/^---[ \t]*\r?\n/, "").replace(
+  return readableBody(raw.slice(metadataEnd(raw)));
+}
+function readableBody(raw) {
+  return raw.replace(/^---[ \t]*\r?\n/, "").replace(
     /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
     ""
   ).replace(
@@ -271,6 +325,62 @@ function previewSections(raw, names = defaults) {
   }
   parts[i] += raw.slice(offset);
   return parts.map(readable);
+}
+function journalMatcher(names, aliases, keyword, section) {
+  const titles = new Map(names.map((name) => [label(name), label(name)]));
+  for (const [name, alias] of aliases)
+    if (titles.has(name)) titles.set(label(alias), name);
+  const query = keyword.trim().replace(/\s+/g, " ");
+  const pattern = query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  return (raw, date) => {
+    const matchDate = /^\d{4}(?:-\d\d){0,2}$/.test(query) && date.startsWith(query);
+    const headings = scan(raw).lines.filter((line) => line.heading);
+    const matches = [];
+    let start = metadataEnd(raw);
+    let title = "";
+    let current;
+    function collect(end) {
+      if (section && current !== section) return;
+      const body = readableBody(raw.slice(start, end));
+      if (!body) return;
+      const name = current || title || "\u6B63\u6587";
+      if (!pattern || matchDate) {
+        matches.push({ section: name, markdown: body });
+        return;
+      }
+      const breaks = scan(body).lines.filter((line) => !line.text);
+      let offset = 0;
+      for (const stop of [...breaks.map((line) => line.end), body.length]) {
+        const markdown = body.slice(offset, stop).trim();
+        offset = stop;
+        const text = markdown.replace(/\s+/g, " ");
+        const hit = pattern.exec(text);
+        if (!hit) continue;
+        const left = Math.max(0, hit.index - 36);
+        const right = hit.index + hit[0].length;
+        const end2 = Math.min(text.length, right + 64);
+        matches.push({
+          section: name,
+          markdown,
+          excerpt: {
+            before: (left ? "\u2026" : "") + text.slice(left, hit.index),
+            match: hit[0],
+            after: text.slice(right, end2) + (end2 < text.length ? "\u2026" : "")
+          }
+        });
+      }
+    }
+    for (const heading of headings) {
+      collect(heading.index);
+      title = label(heading.text.replace(/^#{1,2}\s+/, ""));
+      current = /^##\s/.test(heading.text) ? titles.get(title) : void 0;
+      start = heading.end;
+    }
+    collect(raw.length);
+    if (matchDate && !section && !matches.length)
+      matches.push({ section: "\u6B63\u6587", markdown: "" });
+    return matches;
+  };
 }
 function rowAt(offsets, pixel) {
   let lo = 0, hi = offsets.length - 1;
@@ -293,7 +403,8 @@ function monthExcerpt(raw, names = defaults) {
       attachment = true;
       return "";
     }).trim();
-    if (!value || /^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value)) continue;
+    if (!value || /^#{1,6}(?:\s|$)|^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value))
+      continue;
     const lines = found.get(section) || [];
     if (lines.length < 3) lines.push(value);
     found.set(section, lines);
@@ -311,9 +422,9 @@ function monthExcerpt(raw, names = defaults) {
 
 // src/catalog.ts
 var Catalog = class {
-  constructor(app, folder, notify, names) {
+  constructor(app, source, notify, names) {
     this.app = app;
-    this.folder = folder;
+    this.source = source;
     this.notify = notify;
     this.names = names;
     this.rows = /* @__PURE__ */ new Map();
@@ -326,7 +437,7 @@ var Catalog = class {
   async start() {
     const files = this.app.vault.getMarkdownFiles();
     for (const f of files) {
-      const d = key(f.path, this.folder);
+      const d = this.source.key(f.path);
       if (d) this.paths.set(d, f.path);
     }
     this.notify();
@@ -338,7 +449,7 @@ var Catalog = class {
       }
       const db = await new Promise((resolve, reject) => {
         const req = indexedDB.open(
-          "daily-folio-1-" + id + "-" + this.folder,
+          "daily-folio-2-" + id + "-" + JSON.stringify([this.source.folder, this.source.format]),
           1
         );
         req.onupgradeneeded = () => req.result.createObjectStore("summaries");
@@ -380,7 +491,7 @@ var Catalog = class {
     if (!path || this.closed) return;
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!(f instanceof import_obsidian.TFile)) return;
-    const stamp = "3:" + JSON.stringify(this.names) + ":" + f.stat.mtime + ":" + f.stat.size + ":" + f.stat.ctime;
+    const stamp = "4:" + JSON.stringify(this.names) + ":" + f.stat.mtime + ":" + f.stat.size + ":" + f.stat.ctime;
     const rev = this.generation.get(d);
     const current = () => !this.closed && rev === this.generation.get(d);
     try {
@@ -403,7 +514,7 @@ var Catalog = class {
     }
   }
   change(path, removed = false) {
-    const d = key(path, this.folder);
+    const d = this.source.key(path);
     if (!d || this.closed) return;
     this.generation.set(d, (this.generation.get(d) || 0) + 1);
     if (removed) {
@@ -425,7 +536,7 @@ var Catalog = class {
 };
 
 // src/view.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 
 // src/images.ts
 var formats = {
@@ -457,11 +568,10 @@ function pasteImages(host, select) {
     select(file);
   };
 }
-async function saveImage(app, source, image) {
+async function saveImage(app, source, date, image) {
   const ext = formats[image.type];
   if (!ext || !image.size)
     throw Error("\u8BF7\u9009\u62E9 PNG\u3001JPEG\u3001GIF\u3001WebP \u6216 AVIF \u56FE\u7247");
-  const date = source.slice(-13, -3);
   const path = await app.fileManager.getAvailablePathForAttachment(
     date + "-" + Date.now() + "." + ext,
     source
@@ -512,6 +622,588 @@ async function copyImage(app, doc, file) {
   ]);
 }
 
+// src/deadlines.ts
+function deadline(text, today) {
+  const match = /(?:📅\uFE0F?\s*(\d{4}-\d\d-\d\d)(?!\d)|\[\s*due\s*::\s*(\d{4}-\d\d-\d\d)\s*\]|\(\s*due\s*::\s*(\d{4}-\d\d-\d\d)\s*\))/i.exec(
+    text
+  );
+  const due = match && (match[1] || match[2] || match[3]);
+  if (!due || !valid(due)) return { title: text, due: "", late: 0 };
+  return {
+    title: text.replace(match[0], "").trim() || "\u5F85\u529E",
+    due,
+    late: Math.max(0, (Date.parse(today) - Date.parse(due)) / 864e5)
+  };
+}
+function pendingTasks(dates, rows, today, firstDay) {
+  const list = [];
+  for (const d of dates) {
+    if (d > today) continue;
+    if (d < firstDay) break;
+    for (const task of rows.get(d)?.todos || [])
+      list.push({ d, task, ...deadline(task.text, today) });
+  }
+  return list.sort((a, b) => b.late - a.late);
+}
+
+// src/journal-search.ts
+var import_obsidian2 = require("obsidian");
+var pageSize = 12;
+var JournalSearch = class extends import_obsidian2.Modal {
+  constructor(plugin, selected) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.selected = selected;
+    this.run = 0;
+  }
+  focusKeyword() {
+    this.query?.focus();
+  }
+  onClose() {
+    this.run++;
+    this.owner?.unload();
+    this.owner = void 0;
+    this.query = void 0;
+    this.contentEl.empty();
+  }
+  onOpen() {
+    this.setTitle("\u641C\u7D22\u65E5\u8BB0");
+    const panel = this.contentEl;
+    panel.addClass("df");
+    panel.addClass("df-journal-search");
+    panel.dataset.theme = this.plugin.opts.theme;
+    const form = panel.createEl("form");
+    const query = this.query = form.createEl("input", {
+      type: "search",
+      cls: "df-search",
+      attr: {
+        "aria-label": "\u5173\u952E\u8BCD\u6216\u65E5\u671F",
+        placeholder: "\u5173\u952E\u8BCD\u6216 YYYY-MM-DD"
+      }
+    });
+    const filters = form.createDiv({ cls: "df-search-filters" });
+    const column = filters.createEl("label", { text: "\u680F\u76EE" }).createEl("select");
+    column.createEl("option", { text: "\u5168\u90E8\u680F\u76EE" }).value = "";
+    for (const name of this.plugin.opts.sections.map(label))
+      column.createEl("option", { text: name, value: name });
+    const from = filters.createEl("label", { text: "\u5F00\u59CB\u65E5\u671F" }).createEl("input", { type: "date" });
+    const to = filters.createEl("label", { text: "\u7ED3\u675F\u65E5\u671F" }).createEl("input", { type: "date" });
+    const actions = form.createDiv({ cls: "df-search-actions" });
+    const month = actions.createEl("button", {
+      type: "button",
+      text: "\u6240\u9009\u6708\u4EFD"
+    });
+    month.title = this.selected.slice(0, 7);
+    month.onclick = () => {
+      const date = dateOf(this.selected);
+      from.value = this.selected.slice(0, 7) + "-01";
+      to.value = day(new Date(date.getFullYear(), date.getMonth() + 1, 0, 12));
+    };
+    actions.createEl("button", {
+      type: "submit",
+      text: "\u641C\u7D22",
+      cls: "mod-cta"
+    });
+    const status = panel.createEl("p", {
+      cls: "df-search-status",
+      attr: { role: "status" }
+    });
+    const results = panel.createDiv({ cls: "df-search-results" });
+    const pages = panel.createDiv({ cls: "df-search-actions" });
+    const resetPage = () => {
+      this.owner?.unload();
+      this.owner = void 0;
+      results.empty();
+      pages.empty();
+    };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const run = ++this.run;
+      const start = from.value, end = to.value;
+      if (start && !valid(start) || end && !valid(end) || start && end && start > end) {
+        status.textContent = "\u8BF7\u9009\u62E9\u6709\u6548\u65E5\u671F\uFF0C\u7ED3\u675F\u65E5\u671F\u4E0D\u80FD\u65E9\u4E8E\u5F00\u59CB\u65E5\u671F\u3002";
+        return;
+      }
+      const keyword = query.value.trim(), section = column.value;
+      if (!keyword && !section && !start && !end) {
+        status.textContent = "\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u6216\u9009\u62E9\u680F\u76EE\u548C\u65E5\u671F\u8303\u56F4\u3002";
+        return;
+      }
+      resetPage();
+      status.textContent = "\u6B63\u5728\u641C\u7D22\u65E5\u8BB0\u2026";
+      void search(run, keyword, section, start, end).catch(() => {
+        if (run === this.run) status.textContent = "\u641C\u7D22\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+      });
+    };
+    const search = async (run, keyword, section, start, end) => {
+      const { catalog, opts } = this.plugin;
+      const match = journalMatcher(
+        opts.sections,
+        opts.aliases,
+        keyword,
+        section
+      );
+      const dates = Array.from(catalog.paths.keys()).sort().reverse().filter((date) => (!start || date >= start) && (!end || date <= end));
+      const found = [];
+      let unavailable = 0;
+      for (let i = 0; i < dates.length && run === this.run; i += 16) {
+        const batch = await Promise.all(
+          dates.slice(i, i + 16).map(async (date) => {
+            const path = catalog.paths.get(date);
+            if (!path) return [];
+            const file = this.app.vault.getAbstractFileByPath(path);
+            if (!(file instanceof import_obsidian2.TFile)) return [];
+            try {
+              const raw = await this.app.vault.cachedRead(file);
+              return run === this.run && catalog.paths.get(date) === path ? match(raw, date).map((hit) => ({ ...hit, date, path })) : [];
+            } catch {
+              unavailable++;
+              return [];
+            }
+          })
+        );
+        for (const hits of batch) for (const hit of hits) found.push(hit);
+        if (i + 16 < dates.length)
+          await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      if (run !== this.run) return;
+      const count = new Set(found.map(({ date }) => date)).size;
+      status.textContent = (count ? `${count} \u5929 \xB7 ${found.length} \u6761\u7ED3\u679C` : "\u6682\u65E0\u5339\u914D\u8BB0\u5F55") + (unavailable ? `\uFF08${unavailable} \u7BC7\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\uFF09` : "");
+      if (found.length) renderPage(found, 0);
+    };
+    const renderPage = (found, page) => {
+      resetPage();
+      const owner = this.owner = new import_obsidian2.Component();
+      owner.load();
+      let date = "";
+      let article = results;
+      for (const hit of found.slice(page * pageSize, (page + 1) * pageSize)) {
+        if (hit.date !== date) {
+          date = hit.date;
+          article = results.createEl("article", { cls: "df-search-day" });
+          const header = article.createDiv({ cls: "df-search-day-header" });
+          header.createEl("h3", { text: date });
+          header.createEl("button", {
+            type: "button",
+            text: "\u6253\u5F00\u539F\u6587"
+          }).onclick = () => {
+            const file = this.app.vault.getAbstractFileByPath(hit.path);
+            if (!(file instanceof import_obsidian2.TFile)) {
+              new import_obsidian2.Notice("\u627E\u4E0D\u5230\u539F\u6587\uFF0C\u8BF7\u91CD\u65B0\u641C\u7D22");
+              return;
+            }
+            this.close();
+            void this.app.workspace.getLeaf("tab").openFile(file);
+          };
+        }
+        const entry = article.createDiv({ cls: "df-search-hit" });
+        const preview = (host) => {
+          const body = host.createDiv({
+            cls: "df-search-body markdown-rendered"
+          });
+          if (!hit.markdown) body.textContent = "\u6682\u65E0\u6B63\u6587";
+          else
+            void import_obsidian2.MarkdownRenderer.render(
+              this.app,
+              hit.markdown,
+              body,
+              hit.path,
+              owner
+            ).catch(() => {
+              body.textContent = hit.markdown;
+            });
+        };
+        if (hit.excerpt) {
+          const detail = entry.createEl("details");
+          const summary = detail.createEl("summary");
+          summary.createEl("strong", { text: hit.section });
+          const snippet = summary.createSpan({ cls: "df-search-snippet" });
+          snippet.createSpan({ text: hit.excerpt.before });
+          snippet.createEl("mark", { text: hit.excerpt.match });
+          snippet.createSpan({ text: hit.excerpt.after });
+          detail.ontoggle = () => {
+            if (detail.open && !detail.querySelector(".df-search-body"))
+              preview(detail);
+          };
+        } else {
+          entry.createEl("strong", { text: hit.section });
+          preview(entry);
+        }
+      }
+      const total = Math.ceil(found.length / pageSize);
+      if (total < 2) return;
+      const move = (target) => {
+        renderPage(found, target);
+        results.tabIndex = -1;
+        results.focus();
+        results.scrollIntoView({ block: "start" });
+      };
+      const back = pages.createEl("button", { type: "button", text: "\u4E0A\u4E00\u9875" });
+      back.disabled = page === 0;
+      back.onclick = () => move(page - 1);
+      pages.createSpan({ text: `${page + 1} / ${total}` });
+      const next = pages.createEl("button", { type: "button", text: "\u4E0B\u4E00\u9875" });
+      next.disabled = page + 1 === total;
+      next.onclick = () => move(page + 1);
+    };
+  }
+};
+
+// src/todo.ts
+var import_obsidian3 = require("obsidian");
+
+// src/task-line.ts
+var priorities = {
+  highest: "\u{1F53A}",
+  high: "\u23EB",
+  medium: "\u{1F53C}",
+  low: "\u{1F53D}",
+  lowest: "\u23EC"
+};
+var taskDates = [
+  ["due", "\u622A\u6B62\u65E5\u671F", "\u{1F4C5}"],
+  ["start", "\u5F00\u59CB\u65E5\u671F", "\u{1F6EB}"],
+  ["scheduled", "\u8BA1\u5212\u65E5\u671F", "\u23F3"],
+  ["created", "\u521B\u5EFA\u65E5\u671F", "\u2795"],
+  ["completion", "\u5B8C\u6210\u65E5\u671F", "\u2705"],
+  ["cancelled", "\u53D6\u6D88\u65E5\u671F", "\u274C"]
+];
+function taskLine(fields2) {
+  const title = fields2.title?.trim();
+  if (!title || /[\r\n]/.test(title)) throw Error("\u8BF7\u586B\u5199\u4E00\u884C\u5F85\u529E\u5185\u5BB9");
+  const status = fields2.status === "custom" ? fields2.marker : fields2.status || " ";
+  if (!status || status.length !== 1 || /[\r\n\[\]]/.test(status))
+    throw Error("\u8BF7\u586B\u5199\u4E00\u4E2A\u6709\u6548\u7684\u81EA\u5B9A\u4E49\u72B6\u6001\u5B57\u7B26");
+  const tags = fields2.tags?.split(/[\s,，]+/).filter(Boolean) ?? [];
+  const parts = [
+    "- [" + status + "] " + title,
+    ...new Set(tags.map((tag) => tag.startsWith("#") ? tag : "#" + tag))
+  ];
+  const field = (key, emoji, value) => {
+    if (value?.trim())
+      parts.push(
+        fields2.format === "dataview" ? `[${key}:: ${value.trim()}]` : `${emoji} ${value.trim()}`
+      );
+  };
+  const priority = fields2.priority;
+  if (Object.prototype.hasOwnProperty.call(priorities, priority))
+    parts.push(
+      fields2.format === "dataview" ? `[priority:: ${priority}]` : priorities[priority]
+    );
+  for (const [key, label2, emoji] of taskDates) {
+    const date = fields2[key];
+    if (date && !valid(date)) throw Error("\u8BF7\u68C0\u67E5" + label2);
+    field(key, emoji, date);
+  }
+  field("repeat", "\u{1F501}", fields2.repeat);
+  field("onCompletion", "\u{1F3C1}", fields2.onCompletion);
+  const id = fields2.id?.trim();
+  const depends = fields2.depends?.split(/[\s,，]+/).filter(Boolean) ?? [];
+  if ([id, ...depends].some((value) => value && /[\s,[\]()]/.test(value)))
+    throw Error("\u4EFB\u52A1 ID \u4E0D\u80FD\u542B\u7A7A\u683C\u3001\u9017\u53F7\u6216\u62EC\u53F7");
+  if (id && depends.includes(id)) throw Error("\u5F85\u529E\u4E0D\u80FD\u4F9D\u8D56\u81EA\u5DF1");
+  field("id", "\u{1F194}", id);
+  field("dependsOn", "\u26D4", [...new Set(depends)].join(","));
+  return parts.join(" ");
+}
+
+// src/todo.ts
+function tasksApi(app) {
+  const host = app;
+  return host.plugins?.plugins?.["obsidian-tasks-plugin"]?.apiV1;
+}
+function openTodoComposer(app, { date, theme, sections, write }) {
+  const modal = new import_obsidian3.Modal(app);
+  modal.setTitle("\u6DFB\u52A0\u5F85\u529E");
+  let closed = false, saving = false, nativeRun = 0;
+  modal.onClose = () => {
+    closed = true;
+  };
+  const panel = modal.contentEl;
+  panel.addClass("df");
+  panel.addClass("df-composer");
+  panel.dataset.theme = theme;
+  const form = panel.createEl("form");
+  const fields2 = {};
+  const field = (parent, title2) => parent.createEl("label", { cls: "df-compose-field", text: title2 });
+  const input = (parent, key, title2, type = "text", placeholder = "") => fields2[key] = field(parent, title2).createEl("input", {
+    type,
+    attr: { placeholder }
+  });
+  const choose = (parent, key, title2, options) => {
+    const select = field(parent, title2).createEl("select");
+    for (const [value, text] of options)
+      select.createEl("option", { text }).value = value;
+    fields2[key] = select;
+    return select;
+  };
+  const hero = form.createDiv({ cls: "df-compose-hero" });
+  const destination = hero.createDiv({ cls: "df-compose-destination" });
+  (0, import_obsidian3.setIcon)(destination.createSpan(), "calendar-check");
+  destination.createSpan({ text: date });
+  const title = input(hero, "title", "\u5F85\u529E\u5185\u5BB9", "text", "\u8981\u505A\u4EC0\u4E48\uFF1F");
+  title.addClass("df-search");
+  const basics = form.createDiv({ cls: "df-compose-grid" });
+  const section = choose(
+    basics,
+    "section",
+    "\u5199\u5165\u680F\u76EE",
+    sections.map((name, index) => [String(index), label(name)])
+  );
+  section.value = String(sections.length - 1);
+  const status = choose(basics, "status", "\u72B6\u6001", [
+    [" ", "\u5F85\u529E"],
+    ["/", "\u8FDB\u884C\u4E2D"],
+    ["x", "\u5DF2\u5B8C\u6210"],
+    ["-", "\u5DF2\u53D6\u6D88"],
+    ["custom", "\u81EA\u5B9A\u4E49"]
+  ]);
+  choose(basics, "priority", "\u4F18\u5148\u7EA7", [
+    ["", "\u666E\u901A"],
+    ["highest", "\u{1F53A} \u6700\u9AD8"],
+    ["high", "\u23EB \u9AD8"],
+    ["medium", "\u{1F53C} \u4E2D"],
+    ["low", "\u{1F53D} \u4F4E"],
+    ["lowest", "\u23EC \u6700\u4F4E"]
+  ]);
+  const [due, dueLabel] = taskDates[0];
+  input(basics, due, dueLabel, "date");
+  const marker = input(basics, "marker", "\u72B6\u6001\u5B57\u7B26", "text", "\u4F8B\u5982 >");
+  marker.setAttribute("maxlength", "1");
+  marker.parentElement.hidden = true;
+  const more = form.createEl("details", { cls: "df-compose-more" });
+  more.createEl("summary", { text: "\u66F4\u591A\u8BBE\u7F6E" });
+  const optional = more.createDiv({ cls: "df-compose-grid" });
+  for (const [key, label2] of taskDates.slice(1))
+    input(optional, key, label2, "date");
+  input(optional, "repeat", "\u91CD\u590D\u89C4\u5219", "text", "every week on Monday");
+  input(optional, "tags", "\u6807\u7B7E", "text", "#\u5DE5\u4F5C #\u9605\u8BFB");
+  input(optional, "id", "\u4EFB\u52A1 ID", "text", "\u4F8B\u5982 plan01");
+  input(optional, "depends", "\u4F9D\u8D56\u4EFB\u52A1 ID", "text", "\u591A\u4E2A ID \u7528\u9017\u53F7\u5206\u9694");
+  choose(optional, "onCompletion", "\u5B8C\u6210\u540E", [
+    ["", "\u9ED8\u8BA4"],
+    ["keep", "\u4FDD\u7559"],
+    ["delete", "\u5220\u9664\u5DF2\u5B8C\u6210\u9879"]
+  ]);
+  choose(optional, "format", "\u5C5E\u6027\u683C\u5F0F", [
+    ["emoji", "Tasks Emoji"],
+    ["dataview", "Dataview"]
+  ]);
+  const footer = form.createDiv({ cls: "df-compose-footer" });
+  const message = footer.createEl("p", {
+    cls: "df-compose-error",
+    attr: { role: "status" }
+  });
+  const buttons = footer.createDiv({ cls: "df-compose-actions" });
+  const native = tasksApi(app);
+  const advanced = native?.createTaskLineModal && buttons.createEl("button", { type: "button", text: "\u7528 Tasks \u65B0\u5EFA" });
+  const save = buttons.createEl("button", {
+    type: "submit",
+    cls: "mod-cta",
+    text: "\u6DFB\u52A0\u5230\u4ECA\u5929",
+    attr: { "aria-label": "\u6DFB\u52A0\u5230\u4ECA\u5929" }
+  });
+  const store = async (line) => {
+    if (saving || closed) return;
+    saving = save.disabled = true;
+    if (advanced) advanced.disabled = true;
+    message.textContent = "";
+    try {
+      await write(Number(section.value), line);
+      modal.close();
+    } catch (error) {
+      message.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      saving = save.disabled = false;
+      if (advanced) advanced.disabled = false;
+    }
+  };
+  if (advanced)
+    advanced.onclick = async () => {
+      const run = ++nativeRun;
+      try {
+        const line = await native.createTaskLineModal();
+        if (!closed && run === nativeRun && line.trim()) await store(line);
+      } catch (error) {
+        if (!closed) message.textContent = String(error);
+      }
+    };
+  status.onchange = () => {
+    marker.parentElement.hidden = status.value !== "custom";
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    try {
+      void store(
+        taskLine(
+          Object.fromEntries(
+            Object.entries(fields2).map(([key, control]) => [
+              key,
+              control.value
+            ])
+          )
+        )
+      );
+    } catch (error) {
+      message.textContent = error instanceof Error ? error.message : String(error);
+      if (!title.value.trim()) title.focus();
+    }
+  };
+  modal.open();
+  title.focus();
+  return modal;
+}
+
+// src/wiki-suggest.ts
+var import_obsidian4 = require("obsidian");
+var nextId = 0;
+function atCursor(value, caret) {
+  const open = /\[\[([^\[\]\r\n|]*)$/.exec(value.slice(0, caret));
+  if (!open) return;
+  const escapes = /\\+$/.exec(value.slice(0, open.index));
+  if (escapes && escapes[0].length % 2) return;
+  const after = value.slice(caret);
+  const closed = /^[^\[\]\r\n|]*(\|[^\[\]\r\n]*)?\]\]/.exec(after);
+  return {
+    start: open.index,
+    end: caret + (closed?.[0].length ?? Number(after.startsWith("]"))),
+    query: open[1],
+    alias: closed?.[1]
+  };
+}
+var normalize = (value) => value.normalize("NFKC").toLowerCase();
+function rank(text, query) {
+  if (text === query) return 0;
+  if (text.startsWith(query)) return 1;
+  return text.includes(query) ? 2 : Infinity;
+}
+function wikiSuggest(app, area, source, remember) {
+  const list = area.parentElement.createDiv({
+    cls: "df-wiki-suggest",
+    attr: { role: "listbox", "aria-label": "\u5E93\u5185\u94FE\u63A5" }
+  });
+  list.id = "df-wiki-" + ++nextId;
+  list.hidden = true;
+  area.setAttribute("aria-autocomplete", "list");
+  area.setAttribute("aria-controls", list.id);
+  let context;
+  let entries;
+  let choices = [];
+  let active = 0;
+  const close = () => {
+    list.hidden = true;
+    list.empty();
+    area.removeAttribute("aria-activedescendant");
+    context = entries = void 0;
+    choices = [];
+  };
+  const fileLink = (file) => app.metadataCache.fileToLinktext(file, source, true);
+  const notes = (query) => {
+    entries ?? (entries = app.vault.getFiles().map((file) => ({
+      file,
+      name: file.extension === "md" ? file.basename : file.name,
+      aliases: (0, import_obsidian4.parseFrontMatterAliases)(
+        app.metadataCache.getFileCache(file)?.frontmatter ?? null
+      ) ?? []
+    })));
+    return entries.flatMap(({ file, name, aliases }) => {
+      const nameRank = rank(normalize(name), query);
+      const pathRank = rank(normalize(file.path), query) + 2;
+      const alias = aliases.find(
+        (alias2) => Number.isFinite(rank(normalize(alias2), query))
+      );
+      const aliasRank = alias ? rank(normalize(alias), query) + 0.5 : Infinity;
+      const score = Math.min(nameRank, pathRank, aliasRank);
+      if (!Number.isFinite(score)) return [];
+      const display = aliasRank === score ? alias : void 0;
+      return [
+        {
+          title: display || name,
+          detail: file.path,
+          score: score + (file.extension === "md" ? 0 : 0.25),
+          link: () => fileLink(file) + (display && !context?.alias ? "|" + display : "")
+        }
+      ];
+    }).sort(
+      (a, b) => a.score - b.score || a.title.localeCompare(b.title) || a.detail.localeCompare(b.detail)
+    );
+  };
+  const sections = (target, query) => {
+    const file = target ? app.metadataCache.getFirstLinkpathDest(target, source) : app.vault.getAbstractFileByPath(source);
+    if (!(file instanceof import_obsidian4.TFile)) return [];
+    const cache = app.metadataCache.getFileCache(file);
+    const keys = query.startsWith("^") ? Object.keys(cache?.blocks || {}).map((id) => "^" + id) : (cache?.headings || []).map(({ heading }) => heading);
+    return [...new Set(keys)].filter((name) => normalize(name).includes(query)).map((name) => ({
+      title: name,
+      detail: file.path,
+      link: () => (target ? fileLink(file) : "") + "#" + name
+    }));
+  };
+  const select = (index) => {
+    const option = choices[index];
+    if (!context || !option || area.disabled || area.readOnly) return;
+    const { start, end, alias } = context;
+    area.setRangeText(
+      "[[" + option.link() + (alias || "") + "]]",
+      start,
+      end,
+      "end"
+    );
+    close();
+    remember();
+    area.focus({ preventScroll: true });
+  };
+  const highlight = (scrolled = false) => {
+    for (const [index, option2] of Array.from(list.children).entries())
+      option2.setAttribute("aria-selected", String(index === active));
+    const option = list.children[active];
+    if (option) {
+      area.setAttribute("aria-activedescendant", option.id);
+      if (scrolled) option.scrollIntoView({ block: "nearest" });
+    } else area.removeAttribute("aria-activedescendant");
+  };
+  const update = () => {
+    context = !area.readOnly && !area.disabled && area.selectionStart === area.selectionEnd ? atCursor(area.value, area.selectionStart) : void 0;
+    if (!context) return close();
+    const split = context.query.indexOf("#");
+    choices = (split < 0 ? notes(normalize(context.query.trim())) : sections(
+      context.query.slice(0, split).trim(),
+      normalize(context.query.slice(split + 1).trim())
+    )).slice(0, 8);
+    active = 0;
+    list.empty();
+    list.hidden = !choices.length;
+    for (const [index, item] of choices.entries()) {
+      const option = list.createEl("button", {
+        type: "button",
+        attr: { role: "option", id: list.id + "-" + index }
+      });
+      option.tabIndex = -1;
+      option.createSpan({ text: item.title });
+      if (item.detail) option.createEl("small", { text: item.detail });
+      option.onpointerdown = (event) => event.preventDefault();
+      option.onclick = () => select(index);
+    }
+    highlight();
+  };
+  const keydown = (event) => {
+    if (list.hidden || event.ctrlKey || event.metaKey || event.altKey)
+      return false;
+    if (event.key === "Escape") close();
+    else if (event.key === "Enter" || event.key === "Tab") {
+      if (event.shiftKey) return false;
+      select(active);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      active = (active + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+      highlight(true);
+    } else return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  };
+  return { update, close, keydown };
+}
+
 // src/view.ts
 var MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 var WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split(" ");
@@ -529,28 +1221,31 @@ function button(el, text, fn, icon = "", cls = "") {
     cls: "df-btn " + cls,
     attr: { "aria-label": text, title: text }
   });
-  if (icon) (0, import_obsidian2.setIcon)(b, icon);
+  if (icon) (0, import_obsidian5.setIcon)(b, icon);
   if (!icon || cls.includes("label")) b.createSpan({ text });
   b.onclick = fn;
   return b;
 }
-var Folio = class extends import_obsidian2.ItemView {
+var Folio = class extends import_obsidian5.ItemView {
   constructor(leaf, p) {
     super(leaf);
     this.p = p;
     this.selected = day();
     this.mode = 0;
-    this.q = "";
     this.dates = [];
     this.data = [];
     this.written = [];
     this.compact = false;
+    this.phone = false;
+    this.pending = [];
+    this.overdue = 0;
     this.frame = 0;
     this.size = 0;
     this.ready = false;
     this.target = "";
     this.lastDay = day();
     this.todoPage = 0;
+    this.taskDay = "";
     this.pendingEdit = 0;
     this.cards = /* @__PURE__ */ new Map();
     this.offsets = [0];
@@ -559,7 +1254,12 @@ var Folio = class extends import_obsidian2.ItemView {
     this.buffered = false;
   }
   get config() {
-    return JSON.stringify([this.p.opts.folder, this.p.opts.sections]);
+    return JSON.stringify([
+      this.p.opts.folder,
+      this.p.opts.dateFormat,
+      this.p.opts.sections,
+      this.p.opts.template
+    ]);
   }
   getViewType() {
     return TYPE;
@@ -580,20 +1280,35 @@ var Folio = class extends import_obsidian2.ItemView {
     this.scroll = layout.createDiv({ cls: "df-reader" });
     this.cal = this.scroll.createDiv({ cls: "df-cal" });
     this.canvas = this.scroll.createDiv({ cls: "df-canvas" });
+    c.onclick = (event) => {
+      const target = event.target;
+      if (target.matches(
+        ".df-toolbar, .df-toolbar-actions, .df-layout, .df-side, .df-reader, .df-canvas, .df-entry, .df-cal, .df-cal .df-head, .df-cal .df-spacer, .df-month, .df-month > span, .df-month > small"
+      ))
+        this.openCalendar();
+    };
     this.scroll.onscroll = () => this.queuePaint();
     this.measure = new ResizeObserver((entries) => this.measured(entries));
     this.register(() => this.measure?.disconnect());
     const ro = new ResizeObserver(() => {
       this.compact = c.clientWidth < 830;
+      this.phone = c.clientWidth <= 600;
       this.update();
     });
     ro.observe(c);
     this.register(() => ro.disconnect());
     this.ready = true;
     this.update();
+    this.p.previewSourceOnce();
   }
   async onClose() {
     this.ready = false;
+    this.searchModal?.close();
+    this.calendarModal?.close();
+    this.todoModal?.close();
+    this.historyReader?.close();
+    this.historyModal?.close();
+    this.contentEl.onclick = null;
     this.measure?.disconnect();
     this.frame && cancelAnimationFrame(this.frame);
     this.frame = 0;
@@ -607,7 +1322,6 @@ var Folio = class extends import_obsidian2.ItemView {
     this.closeHover();
     this.selected = d;
     this.mode = mode;
-    this.q = "";
     this.target = d;
     this.p.catalog.focus(d.slice(0, 7));
     this.update();
@@ -616,13 +1330,16 @@ var Folio = class extends import_obsidian2.ItemView {
     const t = this.toolbar;
     t.empty();
     ["\u65E5\u8BB0\u6D41", "\u6708\u89C8", "\u62FC\u8D34", "\u6D1E\u5BDF"].forEach((s, i) => {
-      button(
+      const tab = button(
         t,
         s,
         () => {
           this.target = "";
-          this.q = "";
           this.mode = i;
+          if (i === 3) {
+            this.todoPage = 0;
+            this.side.scrollTop = 0;
+          }
           this.update();
           this.scroll.scrollTop = 0;
           this.paint();
@@ -630,17 +1347,18 @@ var Folio = class extends import_obsidian2.ItemView {
         "",
         this.mode === i ? "active" : ""
       );
+      tab.setAttribute("aria-pressed", String(this.mode === i));
+      if (i === 3 && this.overdue) {
+        tab.createSpan({
+          cls: "df-alert",
+          text: this.overdue > 99 ? "99+" : String(this.overdue)
+        });
+        tab.title = "\u6709 " + this.overdue + " \u9879\u903E\u671F";
+        tab.setAttribute("aria-label", "\u6D1E\u5BDF\uFF0C" + tab.title);
+      }
     });
     const actions = t.createDiv({ cls: "df-toolbar-actions" });
-    button(
-      actions,
-      "\u56DE\u5230\u6708\u5386",
-      () => {
-        this.scroll.scrollTop = 0;
-        this.paint();
-      },
-      "calendar-days"
-    );
+    button(actions, "\u6253\u5F00\u65E5\u5386", () => this.openCalendar(), "calendar-days");
     if (this.compact || this.p.opts.focus) {
       button(actions, "\u968F\u673A\u56DE\u987E", () => this.randomDay(), "shuffle");
       button(actions, "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929", () => this.history(day()), "history");
@@ -651,7 +1369,7 @@ var Folio = class extends import_obsidian2.ItemView {
       actions,
       "\u4E3B\u9898\u4E0E\u5E03\u5C40",
       () => {
-        const menu = new import_obsidian2.Menu();
+        const menu = new import_obsidian5.Menu();
         for (const [k, v] of Object.entries(themes))
           menu.addItem(
             (it) => it.setTitle(v).setChecked(k === this.p.opts.theme).onClick(() => {
@@ -660,7 +1378,10 @@ var Folio = class extends import_obsidian2.ItemView {
             })
           );
         menu.addItem(
-          (it) => it.setTitle("\u7F16\u8F91\u65E5\u8BB0\u680F\u76EE").setIcon("list").onClick(() => this.p.configureSections())
+          (it) => it.setTitle("\u65E5\u8BB0\u6A21\u677F").setIcon("list").onClick(() => this.p.configureSections())
+        );
+        menu.addItem(
+          (it) => it.setTitle("\u65E5\u8BB0\u6765\u6E90").setIcon("folder-open").onClick(() => this.p.configureSource())
         );
         menu.addSeparator();
         menu.addItem(
@@ -679,56 +1400,65 @@ var Folio = class extends import_obsidian2.ItemView {
     return { x: r.right - 150, y: r.bottom };
   }
   search() {
-    const m = new import_obsidian2.Modal(this.app);
-    m.setTitle("\u641C\u7D22\u65E5\u671F\u4E0E\u6458\u8981");
-    const input = m.contentEl.createEl("input", {
-      type: "search",
-      placeholder: "\u5173\u952E\u8BCD\u6216 YYYY-MM-DD",
-      cls: "df-search"
-    });
-    input.value = this.q;
-    const run = () => {
-      this.mode = 0;
-      this.target = "";
-      this.q = input.value.trim();
-      m.close();
-      this.update();
-      this.scroll.scrollTop = 0;
-      this.paint();
-    };
-    input.onkeydown = (e) => {
-      if (e.key === "Enter") run();
-    };
-    button(m.contentEl, "\u641C\u7D22", run);
-    m.open();
-    input.focus();
+    this.searchModal?.close();
+    this.closeHover();
+    const modal = new JournalSearch(this.p, this.selected);
+    this.searchModal = modal;
+    modal.open();
+    modal.focusKeyword();
   }
   calendar() {
-    const el = this.cal;
-    el.empty();
-    const d = this.selected, t = dateOf(d), m = d.slice(0, 7);
-    const head = el.createDiv({ cls: "df-head" });
-    const monthTitle = head.createEl("label", {
-      cls: "df-month-title",
-      text: MONTHS[t.getMonth()] + " "
-    });
-    monthTitle.createEl("em", { text: String(t.getFullYear()) });
-    const jump = monthTitle.createEl("input", {
-      type: "month",
-      attr: { "aria-label": "\u8DF3\u5230\u5E74\u6708" }
-    });
-    jump.value = m;
-    jump.onclick = () => {
-      try {
-        jump.showPicker();
-      } catch {
-      }
-    };
-    jump.onchange = () => this.go(jump.value + "-01", this.mode);
-    const month = (n) => this.go(
-      day(new Date(t.getFullYear(), t.getMonth() + n, 1, 12)),
-      this.mode
+    this.drawCalendar(
+      this.cal,
+      this.selected,
+      (d) => this.go(d),
+      (d) => this.go(d, this.mode)
     );
+  }
+  openCalendar() {
+    if (this.calendarModal) return;
+    const modal = this.calendarModal = new import_obsidian5.Modal(this.app);
+    modal.setTitle("\u8DF3\u5230\u65E5\u671F");
+    const panel = modal.contentEl;
+    panel.addClass("df");
+    panel.addClass("df-calendar-popup");
+    panel.dataset.theme = this.p.opts.theme;
+    const select = (d) => {
+      modal.close();
+      this.go(d, this.mode === 3 ? 0 : this.mode);
+    };
+    const navigate = (d) => this.drawCalendar(panel, d, select, navigate, true);
+    modal.onClose = () => {
+      this.calendarModal = void 0;
+    };
+    modal.open();
+    navigate(this.selected);
+  }
+  drawCalendar(el, d, select, navigate, popup = false) {
+    el.empty();
+    const t = dateOf(d), m = d.slice(0, 7);
+    const head = el.createDiv({ cls: "df-head" });
+    if (popup) {
+      const jump = head.createEl("input", {
+        type: "month",
+        attr: { "aria-label": "\u8DF3\u5230\u5E74\u6708" },
+        value: m
+      });
+      jump.onchange = () => {
+        const target = jump.value + "-01";
+        if (valid(target)) navigate(target);
+      };
+    } else {
+      const title = head.createEl("button", {
+        type: "button",
+        cls: "df-month-title",
+        text: MONTHS[t.getMonth()] + " ",
+        attr: { "aria-label": "\u6253\u5F00\u65E5\u5386\uFF0C" + m, "aria-haspopup": "dialog" }
+      });
+      title.createEl("em", { text: String(t.getFullYear()) });
+      title.onclick = () => this.openCalendar();
+    }
+    const month = (n) => navigate(day(new Date(t.getFullYear(), t.getMonth() + n, 1, 12)));
     head.createDiv({ cls: "df-spacer" });
     button(head, "\u4E0A\u6708", () => month(-1), "chevron-left");
     button(head, "\u4E0B\u6708", () => month(1), "chevron-right");
@@ -742,14 +1472,14 @@ var Folio = class extends import_obsidian2.ItemView {
       const b = button(
         grid,
         String(n),
-        () => this.go(k),
+        () => select(k),
         "",
-        k === d ? "active" : ""
+        k === this.selected ? "active" : ""
       );
       b.title = k;
+      if (k === this.selected) b.setAttribute("aria-current", "date");
       if (this.p.catalog.rows.get(k)?.count) b.addClass("marked");
     }
-    if (this.q) button(el, this.q + " \xD7", () => this.go(d));
   }
   stats() {
     const a = this.side;
@@ -792,7 +1522,14 @@ var Folio = class extends import_obsidian2.ItemView {
         "shuffle",
         "label df-random"
       );
-    this.years(memory, this.selected);
+    const earlier = this.earlier(this.selected);
+    this.years(memory, earlier.slice(0, 3));
+    if (!earlier.length || earlier.length > 3)
+      button(
+        memory,
+        earlier.length ? "\u67E5\u770B\u5168\u90E8\u5F80\u5E74\u8BB0\u5F55" : "\u770B\u770B\u5F80\u5E74\u8FD9\u4E00\u5468",
+        () => this.history(this.selected, !earlier.length)
+      );
     this.todos(a, today);
     if (rows.size !== paths.size)
       a.createEl("small", { text: "\u5DF2\u7D22\u5F15 " + rows.size + " / " + paths.size });
@@ -851,7 +1588,7 @@ var Folio = class extends import_obsidian2.ItemView {
   imageFile(path, source) {
     if (!imagePath(path)) return null;
     const file = this.app.vault.getAbstractFileByPath(path) || this.app.metadataCache?.getFirstLinkpathDest(path, source);
-    return file instanceof import_obsidian2.TFile && imagePath(file.path) ? file : null;
+    return file instanceof import_obsidian5.TFile && imagePath(file.path) ? file : null;
   }
   photo(host, file, cls) {
     host.createEl("img", {
@@ -870,44 +1607,59 @@ var Folio = class extends import_obsidian2.ItemView {
     head.createEl("b", { text: "\u5F85\u529E" });
     const count = head.createEl("small");
     count.title = "\u8FD1 30 \u5929\u672A\u5B8C\u6210\u7684\u5F85\u529E";
+    if (this.overdue) {
+      card.addClass("df-has-overdue");
+      head.createSpan({
+        cls: "df-alert",
+        text: this.overdue + " \u9879\u903E\u671F",
+        attr: { role: "status" }
+      });
+    }
     head.createDiv({ cls: "df-spacer" });
     button(head, "\u6DFB\u52A0\u4ECA\u5929\u7684\u5F85\u529E", () => this.addTodo(), "plus");
     const limit = 5;
-    let total = 0;
+    const total = this.pending.length;
     const list = card.createDiv({ cls: "df-todo-list" });
-    const firstDay = shift(today, -29);
-    for (const d of this.dates) {
-      if (d > today) continue;
-      if (d < firstDay) break;
-      const tasks = this.p.catalog.rows.get(d)?.todos;
-      if (!tasks?.length) continue;
-      const start = this.todoPage * limit - total;
-      total += tasks.length;
-      if (start >= tasks.length || start + limit <= 0) continue;
-      for (const task of tasks.slice(Math.max(0, start), start + limit)) {
-        const row = list.createDiv({ cls: "df-todo" });
-        const check = row.createEl("input", {
-          type: "checkbox",
-          attr: { "aria-label": "\u5B8C\u6210 " + task.text }
-        });
-        check.onchange = async () => {
-          check.disabled = true;
-          try {
-            if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u5F53\u5929\u7684\u7F16\u8F91");
-            await this.p.finishTodo(d, task);
-          } catch (e) {
-            check.checked = false;
-            check.disabled = false;
-            new import_obsidian2.Notice(String(e));
-          }
-        };
-        const title = task.text.replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
-        const link2 = button(row, title, () => this.go(d), "", "df-todo-link");
-        link2.title = d + " \xB7 " + task.text;
-        link2.createEl("small", {
-          text: d === today ? "\u4ECA\u5929" : d.slice(0, 4) === today.slice(0, 4) ? d.slice(5).replace("-", ".") : d.slice(2).replaceAll("-", ".")
-        });
+    const start = this.todoPage * limit;
+    for (const { d, task, title: subject, due, late } of this.pending.slice(
+      start,
+      start + limit
+    )) {
+      const row = list.createDiv({ cls: "df-todo" });
+      const check = row.createEl("input", {
+        type: "checkbox",
+        attr: { "aria-label": "\u5B8C\u6210 " + task.text }
+      });
+      check.indeterminate = !!task.inProgress;
+      if (task.inProgress) {
+        check.setAttribute("aria-checked", "mixed");
+        check.setAttribute("aria-label", "\u8FDB\u884C\u4E2D\uFF0C\u6807\u8BB0\u5B8C\u6210 " + task.text);
       }
+      check.onchange = async () => {
+        check.disabled = true;
+        check.removeAttribute("aria-checked");
+        try {
+          if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u5F53\u5929\u7684\u7F16\u8F91");
+          await this.p.finishTodo(d, task);
+        } catch (e) {
+          check.checked = false;
+          check.indeterminate = !!task.inProgress;
+          if (task.inProgress) check.setAttribute("aria-checked", "mixed");
+          check.disabled = false;
+          new import_obsidian5.Notice(String(e));
+        }
+      };
+      const title = subject.replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
+      const link2 = button(row, title, () => this.go(d), "", "df-todo-link");
+      link2.title = d + " \xB7 " + task.text;
+      if (late) row.addClass("df-late");
+      const when = late ? "\u903E\u671F " + late + " \u5929" : due === today ? "\u4ECA\u5929\u622A\u6B62" : due ? due.slice(5).replace("-", ".") + " \u622A\u6B62" : "";
+      if (when) link2.setAttribute("aria-label", title + "\uFF0C" + when);
+      link2.createEl("small", {
+        text: when || (d === today ? "\u4ECA\u5929" : d.slice(0, 4) === today.slice(0, 4) ? d.slice(5).replace("-", ".") : d.slice(2).replaceAll("-", "."))
+      });
+      if (task.inProgress)
+        row.createEl("small", { cls: "df-todo-progress", text: "\u8FDB\u884C\u4E2D" });
     }
     count.textContent = String(total);
     const pages = Math.ceil(total / limit);
@@ -932,61 +1684,34 @@ var Folio = class extends import_obsidian2.ItemView {
   addTodo() {
     const d = day();
     const { folder, sections } = this.p.opts;
-    const i = sections.length - 1;
-    const modal = new import_obsidian2.Modal(this.app);
-    modal.setTitle("\u6DFB\u52A0\u5F85\u529E");
-    const panel = modal.contentEl;
-    panel.createEl("small", { text: d + " \xB7 " + label(sections[i]) });
-    const input = panel.createEl("input", {
-      type: "text",
-      cls: "df-search",
-      placeholder: "\u8981\u505A\u4EC0\u4E48\uFF1F"
-    });
-    const save = button(
-      panel,
-      "\u6DFB\u52A0\u5230\u4ECA\u5929",
-      async () => {
-        const text = input.value.trim();
-        if (!text || save.disabled) return;
-        save.disabled = input.disabled = true;
-        try {
-          if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u4ECA\u5929\u7684\u7F16\u8F91");
-          if (sections !== this.p.opts.sections || day() !== d)
-            throw Error("\u65E5\u671F\u6216\u680F\u76EE\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
-          const file = this.app.vault.getAbstractFileByPath(
-            folder + "/" + d + ".md"
-          );
-          const base = file instanceof import_obsidian2.TFile ? await this.app.vault.read(file) : null;
-          await this.p.write(d, i, "- [ ] " + text, folder, base);
-          this.todoPage = 0;
-          modal.close();
-        } catch (e) {
-          new import_obsidian2.Notice(String(e));
-          save.disabled = input.disabled = false;
-        }
-      },
-      "",
-      "mod-cta"
-    );
-    input.onkeydown = (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
-        e.preventDefault();
-        save.click();
+    const path = this.p.path(d);
+    this.todoModal?.close();
+    this.todoModal = openTodoComposer(this.app, {
+      date: d,
+      theme: this.p.opts.theme,
+      sections,
+      write: async (i, line) => {
+        if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u4ECA\u5929\u7684\u7F16\u8F91");
+        if (folder !== this.p.opts.folder || sections !== this.p.opts.sections || day() !== d)
+          throw Error("\u65E5\u671F\u6216\u680F\u76EE\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
+        if (!sections[i]) throw Error("\u8BF7\u9009\u62E9\u5199\u5165\u680F\u76EE");
+        const file = this.app.vault.getAbstractFileByPath(path);
+        const base = file instanceof import_obsidian5.TFile ? await this.app.vault.read(file) : null;
+        await this.p.write(d, i, line, folder, base, false, path);
+        this.todoPage = 0;
       }
-    };
-    modal.open();
-    input.focus();
+    });
   }
   randomDay() {
     const candidates = this.written.filter((k) => k !== this.selected);
     const d = candidates[Math.floor(Math.random() * candidates.length)] || this.written[0];
     if (d) this.go(d);
   }
-  earlier(d) {
-    return this.dates.filter((k) => k < d && k.slice(4) === d.slice(4));
-  }
-  text(d) {
-    return this.p.catalog.rows.get(d)?.parts.filter(Boolean).join("\u3000") || "";
+  earlier(d, around = false) {
+    return historyDates(d, this.dates, around).filter((date) => {
+      const row = this.p.catalog.rows.get(date);
+      return !row || row.count || row.cover;
+    });
   }
   clearCards() {
     for (const card of this.cards.values()) {
@@ -1008,7 +1733,14 @@ var Folio = class extends import_obsidian2.ItemView {
     host.addClass("df-md");
     host.addClass("markdown-rendered");
     try {
-      await import_obsidian2.MarkdownRenderer.render(this.app, md, host, path, owner);
+      await import_obsidian5.MarkdownRenderer.render(this.app, md, host, path, owner);
+      for (const check of host.querySelectorAll(
+        'input.task-list-item-checkbox[data-task="/"], .task-list-item[data-task="/"] > input.task-list-item-checkbox, .task-list-item[data-task="/"] > p > input.task-list-item-checkbox'
+      )) {
+        check.checked = false;
+        check.indeterminate = true;
+        check.setAttribute("aria-label", "\u8FDB\u884C\u4E2D");
+      }
       if (!host.isConnected || host.closest(".df-hover")) return;
       for (const link2 of host.querySelectorAll(
         "a.internal-link"
@@ -1031,7 +1763,7 @@ var Folio = class extends import_obsidian2.ItemView {
     const show = () => {
       if (this.source === anchor && this.popup) return;
       const file = resolve();
-      if (!(file instanceof import_obsidian2.TFile)) return;
+      if (!(file instanceof import_obsidian5.TFile)) return;
       this.closeHover();
       this.source = anchor;
       this.hoverTimer = window.setTimeout(async () => {
@@ -1064,7 +1796,7 @@ var Folio = class extends import_obsidian2.ItemView {
           doc.removeEventListener("pointerdown", outside, true);
           doc.removeEventListener("keydown", escape, true);
         };
-        const owner = this.hoverRender = new import_obsidian2.Component();
+        const owner = this.hoverRender = new import_obsidian5.Component();
         owner.load();
         try {
           if (file.extension && file.extension !== "md") {
@@ -1097,12 +1829,14 @@ var Folio = class extends import_obsidian2.ItemView {
       if (this.source === anchor && !this.popup) this.closeHover();
     };
   }
-  years(host, d, exit) {
-    const dates = this.earlier(d);
-    if (!dates.length) host.createEl("p", { text: "\u8FD9\u4E00\u5929\u8FD8\u6CA1\u6709\u5F80\u5E74\u8BB0\u5F55" });
+  years(host, dates, exit) {
+    const catalog = this.p.catalog;
     for (const k of dates) {
+      const path = catalog.paths.get(k);
+      const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+      const card = host.createDiv({ cls: "df-history-card" });
       const b = button(
-        host,
+        card,
         k,
         () => {
           this.closeHover();
@@ -1113,22 +1847,114 @@ var Folio = class extends import_obsidian2.ItemView {
         "label df-year"
       );
       b.removeAttribute("title");
-      this.attachPreview(
-        b,
-        () => this.app.vault.getAbstractFileByPath(
-          this.p.catalog.paths.get(k)
-        )
-      );
+      this.attachPreview(b, () => file instanceof import_obsidian5.TFile ? file : null);
+      const row = catalog.rows.get(k);
+      const actions = card.createDiv({ cls: "df-history-actions" });
+      const addCover = (cover) => {
+        const image = this.imageFile(cover, path || "");
+        if (image) {
+          this.photo(card, image, "df-history-photo");
+          card.appendChild(actions);
+        }
+      };
+      if (row) addCover(row.cover);
+      if (file instanceof import_obsidian5.TFile)
+        void Promise.resolve(this.app.vault.cachedRead(file)).then((raw) => {
+          if (!card.isConnected || catalog !== this.p.catalog || catalog.paths.get(k) !== path)
+            return;
+          if (!row) addCover(coverOf(raw));
+          const excerpt = monthExcerpt(raw, this.p.opts.sections).join(" \xB7 ").slice(0, 150);
+          if (excerpt !== "\u6682\u65E0\u6B63\u6587") {
+            card.createEl("p", { cls: "df-history-excerpt", text: excerpt });
+            card.appendChild(actions);
+          }
+        }).catch(() => {
+        });
+      if (file instanceof import_obsidian5.TFile)
+        button(
+          actions,
+          "\u9605\u8BFB\u5168\u6587",
+          () => this.readHistory(k, file),
+          "book-open",
+          "label"
+        );
     }
   }
-  history(d) {
-    const m = new import_obsidian2.Modal(this.app);
+  readHistory(date, file) {
+    this.closeHover();
+    this.historyReader?.close();
+    const modal = this.historyReader = new import_obsidian5.Modal(this.app);
+    modal.setTitle("\u5F80\u5E74\u65E5\u8BB0 \xB7 " + date);
+    const panel = modal.contentEl;
+    panel.addClass("df");
+    panel.addClass("df-history-reader");
+    panel.dataset.theme = this.p.opts.theme;
+    const actions = panel.createDiv({ cls: "df-history-actions" });
+    button(
+      actions,
+      "\u6253\u5F00\u539F\u6587",
+      () => {
+        modal.close();
+        this.historyModal?.close();
+        void this.original(date);
+      },
+      "external-link",
+      "label"
+    );
+    const content = panel.createDiv({ cls: "df-history-full" });
+    content.textContent = "\u6B63\u5728\u8BFB\u53D6\u65E5\u8BB0\u2026";
+    const owner = new import_obsidian5.Component();
+    owner.load();
+    modal.onClose = () => {
+      this.closeHover();
+      owner.unload();
+      this.historyReader = void 0;
+    };
+    modal.open();
+    void Promise.resolve(this.app.vault.cachedRead(file)).then((raw) => {
+      if (this.historyReader !== modal) return;
+      content.empty();
+      return this.markdown(
+        content,
+        readable(raw) || "\u6682\u65E0\u6B63\u6587",
+        file.path,
+        owner
+      );
+    }).catch(() => {
+      if (this.historyReader === modal)
+        content.textContent = "\u65E0\u6CD5\u8BFB\u53D6\u65E5\u8BB0\uFF0C\u8BF7\u6253\u5F00\u539F\u6587";
+    });
+  }
+  history(d, around = false) {
+    this.historyModal?.close();
+    const m = new import_obsidian5.Modal(this.app);
+    this.historyModal = m;
     m.setTitle("\u5386\u53F2\u4E0A\u7684\u4ECA\u5929 \xB7 " + d.slice(5));
-    m.contentEl.addClass("df");
-    m.contentEl.dataset.theme = this.p.opts.theme;
-    this.years(m.contentEl, d, () => m.close());
-    m.onClose = () => this.closeHover();
+    const panel = m.contentEl;
+    panel.addClass("df");
+    panel.dataset.theme = this.p.opts.theme;
+    const controls = panel.createDiv({ cls: "df-history-switch" });
+    const same = button(controls, "\u5F80\u5E74\u540C\u65E5", () => render(false));
+    const week = button(controls, "\u5F80\u5E74\u8FD9\u4E00\u5468", () => render(true));
+    const cards = panel.createDiv({ cls: "df-history-list" });
+    const render = (range) => {
+      this.closeHover();
+      same.setAttribute("aria-pressed", String(!range));
+      week.setAttribute("aria-pressed", String(range));
+      cards.empty();
+      const dates = this.earlier(d, range);
+      if (!dates.length)
+        cards.createEl("p", {
+          text: range ? "\u5F80\u5E74\u524D\u540E\u4E09\u5929\u90FD\u6CA1\u6709\u8BB0\u5F55" : "\u8FD9\u4E00\u5929\u8FD8\u6CA1\u6709\u5F80\u5E74\u8BB0\u5F55"
+        });
+      this.years(cards, dates, () => m.close());
+    };
+    m.onClose = () => {
+      this.closeHover();
+      this.historyModal = void 0;
+    };
     m.open();
+    render(around);
   }
   openMonth() {
     this.go(day(), 1);
@@ -1150,10 +1976,10 @@ var Folio = class extends import_obsidian2.ItemView {
     }
     const names = this.p.opts.sections, config = this.config;
     const token = ++this.pendingEdit;
-    const folder = this.p.opts.folder, path = folder + "/" + d + ".md", draft = "daily-folio-section:" + path + ":" + (names[i] === void 0 ? "body" : "heading:" + label(names[i]));
+    const folder = this.p.opts.folder, path = this.p.path(d), draft = "daily-folio-section:" + path + ":" + (names[i] === void 0 ? "body" : "heading:" + label(names[i]));
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
-      const base = file instanceof import_obsidian2.TFile ? await this.app.vault.read(file) : null;
+      const base = file instanceof import_obsidian5.TFile ? await this.app.vault.read(file) : null;
       if (!this.ready || config !== this.config || token !== this.pendingEdit || this.mode || !this.data.includes(d))
         return;
       const initial = base === null ? "" : editable(base, i, names)?.value || "";
@@ -1176,7 +2002,7 @@ var Folio = class extends import_obsidian2.ItemView {
         placeholder: this.p.opts.prompt ? this.p.opts.prompt : "\u5728\u8FD9\u91CC\u5199\u4E0B Markdown\u2026"
       });
       const hint = el.createEl("small", {
-        text: "\u2318 / Ctrl + Enter \u4FDD\u5B58 \xB7 Esc \u6536\u8D77\u5E76\u4FDD\u7559\u8349\u7A3F"
+        text: this.phone ? "\u70B9\u4FDD\u5B58\u5199\u5165\u65E5\u8BB0\uFF0C\u53D6\u6D88\u4F1A\u4E22\u5F03\u8349\u7A3F" : "\u2318 / Ctrl + Enter \u4FDD\u5B58 \xB7 Esc \u6536\u8D77\u5E76\u4FDD\u7559\u8349\u7A3F"
       });
       const conflict = saved && saved.initial !== initial;
       area.value = saved?.text ?? initial;
@@ -1192,10 +2018,11 @@ var Folio = class extends import_obsidian2.ItemView {
       };
       const insert = async (image) => {
         if (save.disabled || area.readOnly || this.active?.el !== el) return;
+        links.close();
         const start = area.selectionStart, end = area.selectionEnd;
         area.readOnly = save.disabled = discard.disabled = upload.disabled = true;
         try {
-          const attachment = await saveImage(this.app, path, image);
+          const attachment = await saveImage(this.app, path, d, image);
           if (this.active?.el !== el || config !== this.config)
             throw Error("\u7F16\u8F91\u5DF2\u5173\u95ED\uFF0C\u56FE\u7247\u5DF2\u4FDD\u5B58\u5728 " + attachment.path);
           const link2 = this.app.fileManager.generateMarkdownLink(
@@ -1211,7 +2038,7 @@ var Folio = class extends import_obsidian2.ItemView {
           remember();
           area.focus({ preventScroll: true });
         } catch (e) {
-          new import_obsidian2.Notice(String(e));
+          new import_obsidian5.Notice(String(e));
         } finally {
           area.readOnly = save.disabled = discard.disabled = upload.disabled = false;
         }
@@ -1242,12 +2069,12 @@ var Folio = class extends import_obsidian2.ItemView {
           try {
             if (config !== this.config)
               throw Error("\u680F\u76EE\u8BBE\u7F6E\u5DF2\u4FEE\u6539\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
-            await this.p.write(d, i, area.value, folder, base, true);
+            await this.p.write(d, i, area.value, folder, base, true, path);
             if (this.app.loadLocalStorage(draft)?.text === area.value)
               this.app.saveLocalStorage(draft, null);
             finish();
           } catch (err) {
-            new import_obsidian2.Notice(String(err), 8e3);
+            new import_obsidian5.Notice(String(err), 8e3);
           } finally {
             save.disabled = discard.disabled = area.disabled = false;
           }
@@ -1261,9 +2088,33 @@ var Folio = class extends import_obsidian2.ItemView {
         draft,
         area.value === initial ? null : { initial, text: area.value }
       );
-      area.oninput = remember;
+      const links = wikiSuggest(this.app, area, path, remember);
+      let composing = false;
+      area.oninput = (event) => {
+        remember();
+        if (!composing && !event?.isComposing)
+          links.update();
+      };
+      area.addEventListener("compositionstart", () => {
+        composing = true;
+        links.close();
+      });
+      area.addEventListener("compositionend", () => {
+        composing = false;
+        remember();
+        links.update();
+      });
+      area.onclick = () => {
+        if (!composing) links.update();
+      };
+      area.onkeyup = (event) => {
+        if (!composing && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
+          links.update();
+      };
+      area.onblur = links.close;
       area.onkeydown = (e) => {
-        if (e.isComposing) return;
+        if (composing || e.isComposing) return;
+        if (links.keydown(e)) return;
         if (e.key === "Escape") {
           e.stopPropagation();
           finish();
@@ -1278,15 +2129,15 @@ var Folio = class extends import_obsidian2.ItemView {
       area.setSelectionRange(area.value.length, area.value.length);
       el.scrollIntoView({ block: "nearest" });
     } catch (e) {
-      new import_obsidian2.Notice(String(e));
+      new import_obsidian5.Notice(String(e));
     }
   }
   async original(d) {
     const f = this.app.vault.getAbstractFileByPath(
       this.p.catalog.paths.get(d) || ""
     );
-    if (f instanceof import_obsidian2.TFile) await this.app.workspace.getLeaf("tab").openFile(f);
-    else new import_obsidian2.Notice("\u627E\u4E0D\u5230\u539F\u6587");
+    if (f instanceof import_obsidian5.TFile) await this.app.workspace.getLeaf("tab").openFile(f);
+    else new import_obsidian5.Notice("\u627E\u4E0D\u5230\u539F\u6587");
   }
   queuePaint() {
     if (this.frame || !this.ready) return;
@@ -1296,7 +2147,7 @@ var Folio = class extends import_obsidian2.ItemView {
     });
   }
   rebuild() {
-    this.columns = this.mode === 2 ? 2 : 1;
+    this.columns = this.mode === 2 && !this.phone ? 2 : 1;
     const offsets = [0];
     for (let i = 0; i < this.data.length; i += this.columns) {
       const d = this.data[i];
@@ -1360,15 +2211,24 @@ var Folio = class extends import_obsidian2.ItemView {
       dates.add(this.selected);
       if (this.active) dates.add(this.active.d);
     }
-    this.data = this.q ? this.dates.filter(
-      (d) => (d + " " + this.text(d)).toLowerCase().includes(this.q.toLowerCase())
-    ) : Array.from(dates).filter((d) => !this.mode || d.startsWith(prefix)).sort().reverse();
+    this.data = Array.from(dates).filter((d) => !this.mode || d.startsWith(prefix)).sort().reverse();
     if (this.active && (this.mode || !this.data.includes(this.active.d) || this.active.config !== this.config))
       this.endEdit();
+    if (this.lastDay !== this.taskDay) {
+      this.taskDay = this.lastDay;
+      this.todoPage = 0;
+    }
+    this.pending = pendingTasks(
+      this.dates,
+      catalog.rows,
+      this.lastDay,
+      shift(this.lastDay, -29)
+    );
+    this.overdue = this.pending.filter((t) => t.late > 0).length;
     this.bar();
     this.calendar();
     this.stats();
-    this.size = this.mode === 1 ? 106 : this.mode === 2 ? 210 : this.compact ? 270 : 240;
+    this.size = this.mode === 1 ? 106 : this.mode === 2 ? this.phone ? 258 : 210 : this.compact ? 270 : 240;
     this.rebuild();
     if (this.target) {
       const j = this.data.indexOf(this.target);
@@ -1439,7 +2299,7 @@ var Folio = class extends import_obsidian2.ItemView {
           cls: "df-entry df-mode" + this.mode
         });
         el.dataset.date = d;
-        const owner = new import_obsidian2.Component();
+        const owner = new import_obsidian5.Component();
         owner.load();
         card = { el, owner, signature };
         this.cards.set(d, card);
@@ -1457,15 +2317,15 @@ var Folio = class extends import_obsidian2.ItemView {
       }
       card.el.style.top = this.offsets[Math.floor(j / this.columns)] + "px";
       if (this.mode) card.el.style.height = this.size + "px";
-      if (this.columns === 2) card.el.style.left = j % 2 ? "50%" : "0";
+      card.el.style.left = this.columns === 2 && j % 2 ? "50%" : "0";
     }
   }
   chooseCover(d, base, cover) {
     const folder = this.p.opts.folder;
-    const modal = new import_obsidian2.Modal(this.app);
+    const modal = new import_obsidian5.Modal(this.app);
     modal.setTitle(d + " \xB7 " + (cover ? "\u66F4\u6362\u5C01\u9762" : "\u9009\u62E9\u5C01\u9762"));
     const panel = modal.contentEl;
-    const source = folder + "/" + d + ".md";
+    const source = this.p.path(d);
     const doc = panel.ownerDocument;
     let closed = false, busy = false;
     modal.onClose = () => {
@@ -1481,15 +2341,15 @@ var Folio = class extends import_obsidian2.ItemView {
         if (typeof value === "string") path = value;
         else {
           const blob = await value;
-          if (closed || folder !== this.p.opts.folder) return;
-          attachment = (await saveImage(this.app, source, blob)).path;
+          if (closed || source !== this.p.path(d)) return;
+          attachment = (await saveImage(this.app, source, d, blob)).path;
           if (closed) throw Error("\u5DF2\u5173\u95ED\u5C01\u9762\u9009\u62E9");
           path = attachment;
         }
-        await this.p.setCover(d, folder, base, path);
+        await this.p.setCover(d, folder, base, path, source);
         modal.close();
       } catch (e) {
-        new import_obsidian2.Notice(
+        new import_obsidian5.Notice(
           String(e) + (attachment ? "\uFF0C\u56FE\u7247\u4FDD\u5B58\u5728 " + attachment : "")
         );
       } finally {
@@ -1518,9 +2378,9 @@ var Folio = class extends import_obsidian2.ItemView {
         async () => {
           try {
             await copyImage(this.app, doc, current);
-            new import_obsidian2.Notice("\u5C01\u9762\u5DF2\u590D\u5236");
+            new import_obsidian5.Notice("\u5C01\u9762\u5DF2\u590D\u5236");
           } catch (e) {
-            new import_obsidian2.Notice(String(e));
+            new import_obsidian5.Notice(String(e));
           }
         },
         "copy",
@@ -1600,7 +2460,7 @@ var Folio = class extends import_obsidian2.ItemView {
       button(line, d + (d === day() ? " \xB7 \u4ECA\u5929" : ""), open, "", "df-date");
     line.createDiv({ cls: "df-spacer" });
     const file = path && this.app.vault.getAbstractFileByPath(path);
-    const raw = file instanceof import_obsidian2.TFile ? await this.app.vault.cachedRead(file) : "";
+    const raw = file instanceof import_obsidian5.TFile ? await this.app.vault.cachedRead(file) : "";
     if (row.parentElement !== this.canvas) return;
     const names = this.p.opts.sections;
     const cover = path ? coverOf(raw) : this.p.draftCover(d);
@@ -1690,104 +2550,198 @@ var Folio = class extends import_obsidian2.ItemView {
   }
 };
 
-// src/git.ts
-async function git(cwd, ...args) {
-  const { execFile } = require("node:child_process");
-  return new Promise(
-    (resolve, reject) => execFile(
-      "git",
-      ["--literal-pathspecs", ...args],
-      {
-        cwd,
-        timeout: 25e3,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
-      },
-      (err, out) => err ? reject(
-        Error("Git " + args[0] + " \u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001\u6743\u9650\u548C\u4ED3\u5E93\u72B6\u6001")
-      ) : resolve(out.trimEnd())
-    )
-  );
+// src/journal-source.ts
+var import_obsidian6 = require("obsidian");
+var defaultDateFormat = "YYYY-MM-DD";
+var JournalSource = class {
+  constructor(folder, format) {
+    this.folder = folder;
+    this.format = format;
+    if (folder && !checkFolder(folder)) throw Error("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u5E93\u5185\u76F8\u5BF9\u76EE\u5F55");
+    if (!format || format.length > 150) throw Error("\u8BF7\u8F93\u5165\u6709\u6548\u7684\u65E5\u671F\u683C\u5F0F");
+    for (const date of ["2024-02-29", "2025-01-03", "2026-12-31"]) {
+      if (this.key(this.path(date)) !== date)
+        throw Error("\u65E5\u671F\u683C\u5F0F\u5FC5\u987B\u80FD\u552F\u4E00\u8BC6\u522B\u5E74\u3001\u6708\u3001\u65E5\uFF0C\u4F8B\u5982 YYYY/YYYY-MM-DD");
+    }
+  }
+  path(date) {
+    if (!valid(date)) throw Error("\u65E5\u8BB0\u65E5\u671F\u65E0\u6548");
+    const name = this.format === defaultDateFormat ? date : (0, import_obsidian6.moment)(date, defaultDateFormat, "en", true).locale(import_obsidian6.moment.locale()).format(this.format);
+    if (!checkFolder(name) || name.toLowerCase().endsWith(".md"))
+      throw Error("\u65E5\u671F\u683C\u5F0F\u751F\u6210\u4E86\u65E0\u6548\u8DEF\u5F84\uFF0C\u8BF7\u7701\u7565 .md \u540E\u7F00");
+    return (this.folder ? this.folder + "/" : "") + name + ".md";
+  }
+  key(path) {
+    const prefix = this.folder ? this.folder + "/" : "";
+    if (!path.startsWith(prefix) || !path.endsWith(".md")) return "";
+    const name = path.slice(prefix.length, -3);
+    if (this.format === defaultDateFormat) return valid(name) ? name : "";
+    const parsed = (0, import_obsidian6.moment)(name, this.format, true);
+    if (!parsed.isValid() || parsed.format(this.format) !== name) return "";
+    const date = day(parsed.toDate());
+    return valid(date) ? date : "";
+  }
+};
+async function officialDailyNotes(app) {
+  const { adapter, configDir } = app.vault;
+  try {
+    const raw = await adapter.read(configDir + "/daily-notes.json");
+    const options = JSON.parse(raw);
+    if (!options || typeof options !== "object" || Array.isArray(options))
+      return null;
+    const path = (value) => typeof value === "string" ? value.trim().replace(/^\/+|\/+$/g, "") : "";
+    return {
+      folder: path(options.folder),
+      format: typeof options.format === "string" ? options.format.trim() || defaultDateFormat : defaultDateFormat,
+      template: path(options.template)
+    };
+  } catch {
+    try {
+      const enabled = JSON.parse(
+        await adapter.read(configDir + "/core-plugins.json")
+      );
+      if (Array.isArray(enabled) ? enabled.includes("daily-notes") : enabled?.["daily-notes"] === true)
+        return { folder: "", format: defaultDateFormat, template: "" };
+    } catch {
+    }
+    return null;
+  }
 }
-async function identity(root) {
-  const g = (...a) => git(root, ...a);
-  if (await g("rev-parse", "--show-prefix")) throw Error("\u4EC5\u652F\u6301\u5E93\u6839\u76EE\u5F55\u4ED3\u5E93");
-  const branch = await g("symbolic-ref", "--short", "HEAD");
-  const remote = await g("config", "--get", "branch." + branch + ".remote");
-  if (remote.startsWith("-") || remote === ".") throw Error("\u8BF7\u914D\u7F6E\u8FDC\u7AEF");
-  const upstream = await g("rev-parse", "--abbrev-ref", "@{u}");
-  if (upstream !== remote + "/" + branch) throw Error("\u9700\u8981\u540C\u540D\u4E0A\u6E38\u5206\u652F");
-  const url = await g("remote", "get-url", "--push", "--all", remote);
-  if (url.includes("\n") || url !== await g("remote", "get-url", remote))
-    throw Error("\u9700\u8981\u552F\u4E00\u4E14\u4E00\u81F4\u7684\u540C\u6B65\u5730\u5740");
-  return { remote, branch, url };
-}
-async function sync(root, repo, files, allowed) {
-  const g = (...a) => git(root, ...a);
-  const guard = async () => {
-    if (!allowed() || JSON.stringify(await identity(root)) !== JSON.stringify(repo))
-      throw Error("\u540C\u6B65\u914D\u7F6E\u53D8\u66F4\uFF0C\u5DF2\u6682\u505C");
+
+// src/source-preview.ts
+var import_obsidian7 = require("obsidian");
+function openSourcePreview(plugin, detect) {
+  const { app, opts } = plugin;
+  const modal = new import_obsidian7.Modal(app);
+  modal.setTitle("\u65E5\u8BB0\u6765\u6E90");
+  const panel = modal.contentEl;
+  panel.addClass("df");
+  panel.addClass("df-source-preview");
+  panel.dataset.theme = opts.theme;
+  const input = (name, value, placeholder) => panel.createEl("label", { cls: "df-source-field", text: name }).createEl("input", { type: "text", value, attr: { placeholder } });
+  const folder = input("\u65E5\u8BB0\u76EE\u5F55", opts.folder, "\u7559\u7A7A\u8868\u793A\u5E93\u6839\u76EE\u5F55");
+  const format = input("\u65E5\u671F\u683C\u5F0F", opts.dateFormat, "YYYY/YYYY-MM-DD");
+  const templatePath = input("\u6A21\u677F\u6587\u4EF6", opts.template, "\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u6A21\u677F");
+  const actions = panel.createDiv({ cls: "df-source-actions" });
+  const read = actions.createEl("button", {
+    text: "\u8BFB\u53D6\u5B98\u65B9 Daily Notes \u8BBE\u7F6E"
+  });
+  const builtin2 = actions.createEl("button", { text: "\u4F7F\u7528\u5185\u7F6E\u6A21\u677F" });
+  const details = panel.createDiv({ cls: "df-source-details" });
+  const summary = details.createEl("p", { attr: { role: "status" } });
+  const detectionInfo = details.createEl("p");
+  const samples = details.createEl("ul");
+  const templateInfo = details.createEl("p");
+  const apply = panel.createEl("button", { cls: "mod-cta", text: "\u5E94\u7528\u6765\u6E90" });
+  let closed = false;
+  let revision = 0;
+  let selection;
+  modal.onClose = () => {
+    closed = true;
   };
-  await guard();
-  await g("fetch", "--no-tags", repo.remote);
-  const head = await g("rev-parse", "HEAD");
-  if (head !== await g("rev-parse", "@{u}"))
-    throw Error("\u672C\u5730\u4E0E\u8FDC\u7AEF\u63D0\u4EA4\u4E0D\u540C\uFF0C\u8BF7\u7528 Git \u540C\u6B65\u540E\u91CD\u8BD5");
-  const changes = (await g("status", "--porcelain=v1", "-z", "--untracked-files=all")).split("\0").filter(Boolean);
-  if (!changes.length) return;
-  const fs = require("node:fs/promises");
-  const path = require("node:path");
-  for (const state of [
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "rebase-apply",
-    "rebase-merge"
-  ]) {
-    const p = await g("rev-parse", "--git-path", state);
-    if (await fs.stat(path.resolve(root, p)).then(
-      () => true,
-      (e) => {
-        if (e.code === "ENOENT") return false;
-        throw e;
+  const preview = async () => {
+    const id = ++revision;
+    apply.disabled = true;
+    selection = void 0;
+    samples.empty();
+    templateInfo.textContent = "";
+    try {
+      const source = new JournalSource(
+        folder.value.trim(),
+        format.value.trim() || defaultDateFormat
+      );
+      const matches = app.vault.getMarkdownFiles().flatMap((file) => {
+        const date = source.key(file.path);
+        return date ? [{ date, path: file.path }] : [];
+      }).sort((a, b) => a.date.localeCompare(b.date));
+      summary.textContent = matches.length ? `\u5339\u914D ${matches.length.toLocaleString()} \u7BC7 \xB7 ${matches[0].date} \u81F3 ${matches[matches.length - 1].date}` : "\u6B64\u76EE\u5F55\u548C\u65E5\u671F\u683C\u5F0F\u6682\u672A\u5339\u914D\u5230\u65E5\u8BB0";
+      for (const { path: path2 } of matches.slice(-3).reverse())
+        samples.createEl("li", { text: path2 });
+      if (!matches.length)
+        samples.createEl("li", {
+          text: "\u4ECA\u5929\u7684\u6587\u4EF6\u8DEF\u5F84 \xB7 " + source.path(day())
+        });
+      let path = templatePath.value.trim();
+      templateInfo.textContent = path ? "\u6B63\u5728\u68C0\u67E5\u6A21\u677F\u2026" : "\u6A21\u677F \xB7 \u4F7F\u7528\u62FE\u65E5\u5185\u7F6E\u6A21\u677F";
+      let status = templateInfo.textContent;
+      if (path) {
+        const file = app.vault.getAbstractFileByPath(path) || app.vault.getAbstractFileByPath(path + ".md");
+        if (!(file instanceof import_obsidian7.TFile) || file.extension !== "md")
+          throw Error("\u627E\u4E0D\u5230\u6A21\u677F\u6587\u4EF6\u3002\u8BF7\u68C0\u67E5\u8DEF\u5F84\u6216\u4F7F\u7528\u5185\u7F6E\u6A21\u677F\u3002");
+        try {
+          template(await app.vault.cachedRead(file), day());
+        } catch {
+          throw Error(
+            "\u6A21\u677F\u4E0D\u53EF\u76F4\u63A5\u4F7F\u7528\u3002\u62FE\u65E5\u652F\u6301\u9759\u6001 Markdown \u548C {{date}}\uFF0C\u53EF\u6539\u7528\u5185\u7F6E\u6A21\u677F\u3002"
+          );
+        }
+        path = file.path;
+        status = "\u6A21\u677F \xB7 \u53EF\u76F4\u63A5\u4F7F\u7528 \xB7 " + path;
       }
-    ))
-      throw Error("\u8BF7\u5148\u5B8C\u6210\u5F53\u524D Git \u64CD\u4F5C");
-  }
-  for (const change of changes) {
-    const file = change.slice(3);
-    if (![" M ", "?? "].includes(change.slice(0, 3)) || !files.has(file) || await fs.readFile(path.join(root, file), "utf8") !== files.get(file))
-      throw Error("\u6709\u5176\u4ED6\u6539\u52A8\u6216\u6682\u5B58\u5185\u5BB9\uFF0C\u8BF7\u624B\u52A8\u540C\u6B65");
-  }
-  await guard();
-  const paths = changes.map((c) => c.slice(3));
-  await g("add", "--", ...paths);
-  for (const file of paths)
-    if (await g("rev-parse", ":" + file) !== await g("hash-object", "--", file) || await fs.readFile(path.join(root, file), "utf8") !== files.get(file))
-      throw Error("\u6682\u5B58\u671F\u95F4\u6587\u4EF6\u53D8\u5316\uFF0C\u8BF7\u68C0\u67E5\u6682\u5B58\u533A");
-  if (head !== await g("rev-parse", "HEAD")) throw Error("\u5206\u652F\u5DF2\u66F4\u65B0");
-  await guard();
-  await g("commit", "--only", "-m", "Update daily notes", "--", ...paths);
-  const commit = await g("rev-parse", "HEAD");
-  if (head !== await g("rev-parse", "HEAD^") || (await g("diff", "--name-only", "-z", head, commit)).split("\0").some((f) => f && !files.has(f)))
-    throw Error("\u63D0\u4EA4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u624B\u52A8\u68C0\u67E5");
-  for (const f of paths)
-    if (await g("rev-parse", commit + ":" + f) !== await g("hash-object", "--", f) || await fs.readFile(path.join(root, f), "utf8") !== files.get(f))
-      throw Error("\u63D0\u4EA4\u5185\u5BB9\u6709\u53D8\u5316\uFF0C\u8BF7\u624B\u52A8\u68C0\u67E5");
-  await guard();
-  await g("push", repo.remote, commit + ":refs/heads/" + repo.branch);
+      if (closed || revision !== id) return;
+      templateInfo.textContent = status;
+      selection = { source, templatePath: path };
+      if (plugin.managed && (source.folder !== opts.folder || source.format !== opts.dateFormat))
+        templateInfo.createEl("small", {
+          text: " \xB7 \u5207\u6362\u65E5\u8BB0\u6765\u6E90\u540E\u9700\u91CD\u65B0\u542F\u7528\u62FE\u65E5 Git \u540C\u6B65"
+        });
+      apply.disabled = false;
+    } catch (error) {
+      if (closed || revision !== id) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (!samples.childElementCount) summary.textContent = message;
+      else templateInfo.textContent = message;
+    }
+  };
+  const readSettings = async () => {
+    const id = ++revision;
+    apply.disabled = true;
+    selection = void 0;
+    summary.textContent = "\u6B63\u5728\u8BFB\u53D6\u5B98\u65B9 Daily Notes \u8BBE\u7F6E\u2026";
+    detectionInfo.textContent = "";
+    const options = await officialDailyNotes(app);
+    if (closed || revision !== id) return;
+    if (options) {
+      folder.value = options.folder;
+      format.value = options.format;
+      templatePath.value = options.template;
+    }
+    await preview();
+    if (!options && !closed && revision === id + 1)
+      detectionInfo.textContent = "\u672A\u8BFB\u53D6\u5230\u5B98\u65B9 Daily Notes \u8BBE\u7F6E\uFF0C\u53EF\u624B\u52A8\u586B\u5199\u3002";
+  };
+  folder.oninput = format.oninput = templatePath.oninput = () => void preview();
+  read.onclick = () => void readSettings();
+  builtin2.onclick = () => {
+    templatePath.value = "";
+    void preview();
+  };
+  apply.onclick = () => {
+    if (!selection) return;
+    plugin.applySource(selection.source, selection.templatePath);
+    modal.close();
+  };
+  modal.open();
+  if (detect) void readSettings();
+  else void preview();
+  return modal;
 }
 
 // src/main.ts
+var desktopGit = true ? null : null;
 var defaults2 = {
   sections: defaults,
+  aliases: [],
   folder: "daily",
+  dateFormat: defaultDateFormat,
+  sourceReviewed: false,
   theme: "mist",
   startup: false,
   template: "",
   prompt: "",
   focus: false
 };
-var DailyFolio = class extends import_obsidian3.Plugin {
+var DailyFolio = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
     this.opts = { ...defaults2 };
@@ -1801,9 +2755,17 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     const saved = this.app.loadLocalStorage("daily-folio-settings");
     this.opts = {
       ...defaults2,
-      ...saved
+      ...saved,
+      sourceReviewed: saved?.sourceReviewed ?? !!saved
     };
-    if (!checkFolder(this.opts.folder)) this.opts.folder = "daily";
+    let source;
+    try {
+      source = new JournalSource(this.opts.folder, this.opts.dateFormat);
+    } catch {
+      this.opts.folder = defaults2.folder;
+      this.opts.dateFormat = defaults2.dateFormat;
+      source = new JournalSource(this.opts.folder, this.opts.dateFormat);
+    }
     this.registerView(TYPE, (l) => new Folio(l, this));
     this.addRibbonIcon("calendar-heart", "\u6253\u5F00\u62FE\u65E5", () => void this.open());
     this.addCommand({
@@ -1829,7 +2791,7 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     this.addSettingTab(new Settings(this.app, this));
     this.catalog = new Catalog(
       this.app,
-      this.opts.folder,
+      source,
       () => this.refresh(),
       this.opts.sections
     );
@@ -1837,9 +2799,9 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return;
       if (!saved?.sections) {
-        const recent = vault.getMarkdownFiles().filter((f) => key(f.path, this.opts.folder)).sort((a, b) => b.path.localeCompare(a.path)).slice(0, 3);
+        const recent = vault.getMarkdownFiles().map((f) => ({ f, date: source.key(f.path) })).filter(({ date }) => date).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
         const samples = recent.map(
-          (f) => this.app.metadataCache?.getFileCache?.(f)?.headings?.filter((h) => h.level === 2).map((h) => h.heading) || []
+          ({ f }) => this.app.metadataCache?.getFileCache?.(f)?.headings?.filter((h) => h.level === 2).map((h) => h.heading) || []
         );
         this.opts.sections = inferSections(samples);
         this.save();
@@ -1851,6 +2813,10 @@ var DailyFolio = class extends import_obsidian3.Plugin {
       }
       this.registerEvent(
         vault.on("rename", (f, old) => {
+          if (f instanceof import_obsidian8.TFolder) {
+            this.reset();
+            return;
+          }
           this.catalog.change(old, true);
           this.catalog.change(f.path);
         })
@@ -1866,7 +2832,7 @@ var DailyFolio = class extends import_obsidian3.Plugin {
         }
       }, 6e4)
     );
-    if (import_obsidian3.Platform.isDesktopApp)
+    if (desktopGit && import_obsidian8.Platform.isDesktopApp)
       this.repo = this.app.loadLocalStorage("daily-folio-repo") || void 0;
     if (this.repo) this.status = "Git \u5DF2\u542F\u7528";
   }
@@ -1874,33 +2840,76 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     this.catalog?.close();
     this.catalog = new Catalog(
       this.app,
-      this.opts.folder,
+      new JournalSource(this.opts.folder, this.opts.dateFormat),
       () => this.refresh(),
       this.opts.sections
     );
     void this.catalog.start();
   }
+  path(d) {
+    return this.catalog.source.path(d);
+  }
+  configureSource(detect = false) {
+    this.sourceModal?.close();
+    this.sourceModal = openSourcePreview(this, detect);
+  }
+  previewSourceOnce() {
+    if (this.opts.sourceReviewed) return;
+    this.opts.sourceReviewed = true;
+    this.save();
+    this.configureSource(true);
+  }
+  applySource(source, templatePath) {
+    const changed = source.folder !== this.opts.folder || source.format !== this.opts.dateFormat;
+    if (changed && this.repo) this.setRepo();
+    this.opts.folder = source.folder;
+    this.opts.dateFormat = source.format;
+    this.opts.template = templatePath;
+    this.opts.sourceReviewed = true;
+    this.save();
+    if (changed) this.reset();
+  }
   configureSections() {
-    const m = new import_obsidian3.Modal(this.app);
-    m.setTitle("\u65E5\u8BB0\u680F\u76EE");
+    const m = new import_obsidian8.Modal(this.app);
+    m.setTitle("\u65E5\u8BB0\u6A21\u677F");
     m.contentEl.createEl("p", {
       text: "\u6BCF\u884C\u4E00\u4E2A\u4E8C\u7EA7\u6807\u9898\uFF0C\u652F\u6301\u666E\u901A\u6587\u5B57\u3001\u8868\u60C5\u548C [[\u53CC\u94FE]]\u3002\u53EF\u589E\u5220\u6216\u8C03\u6574\u987A\u5E8F\u3002\u4EC5\u5F71\u54CD\u8BC6\u522B\u548C\u65B0\u65E5\u8BB0\uFF0C\u4E0D\u6279\u91CF\u6539\u5199\u65E7\u6587\u4EF6\u3002"
     });
     const input = m.contentEl.createEl("textarea", { cls: "df-config" });
+    input.setAttribute("aria-label", "\u65E5\u8BB0\u680F\u76EE");
     input.value = this.opts.sections.join("\n");
+    m.contentEl.createEl("p", {
+      text: "\u65E7\u6807\u9898\u6BCF\u884C\u4E00\u6761\uFF0C\u4F8B\u5982\u300C\u968F\u60F3 = \u6BCF\u65E5\u788E\u788E\u5FF5\u300D\u3002\u7528\u4E8E\u641C\u7D22\u548C\u7B5B\u9009\u3002"
+    });
+    const aliases = m.contentEl.createEl("textarea", {
+      cls: "df-config df-aliases",
+      attr: { "aria-label": "\u65E7\u6807\u9898\u522B\u540D" }
+    });
+    aliases.value = this.opts.aliases.map(([name, alias]) => name + " = " + alias).join("\n");
+    const templateFile = m.contentEl.createEl("label", {
+      cls: "df-template-file",
+      text: "\u6A21\u677F\u6587\u4EF6\uFF08\u9009\u586B\uFF09"
+    }).createEl("input", {
+      type: "text",
+      value: this.opts.template,
+      attr: { placeholder: "\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u6A21\u677F", "aria-label": "\u6A21\u677F\u6587\u4EF6" }
+    });
     const save = m.contentEl.createEl("button", {
-      text: "\u5E94\u7528\u680F\u76EE",
+      text: "\u4FDD\u5B58\u6A21\u677F",
       cls: "mod-cta"
     });
     save.onclick = () => {
       try {
         const list = sectionsOf(input.value);
+        const mapping = aliasesOf(aliases.value, list);
         this.opts.sections = list;
+        this.opts.aliases = mapping;
+        this.opts.template = templateFile.value.trim();
         this.save();
         this.reset();
         m.close();
       } catch (e) {
-        new import_obsidian3.Notice(String(e));
+        new import_obsidian8.Notice(String(e));
       }
     };
     m.open();
@@ -1938,7 +2947,7 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     const row = this.catalog.rows.get(d);
     const vault = this.app.vault;
     const file = path && vault.getAbstractFileByPath(path);
-    if (!path || !(file instanceof import_obsidian3.TFile) || !row?.todos.includes(todo))
+    if (!path || !(file instanceof import_obsidian8.TFile) || !row?.todos.includes(todo))
       throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
     this.writing.add(path);
@@ -1946,6 +2955,15 @@ var DailyFolio = class extends import_obsidian3.Plugin {
       const written = await vault.process(file, (raw) => {
         if (row !== this.catalog.rows.get(d) || file.path !== path)
           throw Error("\u65E5\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
+        const api = tasksApi(this.app);
+        if (api?.executeToggleTaskDoneCommand)
+          return completeTodo(
+            raw,
+            todo,
+            (line) => api.executeToggleTaskDoneCommand(line, path)
+          );
+        if (/🔁|🏁\s*delete|(?:\[|\()(?:repeat|onCompletion)::/i.test(todo.text))
+          throw Error("\u8BF7\u542F\u7528 Tasks \u63D2\u4EF6\u6765\u5904\u7406\u91CD\u590D\u89C4\u5219\u6216\u5B8C\u6210\u540E\u64CD\u4F5C");
         return completeTodo(raw, todo);
       });
       this.saved(path, written);
@@ -1954,17 +2972,17 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     }
   }
   draftCover(d) {
-    return this.app.loadLocalStorage(
-      "daily-folio-cover:" + this.opts.folder + "/" + d + ".md"
-    ) || "";
+    return this.app.loadLocalStorage("daily-folio-cover:" + this.path(d)) || "";
   }
-  async setCover(d, folder, base, image) {
+  async setCover(d, folder, base, image, expectedPath) {
     const v = this.app.vault;
-    if (!valid(d) || folder !== this.opts.folder || !checkFolder(folder))
+    if (!valid(d) || folder !== this.opts.folder)
       throw Error("\u65E5\u8BB0\u76EE\u5F55\u6216\u65E5\u671F\u5DF2\u53D8\u5316");
-    if (image && (!imagePath(image) || !(v.getAbstractFileByPath(image) instanceof import_obsidian3.TFile)))
+    if (image && (!imagePath(image) || !(v.getAbstractFileByPath(image) instanceof import_obsidian8.TFile)))
       throw Error("\u627E\u4E0D\u5230\u5E93\u5185\u56FE\u7247");
-    const path = folder + "/" + d + ".md";
+    const path = this.path(d);
+    if (expectedPath !== void 0 && expectedPath !== path)
+      throw Error("\u65E5\u8BB0\u6765\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5C01\u9762");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
     this.writing.add(path);
     try {
@@ -1974,10 +2992,11 @@ var DailyFolio = class extends import_obsidian3.Plugin {
         this.refresh();
         return;
       }
-      if (!(file instanceof import_obsidian3.TFile) || base === null)
+      if (!(file instanceof import_obsidian8.TFile) || base === null)
         throw Error("\u6587\u4EF6\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
       const written = await v.process(file, (raw) => {
-        if (raw !== base) throw Error("\u65E5\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5C01\u9762");
+        if (this.path(d) !== path || raw !== base)
+          throw Error("\u65E5\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5C01\u9762");
         return withCover(raw, image);
       });
       this.saved(path, written);
@@ -1985,35 +3004,54 @@ var DailyFolio = class extends import_obsidian3.Plugin {
       this.writing.delete(path);
     }
   }
-  async write(d, i, text, folder, base, replace = false) {
-    if (!valid(d) || !text.trim() || folder !== this.opts.folder || !checkFolder(folder))
+  async write(d, i, text, folder, base, replace = false, expectedPath) {
+    if (!valid(d) || !text.trim() || folder !== this.opts.folder)
       throw Error("\u8BF7\u68C0\u67E5\u65E5\u671F\u3001\u76EE\u5F55\u548C\u5185\u5BB9");
-    const path = folder + "/" + d + ".md";
+    const path = this.path(d);
+    const { sections, template: templatePath } = this.opts;
+    const check = () => {
+      if (this.stopped || this.path(d) !== path || expectedPath !== void 0 && expectedPath !== path || sections !== this.opts.sections || templatePath !== this.opts.template)
+        throw Error("\u65E5\u8BB0\u6765\u6E90\u6216\u6A21\u677F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
+    };
+    check();
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
     this.writing.add(path);
     try {
       const v = this.app.vault;
       const f = v.getAbstractFileByPath(path);
       let written = "";
-      if (f instanceof import_obsidian3.TFile) {
+      if (f instanceof import_obsidian8.TFile) {
         await v.process(f, (raw) => {
+          check();
           if (raw !== base)
             throw Error("\u539F\u6587\u5DF2\u53D8\u5316\u3002\u8349\u7A3F\u5DF2\u4FDD\u7559\uFF0C\u8BF7\u5148\u6838\u5BF9\u539F\u6587\u518D\u91CD\u65B0\u6253\u5F00\u8349\u7A3F\u3002");
-          return written = replace ? replacePart(raw, i, text, this.opts.sections) : append(raw, i, text, this.opts.sections);
+          return written = replace ? replacePart(raw, i, text, sections) : append(raw, i, text, sections);
         });
       } else {
         if (f || base !== null) throw Error("\u6587\u4EF6\u72B6\u6001\u5DF2\u6539\u53D8\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
-        let raw = builtinFor(this.opts.sections);
-        if (this.opts.template) {
-          const t = v.getAbstractFileByPath(this.opts.template);
-          if (!(t instanceof import_obsidian3.TFile) || t.extension !== "md")
+        let raw = builtinFor(sections);
+        if (templatePath) {
+          const t = v.getAbstractFileByPath(templatePath);
+          if (!(t instanceof import_obsidian8.TFile) || t.extension !== "md")
             throw Error("\u672A\u627E\u5230\u6A21\u677F");
           raw = await v.read(t);
         }
-        written = append(template(raw, d), i, text, this.opts.sections);
+        check();
+        written = append(template(raw, d), i, text, sections);
         const cover = this.draftCover(d);
         if (cover) written = withCover(written, cover);
-        if (!v.getAbstractFileByPath(folder)) await v.createFolder(folder);
+        let parent = "";
+        for (const part of path.split("/").slice(0, -1)) {
+          parent = parent ? parent + "/" + part : part;
+          if (v.getAbstractFileByPath(parent)) continue;
+          try {
+            await v.createFolder(parent);
+          } catch (error) {
+            if (!(v.getAbstractFileByPath(parent) instanceof import_obsidian8.TFolder))
+              throw error;
+          }
+          check();
+        }
         await v.create(path, written);
         if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
@@ -2024,7 +3062,7 @@ var DailyFolio = class extends import_obsidian3.Plugin {
   }
   get root() {
     const a = this.app.vault.adapter;
-    return a instanceof import_obsidian3.FileSystemAdapter ? a.getBasePath() : "";
+    return a instanceof import_obsidian8.FileSystemAdapter ? a.getBasePath() : "";
   }
   get managed() {
     return !!this.repo;
@@ -2042,13 +3080,18 @@ var DailyFolio = class extends import_obsidian3.Plugin {
     this.schedule = window.setTimeout(() => void this.flush(), 6e4);
   }
   async flush() {
-    if (this.busy || !this.repo || this.stopped) return;
+    if (!desktopGit || this.busy || !this.repo || this.stopped) return;
     this.busy = true;
     const r = this.repo, files = new Map(this.pending);
     try {
       this.status = "\u68C0\u67E5 Git\u2026";
       this.refresh();
-      await sync(this.root, r, files, () => this.repo === r && !this.stopped);
+      await desktopGit.sync(
+        this.root,
+        r,
+        files,
+        () => this.repo === r && !this.stopped
+      );
       if (r !== this.repo) return;
       for (const [path, raw] of files)
         if (this.pending.get(path) === raw) this.pending.delete(path);
@@ -2056,7 +3099,7 @@ var DailyFolio = class extends import_obsidian3.Plugin {
       if (this.pending.size) this.defer();
     } catch (e) {
       this.status = "\u540C\u6B65\u6682\u505C";
-      new import_obsidian3.Notice(String(e), 9e3);
+      new import_obsidian8.Notice(String(e), 9e3);
     } finally {
       this.busy = false;
       this.refresh();
@@ -2064,12 +3107,13 @@ var DailyFolio = class extends import_obsidian3.Plugin {
   }
   onunload() {
     this.stopped = true;
+    this.sourceModal?.close();
     this.catalog.close();
     window.clearTimeout(this.redraw);
     window.clearTimeout(this.schedule);
   }
 };
-var Settings = class extends import_obsidian3.PluginSettingTab {
+var Settings = class extends import_obsidian8.PluginSettingTab {
   constructor(app, p) {
     super(app, p);
     this.p = p;
@@ -2077,41 +3121,26 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
   display() {
     const { containerEl: c, p } = this;
     c.empty();
-    new import_obsidian3.Setting(c).setName("\u62FE\u65E5 \xB7 Daily Folio").setHeading();
-    new import_obsidian3.Setting(c).setName("\u542F\u52A8\u65F6\u6253\u5F00\u62FE\u65E5").setDesc("\u53EA\u6253\u5F00\u89C6\u56FE\uFF0C\u4E0D\u521B\u5EFA\u6587\u4EF6").addToggle(
+    new import_obsidian8.Setting(c).setName("\u62FE\u65E5 \xB7 Daily Folio").setHeading();
+    new import_obsidian8.Setting(c).setName("\u542F\u52A8\u65F6\u6253\u5F00\u62FE\u65E5").setDesc("\u53EA\u6253\u5F00\u89C6\u56FE\uFF0C\u4E0D\u521B\u5EFA\u6587\u4EF6").addToggle(
       (t) => t.setValue(p.opts.startup).onChange((v) => {
         p.opts.startup = v;
         p.save();
       })
     );
-    new import_obsidian3.Setting(c).setName("\u4E3B\u9898").addDropdown(
+    new import_obsidian8.Setting(c).setName("\u4E3B\u9898").addDropdown(
       (t) => t.addOptions(themes).setValue(p.opts.theme).onChange((v) => {
         p.opts.theme = v;
         p.save();
       })
     );
-    new import_obsidian3.Setting(c).setName("\u65E5\u8BB0\u680F\u76EE").setDesc("\u7BA1\u7406\u6807\u9898\u3001\u987A\u5E8F\u4E0E\u65B0\u65E5\u8BB0\u6A21\u677F").addButton(
-      (b) => b.setButtonText("\u7F16\u8F91\u680F\u76EE").onClick(() => p.configureSections())
+    new import_obsidian8.Setting(c).setName("\u65E5\u8BB0\u6A21\u677F").setDesc("\u7BA1\u7406\u6807\u9898\u3001\u987A\u5E8F\u4E0E\u65B0\u65E5\u8BB0\u6A21\u677F").addButton(
+      (b) => b.setButtonText("\u7F16\u8F91\u6A21\u677F").onClick(() => p.configureSections())
     );
-    let folder = p.opts.folder;
-    new import_obsidian3.Setting(c).setName("\u65E5\u8BB0\u76EE\u5F55").setDesc("\u53EA\u8BC6\u522B\u6B64\u76EE\u5F55\u4E0B YYYY-MM-DD.md\uFF0C\u5207\u6362\u76EE\u5F55\u4F1A\u5173\u95ED Git").addText(
-      (t) => t.setValue(folder).onChange((v) => {
-        folder = v.trim();
-      })
-    ).addButton(
-      (b) => b.setButtonText("\u5E94\u7528").onClick(() => {
-        if (!checkFolder(folder)) {
-          new import_obsidian3.Notice("\u65E0\u6548\u76EE\u5F55");
-          return;
-        }
-        p.setRepo();
-        p.opts.folder = folder;
-        p.save();
-        p.reset();
-        this.display();
-      })
+    new import_obsidian8.Setting(c).setName("\u65E5\u8BB0\u6765\u6E90").setDesc("\u9884\u89C8\u5339\u914D\u7684\u65E5\u8BB0\uFF0C\u8BBE\u7F6E\u76EE\u5F55\u548C\u65E5\u671F\u683C\u5F0F").addButton(
+      (b) => b.setButtonText("\u9884\u89C8\u4E0E\u8BBE\u7F6E").onClick(() => p.configureSource())
     );
-    new import_obsidian3.Setting(c).setName("\u6A21\u677F\u6587\u4EF6").setDesc(
+    new import_obsidian8.Setting(c).setName("\u6A21\u677F\u6587\u4EF6").setDesc(
       "\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u6A21\u677F\u3002\u652F\u6301\u9759\u6001 Markdown \u548C {{date}}\uFF0C\u4E0D\u6267\u884C Templater \u811A\u672C\u3002"
     ).addText(
       (t) => t.setPlaceholder("templates/journal.md").setValue(p.opts.template).onChange((v) => {
@@ -2119,18 +3148,19 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
         p.save();
       })
     );
-    new import_obsidian3.Setting(c).setName("\u5199\u4F5C\u63D0\u793A").setDesc("\u4EC5\u5728\u5199\u4F5C\u65F6\u663E\u793A").addText(
+    new import_obsidian8.Setting(c).setName("\u5199\u4F5C\u63D0\u793A").setDesc("\u4EC5\u5728\u5199\u4F5C\u65F6\u663E\u793A").addText(
       (t) => t.setValue(p.opts.prompt).onChange((v) => {
         p.opts.prompt = v;
         p.save();
       })
     );
-    if (!import_obsidian3.Platform.isDesktopApp || !p.root) return;
-    new import_obsidian3.Setting(c).setName("Git \xB7 \u5F53\u524D\u8BBE\u5907").setHeading();
-    new import_obsidian3.Setting(c).setName("\u68C0\u67E5\u672C\u5730\u72B6\u6001").setDesc("\u4E0D\u8054\u7F51\uFF0C\u4E0D\u4FEE\u6539\u4ED3\u5E93").addButton(
+    if (!desktopGit || !import_obsidian8.Platform.isDesktopApp || !p.root) return;
+    const { git, identity } = desktopGit;
+    new import_obsidian8.Setting(c).setName("Git \xB7 \u5F53\u524D\u8BBE\u5907").setHeading();
+    new import_obsidian8.Setting(c).setName("\u68C0\u67E5\u672C\u5730\u72B6\u6001").setDesc("\u4E0D\u8054\u7F51\uFF0C\u4E0D\u4FEE\u6539\u4ED3\u5E93").addButton(
       (b) => b.setButtonText("\u68C0\u67E5").onClick(async () => {
         try {
-          new import_obsidian3.Notice(
+          new import_obsidian8.Notice(
             (await git(p.root, "status", "--short", "--branch")).slice(
               0,
               400
@@ -2138,11 +3168,11 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
             8e3
           );
         } catch (e) {
-          new import_obsidian3.Notice(String(e));
+          new import_obsidian8.Notice(String(e));
         }
       })
     );
-    new import_obsidian3.Setting(c).setName("\u81EA\u52A8\u63D0\u4EA4\u548C\u63A8\u9001").setDesc(
+    new import_obsidian8.Setting(c).setName("\u81EA\u52A8\u63D0\u4EA4\u548C\u63A8\u9001").setDesc(
       "\u4EC5\u7528\u4E8E\u5DF2\u914D\u7F6E\u4E0A\u6E38\u7684\u79C1\u6709\u65E5\u8BB0\u5E93\u3002\u786E\u8BA4\u8FDC\u7AEF\u8BBF\u95EE\u6743\u9650\uFF0C\u5E76\u5173\u95ED\u5176\u4ED6\u81EA\u52A8\u540C\u6B65\u5DE5\u5177\u3002\u4FDD\u5B58 60 \u79D2\u540E\u5C1D\u8BD5\u63A8\u9001\uFF0C\u9000\u51FA\u5E94\u7528\u4F1A\u53D6\u6D88\u5F85\u6267\u884C\u4EFB\u52A1\u3002"
     ).addButton(
       (b) => b.setButtonText(p.managed ? "\u5173\u95ED" : "\u68C0\u67E5\u4E0A\u6E38").onClick(async () => {
@@ -2155,7 +3185,7 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
           const repo = await identity(p.root);
           if (repo.url.includes("://") && repo.url.split("://")[1].split("/")[0].includes("@"))
             throw Error("\u8BF7\u4F7F\u7528\u4E0D\u542B\u51ED\u636E\u7684\u4ED3\u5E93\u5730\u5740");
-          const m = new import_obsidian3.Modal(this.app);
+          const m = new import_obsidian8.Modal(this.app);
           m.setTitle("\u5141\u8BB8\u5C06\u65E5\u8BB0\u63A8\u9001\u81F3\u6B64\u8FDC\u7AEF\uFF1F");
           m.contentEl.createEl("p", { text: repo.url + " \xB7 " + repo.branch });
           m.contentEl.createEl("p", {
@@ -2168,12 +3198,12 @@ var Settings = class extends import_obsidian3.PluginSettingTab {
           };
           m.open();
         } catch (e) {
-          new import_obsidian3.Notice(String(e));
+          new import_obsidian8.Notice(String(e));
         }
       })
     );
     if (p.managed)
-      new import_obsidian3.Setting(c).setName(p.status).addButton(
+      new import_obsidian8.Setting(c).setName(p.status).addButton(
         (b) => b.setButtonText("\u7ACB\u5373\u68C0\u67E5\u5E76\u91CD\u8BD5").onClick(() => p.flush())
       );
   }

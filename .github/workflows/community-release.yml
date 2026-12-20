@@ -1,0 +1,46 @@
+name: Community plugin release
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check submission metadata
+        run: |
+          test -s LICENSE
+          node -e 'const m=require("./manifest.json"); if (m.version!==process.env.GITHUB_REF_NAME || m.id!=="daily-folio" || m.isDesktopOnly!==false) process.exit(1)'
+      - run: npm ci
+      - run: npm run pack:community
+      - run: node --import tsx --test test/*.test.*
+        env:
+          FOLIO_BUNDLE: dist/community/daily-folio/main.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-folio
+          path: dist/community/daily-folio/
+          if-no-files-found: error
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-folio
+      - name: Publish community assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \
+            --notes "Community build for desktop and mobile. Includes journal editing, monthly views, covers and due-date reminders. Use your own vault sync service."

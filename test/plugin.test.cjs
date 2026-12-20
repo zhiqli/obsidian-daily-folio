@@ -41,6 +41,8 @@ class TFile {
   constructor(path) {
     this.path = path;
     this.name = path.split("/").at(-1);
+    this.extension = this.name.split(".").at(-1);
+    this.basename = this.name.slice(0, -1 - this.extension.length);
     this.stat = { mtime: 1, size: 50, ctime: 1 };
   }
 }
@@ -64,6 +66,8 @@ class ItemView {
 el.scrollIntoView = () => {};
 const notices = [];
 const fake = {
+  moment: require("moment"),
+  parseFrontMatterAliases: (frontmatter) => frontmatter?.aliases ?? null,
   Notice: class {
     constructor(message) {
       notices.push(message);
@@ -74,7 +78,7 @@ const fake = {
     unload() {}
   },
   MarkdownRenderer: {
-    render(app, md, host, path) {
+    async render(app, md, host, path) {
       host.textContent = md;
       host.dataset.source = path;
     },
@@ -82,27 +86,35 @@ const fake = {
 
   Plugin,
   TFile,
+  TFolder: class {},
   ItemView,
   PluginSettingTab: class {},
   Modal: class {
     contentEl = window.document.createElement("div");
+    constructor(app) {
+      this.app = app;
+    }
     setTitle() {}
     open() {
       window.document.body.append(this.contentEl);
+      this.onOpen?.();
     }
     close() {
       this.contentEl.remove();
+      this.onClose?.();
     }
   },
   Platform: {},
   setIcon: (el, n) => (el.textContent = n),
 };
 const exportsObj = {};
-new Function("module", "require", fs.readFileSync("main.js", "utf8"))(
-  exportsObj,
-  (k) => (k === "obsidian" ? fake : require(k)),
-);
+new Function(
+  "module",
+  "require",
+  fs.readFileSync(process.env.FOLIO_BUNDLE || "main.js", "utf8"),
+)(exportsObj, (k) => (k === "obsidian" ? fake : require(k)));
 test("compiled plugin loads, browses, detects stale writes and saves into Markdown", async (t) => {
+  t.after(() => window.close());
   t.mock.timers.enable({
     apis: ["Date"],
     now: new Date(2026, 11, 19, 12).getTime(),
@@ -125,7 +137,17 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   );
   const bytes = new Map();
   const image = new TFile("photos/test.jpg");
+  let officialSettings;
+  const folders = new Map([["daily", new fake.TFolder()]]);
   const vault = {
+    configDir: ".obsidian",
+    adapter: {
+      read: async (path) => {
+        if (path === ".obsidian/daily-notes.json" && officialSettings)
+          return JSON.stringify(officialSettings);
+        throw Error("missing configuration");
+      },
+    },
     getFiles: () => [
       image,
       ...Array.from(bytes.keys(), (path) => new TFile(path)),
@@ -144,9 +166,11 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
         ? image
         : files.has(k) || bytes.has(k)
           ? new TFile(k)
-          : k === "daily"
-            ? {}
-            : null,
+          : (folders.get(k) ?? null),
+    createFolder: async (path) => {
+      assert(!folders.has(path));
+      folders.set(path, new fake.TFolder());
+    },
     read: (f) => files.get(f.path),
     cachedRead: (f) => files.get(f.path),
     create: async (k, v) => {
@@ -180,6 +204,9 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   await p.onload();
   const v = p.factory({ app: p.app });
   await v.onOpen();
+  assert(window.document.querySelector(".df-source-preview"));
+  assert.equal(files.size, 120);
+  p.sourceModal.close();
   for (let i = 0; i < 50 && p.catalog.rows.size < 120; i++)
     await new Promise((r) => setTimeout(r, 10));
   assert.equal(p.catalog.rows.size, 120);
@@ -205,6 +232,16 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   );
   assert(!c.querySelector(".df-album"));
   assert(c.querySelector(".df-month-title").textContent.startsWith("Dec"));
+  c.querySelector(".df-cal .df-spacer").click();
+  const calendar = window.document.querySelector(".df-calendar-popup");
+  assert(calendar);
+  calendar.querySelector('[aria-label="上月"]').click();
+  assert.equal(v.selected, "2026-12-19");
+  assert.equal(calendar.querySelector('input[type="month"]').value, "2026-11");
+  calendar.querySelector('button[title="2026-11-18"]').click();
+  assert.equal(v.selected, "2026-11-18");
+  assert(!window.document.querySelector(".df-calendar-popup"));
+  c.querySelector('.df-toolbar [aria-label="今天"]').click();
   assert.equal(c.querySelector(".df-month small").textContent, "Mon");
   assert(c.querySelector(".df-heat").textContent.includes("Wed"));
   assert(
@@ -335,8 +372,58 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   await new Promise((r) => setTimeout(r, 10));
   const area = c.querySelector("textarea");
   assert.equal(area.value, "new");
-  area.value = "**edited**";
-  area.oninput();
+  const reading = new TFile("reading/读书笔记.md"),
+    archive = new TFile("archive/读书笔记.md");
+  const allFiles = vault.getFiles;
+  vault.getFiles = () => [...allFiles(), reading, archive];
+  p.app.metadataCache = {
+    getFileCache: (file) =>
+      file === reading
+        ? {
+            frontmatter: { aliases: ["读书卡"] },
+            headings: [{ heading: "读后心得" }],
+            blocks: { quote: {} },
+          }
+        : null,
+    getFirstLinkpathDest: (link) =>
+      link === "reading/读书笔记" ? reading : null,
+    fileToLinktext: (file, source) => {
+      assert.equal(source, path);
+      return file.path.replace(/\.md$/, "");
+    },
+  };
+  const writeToArea = (text, caret = text.length) => {
+    area.value = text;
+    area.setSelectionRange(caret, caret);
+    area.oninput();
+  };
+  const press = (key) =>
+    area.onkeydown(new window.KeyboardEvent("keydown", { key }));
+  const beforeLink = files.get(path);
+  writeToArea("**edited** [[");
+  assert.equal(c.querySelector(".df-wiki-suggest").hidden, false);
+  writeToArea("**edited** [[读书");
+  assert.equal(c.querySelectorAll(".df-wiki-suggest [role=option]").length, 2);
+  press("ArrowDown");
+  press("Enter");
+  assert.match(area.value, /\[\[reading\/读书笔记\]\]/);
+  writeToArea("**edited** [[读书卡");
+  press("Enter");
+  assert.equal(area.value, "**edited** [[reading/读书笔记|读书卡]]");
+  writeToArea("**edited** [[读书卡|自定义名称]]", "**edited** [[读书卡".length);
+  c.querySelector(".df-wiki-suggest [role=option]").click();
+  assert.equal(area.value, "**edited** [[reading/读书笔记|自定义名称]]");
+  writeToArea("**edited** [[reading/读书笔记#读后");
+  press("Tab");
+  assert.equal(area.value, "**edited** [[reading/读书笔记#读后心得]]");
+  writeToArea("**edited** [[reading/读书笔记#^qu");
+  press("Escape");
+  assert.equal(c.querySelector(".df-wiki-suggest").hidden, true);
+  assert.equal(c.querySelector("textarea"), area);
+  writeToArea("**edited** [[reading/读书笔记#^quo");
+  press("Enter");
+  assert.equal(area.value, "**edited** [[reading/读书笔记#^quote]]");
+  assert.equal(files.get(path), beforeLink);
   v.update();
   assert.equal(c.querySelector("textarea"), area);
   c.querySelector(".df-edit .active").click();
@@ -344,6 +431,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert(
     files.get(path).includes("**edited**") && !files.get(path).includes("new"),
   );
+  assert(files.get(path).includes("[[reading/读书笔记#^quote]]"));
   assert(!c.querySelector("textarea"));
   const wait = () => new Promise((r) => setTimeout(r, 10));
   v.update();
@@ -354,8 +442,11 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.equal(files.get(previousDay), original.replace("[ ]", "[x]"));
   assert.equal(c.querySelectorAll(".df-todo").length, 2);
   c.querySelector('[aria-label="添加今天的待办"]').click();
-  window.document.querySelector(".df-search").value = "复习笔记";
-  window.document.querySelector('[aria-label="添加到今天"]').click();
+  const composer = window.document.querySelector(".df-composer");
+  assert(composer.querySelector("details").textContent.includes("依赖任务 ID"));
+  assert.equal(composer.querySelectorAll('input[type="date"]').length, 6);
+  composer.querySelector(".df-search").value = "复习笔记";
+  composer.querySelector('[aria-label="添加到今天"]').click();
   await wait();
   v.update();
   assert(files.get(path).includes("- [ ] 复习笔记"));
@@ -376,6 +467,44 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.equal(c.querySelectorAll(".df-todo").length, 2);
   c.querySelector('[aria-label="上一页待办"]').click();
 
+  files.set(
+    extra,
+    "- [ ] 归还图书 📅 2026-12-16\n- [/] 预约体检 [due:: 2026-12-19]",
+  );
+  p.catalog.change(extra);
+  await wait();
+  v.phone = v.compact = true;
+  v.go("2026-12-19", 2);
+  assert.equal(v.columns, 1);
+  assert.equal(c.querySelector(".df-toolbar .df-alert").textContent, "1");
+  c.querySelector(".df-toolbar .df-alert").click();
+  assert.equal(v.mode, 3);
+  assert.equal(c.querySelector(".df-late small").textContent, "逾期 3 天");
+  assert(c.querySelector(".df-todos").textContent.includes("今天截止"));
+  const progress = c.querySelector('[aria-label^="进行中，标记完成"]');
+  assert(progress.indeterminate);
+  assert.equal(progress.checked, false);
+  assert.equal(
+    progress.closest(".df-todo").querySelector(".df-todo-progress").textContent,
+    "进行中",
+  );
+  if (process.env.FOLIO_MOBILE)
+    fs.writeFileSync(process.env.FOLIO_MOBILE, c.outerHTML);
+  c.querySelector(".df-late input").click();
+  await wait();
+  v.update();
+  assert(!c.querySelector(".df-alert"));
+  assert(files.get(extra).includes("[x] 归还图书"));
+  c.querySelector('[aria-label^="进行中，标记完成"]').click();
+  await wait();
+  v.update();
+  assert(files.get(extra).includes("[x] 预约体检"));
+  assert(!c.querySelector(".df-todo-progress"));
+  v.compact = v.phone = false;
+  v.go("2026-12-19", 2);
+  assert.equal(v.columns, 2);
+  v.go("2026-12-19");
+  await wait();
   const png = new File(
     [
       Buffer.from(
@@ -454,6 +583,8 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   v.update();
   const history = c.querySelectorAll(".df-year");
   assert.equal(history.length, 2);
+  await wait();
+  assert.match(c.querySelector(".df-history-card p").textContent, /^Long /);
   history[0].onmouseenter();
   await new Promise((r) => setTimeout(r, 200));
   assert(window.document.querySelector(".df-hover").textContent.length > 1900);
@@ -509,8 +640,127 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     );
     assert(cards.every((el) => !el.style.height));
   }
+
+  p.configureSections();
+  doc.querySelector('[aria-label="旧标题别名"]').value = "记录 = 旧阅读";
+  doc.querySelector(".df-template-file + button").click();
+  assert.deepEqual(p.opts.aliases, [["记录", "旧阅读"]]);
+  const oldPath = "daily/2024-12-19.md";
+  const longNote =
+    "## 旧阅读\n" +
+    "很久以前".repeat(120) +
+    "\n\n读到了**独有线索**，还写了后文。";
+  files.set(oldPath, longNote);
+  files.set("daily/2025-12-19.md", "## 旧阅读\n另一年的独有线索。");
+  const beforeSearch = new Map(files);
+  v.go("2024-12-19");
+  reader.scrollTop = 840;
+  c.querySelector('.df-toolbar [aria-label="搜索"]').click();
+  const search = doc.querySelector(".df-journal-search");
+  const form = search.querySelector("form");
+  const submit = () =>
+    form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+  search.querySelector("select").value = "记录";
+  Array.from(search.querySelectorAll("button"))
+    .find((button) => button.textContent === "所选月份")
+    .click();
+  search.querySelector('[type="search"]').value = "独有线索";
+  submit();
+  await wait();
+  assert.match(
+    search.querySelector("[role=status]").textContent,
+    /1 天 · 1 条/,
+  );
+  assert.equal(search.querySelector("mark").textContent, "独有线索");
+  const hit = search.querySelector("details");
+  hit.open = true;
+  await wait();
+  assert.equal(
+    hit.querySelector(".df-search-body").textContent,
+    "读到了**独有线索**，还写了后文。",
+  );
+  search.querySelector('[type="search"]').value = "";
+  submit();
+  await wait();
+  assert(
+    search.querySelector(".df-search-body").textContent.includes("很久以前"),
+  );
+  assert.deepEqual(files, beforeSearch);
+  v.searchModal.close();
+  assert.equal(v.selected, "2024-12-19");
+  assert.equal(reader.scrollTop, 840);
+
+  const coverAlreadyInVault =
+    '---\nfolio-cover: "[[photos/test.jpg]]"\n---\n\n';
+  const aroundPath = "daily/2025-12-18.md";
+  files.set(
+    aroundPath,
+    coverAlreadyInVault +
+      "> [!todo]\n> ## 模板看板\n> ```tasks\n> 查询不应出现\n> ```\n\n年末的这则记录" +
+      "较长的日记内容".repeat(80) +
+      "\n\n正文末尾也完整保留",
+  );
+  p.catalog.change(aroundPath);
+  await wait();
+  v.go("2026-12-20");
+  c.querySelector('[aria-label="看看往年这一周"]').click();
+  const memories = doc.querySelector(".df-history-list");
+  await wait();
+  assert(memories.textContent.includes("年末的这则记录"));
+  assert(!memories.textContent.includes("模板看板"));
+  assert(!memories.textContent.includes("查询不应出现"));
+  assert(!memories.textContent.includes("正文末尾也完整保留"));
+  assert(memories.querySelector('img[src="app://local/photos/test.jpg"]'));
+  const memory = memories
+    .querySelector('[aria-label="2025-12-18"]')
+    .closest(".df-history-card");
+  memory.querySelector('[aria-label="阅读全文"]').click();
+  await wait();
+  const fullHistory = doc.querySelector(".df-history-full");
+  assert(fullHistory.textContent.includes("正文末尾也完整保留"));
+  assert.equal(fullHistory.dataset.source, aroundPath);
+  v.historyReader.close();
+  assert(memories.isConnected);
+  memory.querySelector('[aria-label="2025-12-18"]').click();
+  assert.equal(v.selected, "2025-12-18");
+
+  const templatePath = "templates/daily.md";
+  officialSettings = {
+    folder: "archive",
+    format: "YYYY/MM/YYYY-MM-DD",
+    template: templatePath,
+  };
+  files.set("archive/2024/12/2024-12-19.md", "## 随想\n旧档案");
+  files.set("archive/2024/11/2024-12-19.md", "目录与日期不一致");
+  files.set("archive/2025/12/2025-12-19.md", "另一年");
+  files.set(templatePath, "<% unsupported %>");
+  const beforePreview = new Map(files);
+  const beforeFolders = new Map(folders);
+  p.configureSource(true);
+  await wait();
+  const preview = doc.querySelector(".df-source-preview");
+  assert.match(preview.textContent, /匹配 2 篇 · 2024-12-19 至 2025-12-19/);
+  assert.match(preview.textContent, /模板不可直接使用/);
+  assert.equal(preview.querySelector(".mod-cta").disabled, true);
+  assert.deepEqual(files, beforePreview);
+  assert.deepEqual(folders, beforeFolders);
+  assert.equal(p.opts.folder, "daily");
+  Array.from(preview.querySelectorAll("button"))
+    .find((btn) => btn.textContent === "使用内置模板")
+    .click();
+  preview.querySelector(".mod-cta").click();
+  assert.equal(p.opts.dateFormat, "YYYY/MM/YYYY-MM-DD");
+  assert.equal(p.catalog.paths.size, 2);
+  assert.deepEqual(files, beforePreview);
+  assert.deepEqual(folders, beforeFolders);
+  await p.write("2026-12-19", 1, "新建到按月归档的日记", "archive", null);
+  assert(folders.has("archive/2026/12"));
+  assert.match(
+    files.get("archive/2026/12/2026-12-19.md"),
+    /新建到按月归档的日记/,
+  );
+  assert.equal(files.get(path), beforePreview.get(path));
   await v.onClose();
   assert(!window.document.querySelector(".df-hover"));
   p.onunload();
-  window.close();
 });

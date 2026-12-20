@@ -17,6 +17,10 @@ import {
   saveImage,
 } from "./images";
 import { coverOf, imagePath } from "./covers";
+import { pendingTasks } from "./deadlines";
+import { JournalSearch } from "./journal-search";
+import { openTodoComposer } from "./todo";
+import { wikiSuggest } from "./wiki-suggest";
 import type DailyFolio from "./main";
 import {
   readable,
@@ -27,6 +31,7 @@ import {
   dateOf,
   weekStart,
   heatWindow,
+  historyDates,
   shift,
   pad,
   valid,
@@ -64,9 +69,18 @@ export class Folio extends ItemView {
   private selected = day();
   private mode = 0;
   private get config() {
-    return JSON.stringify([this.p.opts.folder, this.p.opts.sections]);
+    return JSON.stringify([
+      this.p.opts.folder,
+      this.p.opts.dateFormat,
+      this.p.opts.sections,
+      this.p.opts.template,
+    ]);
   }
-  private q = "";
+  private searchModal?: JournalSearch;
+  private calendarModal?: Modal;
+  private todoModal?: Modal;
+  private historyModal?: Modal;
+  private historyReader?: Modal;
   private side!: HTMLElement;
   private scroll!: HTMLElement;
   private canvas!: HTMLElement;
@@ -76,6 +90,9 @@ export class Folio extends ItemView {
   private data: string[] = [];
   private written: string[] = [];
   private compact = false;
+  private phone = false;
+  private pending: ReturnType<typeof pendingTasks> = [];
+  private overdue = 0;
   private frame = 0;
   private size = 0;
   private ready = false;
@@ -108,20 +125,37 @@ export class Folio extends ItemView {
     this.scroll = layout.createDiv({ cls: "df-reader" });
     this.cal = this.scroll.createDiv({ cls: "df-cal" });
     this.canvas = this.scroll.createDiv({ cls: "df-canvas" });
+    c.onclick = (event) => {
+      const target = event.target as HTMLElement;
+      if (
+        target.matches(
+          ".df-toolbar, .df-toolbar-actions, .df-layout, .df-side, .df-reader, .df-canvas, .df-entry, .df-cal, .df-cal .df-head, .df-cal .df-spacer, .df-month, .df-month > span, .df-month > small",
+        )
+      )
+        this.openCalendar();
+    };
     this.scroll.onscroll = () => this.queuePaint();
     this.measure = new ResizeObserver((entries) => this.measured(entries));
     this.register(() => this.measure?.disconnect());
     const ro = new ResizeObserver(() => {
       this.compact = c.clientWidth < 830;
+      this.phone = c.clientWidth <= 600;
       this.update();
     });
     ro.observe(c);
     this.register(() => ro.disconnect());
     this.ready = true;
     this.update();
+    this.p.previewSourceOnce();
   }
   async onClose() {
     this.ready = false;
+    this.searchModal?.close();
+    this.calendarModal?.close();
+    this.todoModal?.close();
+    this.historyReader?.close();
+    this.historyModal?.close();
+    this.contentEl.onclick = null;
     this.measure?.disconnect();
     this.frame && cancelAnimationFrame(this.frame);
     this.frame = 0;
@@ -135,8 +169,6 @@ export class Folio extends ItemView {
     this.closeHover();
     this.selected = d;
     this.mode = mode;
-    this.q = "";
-
     this.target = d;
     this.p.catalog.focus(d.slice(0, 7));
     this.update();
@@ -145,14 +177,16 @@ export class Folio extends ItemView {
     const t = this.toolbar;
     t.empty();
     ["日记流", "月览", "拼贴", "洞察"].forEach((s, i) => {
-      button(
+      const tab = button(
         t,
         s,
         () => {
           this.target = "";
-          this.q = "";
-
           this.mode = i;
+          if (i === 3) {
+            this.todoPage = 0;
+            this.side.scrollTop = 0;
+          }
           this.update();
           this.scroll.scrollTop = 0;
           this.paint();
@@ -160,17 +194,18 @@ export class Folio extends ItemView {
         "",
         this.mode === i ? "active" : "",
       );
+      tab.setAttribute("aria-pressed", String(this.mode === i));
+      if (i === 3 && this.overdue) {
+        tab.createSpan({
+          cls: "df-alert",
+          text: this.overdue > 99 ? "99+" : String(this.overdue),
+        });
+        tab.title = "有 " + this.overdue + " 项逾期";
+        tab.setAttribute("aria-label", "洞察，" + tab.title);
+      }
     });
     const actions = t.createDiv({ cls: "df-toolbar-actions" });
-    button(
-      actions,
-      "回到月历",
-      () => {
-        this.scroll.scrollTop = 0;
-        this.paint();
-      },
-      "calendar-days",
-    );
+    button(actions, "打开日历", () => this.openCalendar(), "calendar-days");
     if (this.compact || this.p.opts.focus) {
       button(actions, "随机回顾", () => this.randomDay(), "shuffle");
       button(actions, "历史上的今天", () => this.history(day()), "history");
@@ -194,9 +229,15 @@ export class Folio extends ItemView {
           );
         menu.addItem((it) =>
           it
-            .setTitle("编辑日记栏目")
+            .setTitle("日记模板")
             .setIcon("list")
             .onClick(() => this.p.configureSections()),
+        );
+        menu.addItem((it) =>
+          it
+            .setTitle("日记来源")
+            .setIcon("folder-open")
+            .onClick(() => this.p.configureSource()),
         );
         menu.addSeparator();
         menu.addItem((it) =>
@@ -218,61 +259,74 @@ export class Folio extends ItemView {
     return { x: r.right - 150, y: r.bottom };
   }
   private search() {
-    const m = new Modal(this.app);
-    m.setTitle("搜索日期与摘要");
-    const input = m.contentEl.createEl("input", {
-      type: "search",
-      placeholder: "关键词或 YYYY-MM-DD",
-      cls: "df-search",
-    });
-    input.value = this.q;
-    const run = () => {
-      this.mode = 0;
-
-      this.target = "";
-      this.q = input.value.trim();
-      m.close();
-      this.update();
-      this.scroll.scrollTop = 0;
-      this.paint();
-    };
-    input.onkeydown = (e) => {
-      if (e.key === "Enter") run();
-    };
-    button(m.contentEl, "搜索", run);
-    m.open();
-    input.focus();
+    this.searchModal?.close();
+    this.closeHover();
+    const modal = new JournalSearch(this.p, this.selected);
+    this.searchModal = modal;
+    modal.open();
+    modal.focusKeyword();
   }
   private calendar() {
-    const el = this.cal;
+    this.drawCalendar(
+      this.cal,
+      this.selected,
+      (d) => this.go(d),
+      (d) => this.go(d, this.mode),
+    );
+  }
+  private openCalendar() {
+    if (this.calendarModal) return;
+    const modal = (this.calendarModal = new Modal(this.app));
+    modal.setTitle("跳到日期");
+    const panel = modal.contentEl;
+    panel.addClass("df");
+    panel.addClass("df-calendar-popup");
+    panel.dataset.theme = this.p.opts.theme;
+    const select = (d: string) => {
+      modal.close();
+      this.go(d, this.mode === 3 ? 0 : this.mode);
+    };
+    const navigate = (d: string) =>
+      this.drawCalendar(panel, d, select, navigate, true);
+    modal.onClose = () => {
+      this.calendarModal = undefined;
+    };
+    modal.open();
+    navigate(this.selected);
+  }
+  private drawCalendar(
+    el: HTMLElement,
+    d: string,
+    select: (d: string) => void,
+    navigate: (d: string) => void,
+    popup = false,
+  ) {
     el.empty();
-    const d = this.selected,
-      t = dateOf(d),
+    const t = dateOf(d),
       m = d.slice(0, 7);
     const head = el.createDiv({ cls: "df-head" });
-    const monthTitle = head.createEl("label", {
-      cls: "df-month-title",
-      text: MONTHS[t.getMonth()] + " ",
-    });
-    monthTitle.createEl("em", { text: String(t.getFullYear()) });
-    const jump = monthTitle.createEl("input", {
-      type: "month",
-      attr: { "aria-label": "跳到年月" },
-    });
-    jump.value = m;
-    jump.onclick = () => {
-      try {
-        jump.showPicker();
-      } catch {
-        /* Use the native input. */
-      }
-    };
-    jump.onchange = () => this.go(jump.value + "-01", this.mode);
+    if (popup) {
+      const jump = head.createEl("input", {
+        type: "month",
+        attr: { "aria-label": "跳到年月" },
+        value: m,
+      });
+      jump.onchange = () => {
+        const target = jump.value + "-01";
+        if (valid(target)) navigate(target);
+      };
+    } else {
+      const title = head.createEl("button", {
+        type: "button",
+        cls: "df-month-title",
+        text: MONTHS[t.getMonth()] + " ",
+        attr: { "aria-label": "打开日历，" + m, "aria-haspopup": "dialog" },
+      });
+      title.createEl("em", { text: String(t.getFullYear()) });
+      title.onclick = () => this.openCalendar();
+    }
     const month = (n: number) =>
-      this.go(
-        day(new Date(t.getFullYear(), t.getMonth() + n, 1, 12)),
-        this.mode,
-      );
+      navigate(day(new Date(t.getFullYear(), t.getMonth() + n, 1, 12)));
     head.createDiv({ cls: "df-spacer" });
     button(head, "上月", () => month(-1), "chevron-left");
     button(head, "下月", () => month(1), "chevron-right");
@@ -286,14 +340,14 @@ export class Folio extends ItemView {
       const b = button(
         grid,
         String(n),
-        () => this.go(k),
+        () => select(k),
         "",
-        k === d ? "active" : "",
+        k === this.selected ? "active" : "",
       );
       b.title = k;
+      if (k === this.selected) b.setAttribute("aria-current", "date");
       if (this.p.catalog.rows.get(k)?.count) b.addClass("marked");
     }
-    if (this.q) button(el, this.q + " ×", () => this.go(d));
   }
   private stats() {
     const a = this.side;
@@ -341,7 +395,14 @@ export class Folio extends ItemView {
         "shuffle",
         "label df-random",
       );
-    this.years(memory, this.selected);
+    const earlier = this.earlier(this.selected);
+    this.years(memory, earlier.slice(0, 3));
+    if (!earlier.length || earlier.length > 3)
+      button(
+        memory,
+        earlier.length ? "查看全部往年记录" : "看看往年这一周",
+        () => this.history(this.selected, !earlier.length),
+      );
     this.todos(a, today);
     if (rows.size !== paths.size)
       a.createEl("small", { text: "已索引 " + rows.size + " / " + paths.size });
@@ -422,58 +483,81 @@ export class Folio extends ItemView {
     });
   }
   private todoPage = 0;
+  private taskDay = "";
   private todos(side: HTMLElement, today: string) {
     const card = side.createDiv({ cls: "df-card df-todos" });
     const head = card.createDiv({ cls: "df-head" });
     head.createEl("b", { text: "待办" });
     const count = head.createEl("small");
     count.title = "近 30 天未完成的待办";
+    if (this.overdue) {
+      card.addClass("df-has-overdue");
+      head.createSpan({
+        cls: "df-alert",
+        text: this.overdue + " 项逾期",
+        attr: { role: "status" },
+      });
+    }
     head.createDiv({ cls: "df-spacer" });
     button(head, "添加今天的待办", () => this.addTodo(), "plus");
     const limit = 5;
-    let total = 0;
+    const total = this.pending.length;
     const list = card.createDiv({ cls: "df-todo-list" });
-    const firstDay = shift(today, -29);
-    for (const d of this.dates) {
-      if (d > today) continue;
-      if (d < firstDay) break;
-      const tasks = this.p.catalog.rows.get(d)?.todos;
-      if (!tasks?.length) continue;
-      const start = this.todoPage * limit - total;
-      total += tasks.length;
-      if (start >= tasks.length || start + limit <= 0) continue;
-      for (const task of tasks.slice(Math.max(0, start), start + limit)) {
-        const row = list.createDiv({ cls: "df-todo" });
-        const check = row.createEl("input", {
-          type: "checkbox",
-          attr: { "aria-label": "完成 " + task.text },
-        });
-        check.onchange = async () => {
-          check.disabled = true;
-          try {
-            if (this.active?.d === d) throw Error("请先保存或收起当天的编辑");
-            await this.p.finishTodo(d, task);
-          } catch (e) {
-            check.checked = false;
-            check.disabled = false;
-            new Notice(String(e));
-          }
-        };
-        const title = task.text
-          .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1")
-          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-          .replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
-        const link = button(row, title, () => this.go(d), "", "df-todo-link");
-        link.title = d + " · " + task.text;
-        link.createEl("small", {
-          text:
-            d === today
-              ? "今天"
-              : d.slice(0, 4) === today.slice(0, 4)
-                ? d.slice(5).replace("-", ".")
-                : d.slice(2).replaceAll("-", "."),
-        });
+    const start = this.todoPage * limit;
+    for (const { d, task, title: subject, due, late } of this.pending.slice(
+      start,
+      start + limit,
+    )) {
+      const row = list.createDiv({ cls: "df-todo" });
+      const check = row.createEl("input", {
+        type: "checkbox",
+        attr: { "aria-label": "完成 " + task.text },
+      });
+      check.indeterminate = !!task.inProgress;
+      if (task.inProgress) {
+        check.setAttribute("aria-checked", "mixed");
+        check.setAttribute("aria-label", "进行中，标记完成 " + task.text);
       }
+      check.onchange = async () => {
+        check.disabled = true;
+        check.removeAttribute("aria-checked");
+        try {
+          if (this.active?.d === d) throw Error("请先保存或收起当天的编辑");
+          await this.p.finishTodo(d, task);
+        } catch (e) {
+          check.checked = false;
+          check.indeterminate = !!task.inProgress;
+          if (task.inProgress) check.setAttribute("aria-checked", "mixed");
+          check.disabled = false;
+          new Notice(String(e));
+        }
+      };
+      const title = subject
+        .replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
+      const link = button(row, title, () => this.go(d), "", "df-todo-link");
+      link.title = d + " · " + task.text;
+      if (late) row.addClass("df-late");
+      const when = late
+        ? "逾期 " + late + " 天"
+        : due === today
+          ? "今天截止"
+          : due
+            ? due.slice(5).replace("-", ".") + " 截止"
+            : "";
+      if (when) link.setAttribute("aria-label", title + "，" + when);
+      link.createEl("small", {
+        text:
+          when ||
+          (d === today
+            ? "今天"
+            : d.slice(0, 4) === today.slice(0, 4)
+              ? d.slice(5).replace("-", ".")
+              : d.slice(2).replaceAll("-", ".")),
+      });
+      if (task.inProgress)
+        row.createEl("small", { cls: "df-todo-progress", text: "进行中" });
     }
     count.textContent = String(total);
     const pages = Math.ceil(total / limit);
@@ -500,51 +584,28 @@ export class Folio extends ItemView {
   private addTodo() {
     const d = day();
     const { folder, sections } = this.p.opts;
-    const i = sections.length - 1;
-    const modal = new Modal(this.app);
-    modal.setTitle("添加待办");
-    const panel = modal.contentEl;
-    panel.createEl("small", { text: d + " · " + label(sections[i]) });
-    const input = panel.createEl("input", {
-      type: "text",
-      cls: "df-search",
-      placeholder: "要做什么？",
-    });
-    const save = button(
-      panel,
-      "添加到今天",
-      async () => {
-        const text = input.value.trim();
-        if (!text || save.disabled) return;
-        save.disabled = input.disabled = true;
-        try {
-          if (this.active?.d === d) throw Error("请先保存或收起今天的编辑");
-          if (sections !== this.p.opts.sections || day() !== d)
-            throw Error("日期或栏目已变化，请重新打开");
-          const file = this.app.vault.getAbstractFileByPath(
-            folder + "/" + d + ".md",
-          );
-          const base =
-            file instanceof TFile ? await this.app.vault.read(file) : null;
-          await this.p.write(d, i, "- [ ] " + text, folder, base);
-          this.todoPage = 0;
-          modal.close();
-        } catch (e) {
-          new Notice(String(e));
-          save.disabled = input.disabled = false;
-        }
+    const path = this.p.path(d);
+    this.todoModal?.close();
+    this.todoModal = openTodoComposer(this.app, {
+      date: d,
+      theme: this.p.opts.theme,
+      sections,
+      write: async (i, line) => {
+        if (this.active?.d === d) throw Error("请先保存或收起今天的编辑");
+        if (
+          folder !== this.p.opts.folder ||
+          sections !== this.p.opts.sections ||
+          day() !== d
+        )
+          throw Error("日期或栏目已变化，请重新打开");
+        if (!sections[i]) throw Error("请选择写入栏目");
+        const file = this.app.vault.getAbstractFileByPath(path);
+        const base =
+          file instanceof TFile ? await this.app.vault.read(file) : null;
+        await this.p.write(d, i, line, folder, base, false, path);
+        this.todoPage = 0;
       },
-      "",
-      "mod-cta",
-    );
-    input.onkeydown = (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
-        e.preventDefault();
-        save.click();
-      }
-    };
-    modal.open();
-    input.focus();
+    });
   }
   private randomDay() {
     const candidates = this.written.filter((k) => k !== this.selected);
@@ -553,11 +614,11 @@ export class Folio extends ItemView {
       this.written[0];
     if (d) this.go(d);
   }
-  private earlier(d: string) {
-    return this.dates.filter((k) => k < d && k.slice(4) === d.slice(4));
-  }
-  private text(d: string) {
-    return this.p.catalog.rows.get(d)?.parts.filter(Boolean).join("　") || "";
+  private earlier(d: string, around = false) {
+    return historyDates(d, this.dates, around).filter((date) => {
+      const row = this.p.catalog.rows.get(date);
+      return !row || row.count || row.cover;
+    });
   }
 
   private active?: {
@@ -602,6 +663,13 @@ export class Folio extends ItemView {
     host.addClass("markdown-rendered");
     try {
       await MarkdownRenderer.render(this.app, md, host, path, owner);
+      for (const check of host.querySelectorAll<HTMLInputElement>(
+        'input.task-list-item-checkbox[data-task="/"], .task-list-item[data-task="/"] > input.task-list-item-checkbox, .task-list-item[data-task="/"] > p > input.task-list-item-checkbox',
+      )) {
+        check.checked = false;
+        check.indeterminate = true;
+        check.setAttribute("aria-label", "进行中");
+      }
       if (!host.isConnected || host.closest(".df-hover")) return;
       for (const link of host.querySelectorAll<HTMLElement>(
         "a.internal-link",
@@ -701,12 +769,14 @@ export class Folio extends ItemView {
       if (this.source === anchor && !this.popup) this.closeHover();
     };
   }
-  private years(host: HTMLElement, d: string, exit?: () => void) {
-    const dates = this.earlier(d);
-    if (!dates.length) host.createEl("p", { text: "这一天还没有往年记录" });
+  private years(host: HTMLElement, dates: string[], exit?: () => void) {
+    const catalog = this.p.catalog;
     for (const k of dates) {
+      const path = catalog.paths.get(k);
+      const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+      const card = host.createDiv({ cls: "df-history-card" });
       const b = button(
-        host,
+        card,
         k,
         () => {
           this.closeHover();
@@ -717,23 +787,123 @@ export class Folio extends ItemView {
         "label df-year",
       );
       b.removeAttribute("title");
-      this.attachPreview(
-        b,
-        () =>
-          this.app.vault.getAbstractFileByPath(
-            this.p.catalog.paths.get(k)!,
-          ) as TFile | null,
-      );
+      this.attachPreview(b, () => (file instanceof TFile ? file : null));
+      const row = catalog.rows.get(k);
+      const actions = card.createDiv({ cls: "df-history-actions" });
+      const addCover = (cover: string) => {
+        const image = this.imageFile(cover, path || "");
+        if (image) {
+          this.photo(card, image, "df-history-photo");
+          card.appendChild(actions);
+        }
+      };
+      if (row) addCover(row.cover);
+      if (file instanceof TFile)
+        void Promise.resolve(this.app.vault.cachedRead(file))
+          .then((raw) => {
+            if (
+              !card.isConnected ||
+              catalog !== this.p.catalog ||
+              catalog.paths.get(k) !== path
+            )
+              return;
+            if (!row) addCover(coverOf(raw));
+            const excerpt = monthExcerpt(raw, this.p.opts.sections)
+              .join(" · ")
+              .slice(0, 150);
+            if (excerpt !== "暂无正文") {
+              card.createEl("p", { cls: "df-history-excerpt", text: excerpt });
+              card.appendChild(actions);
+            }
+          })
+          .catch(() => {});
+      if (file instanceof TFile)
+        button(
+          actions,
+          "阅读全文",
+          () => this.readHistory(k, file),
+          "book-open",
+          "label",
+        );
     }
   }
-  history(d: string) {
+  private readHistory(date: string, file: TFile) {
+    this.closeHover();
+    this.historyReader?.close();
+    const modal = (this.historyReader = new Modal(this.app));
+    modal.setTitle("往年日记 · " + date);
+    const panel = modal.contentEl;
+    panel.addClass("df");
+    panel.addClass("df-history-reader");
+    panel.dataset.theme = this.p.opts.theme;
+    const actions = panel.createDiv({ cls: "df-history-actions" });
+    button(
+      actions,
+      "打开原文",
+      () => {
+        modal.close();
+        this.historyModal?.close();
+        void this.original(date);
+      },
+      "external-link",
+      "label",
+    );
+    const content = panel.createDiv({ cls: "df-history-full" });
+    content.textContent = "正在读取日记…";
+    const owner = new Component();
+    owner.load();
+    modal.onClose = () => {
+      this.closeHover();
+      owner.unload();
+      this.historyReader = undefined;
+    };
+    modal.open();
+    void Promise.resolve(this.app.vault.cachedRead(file))
+      .then((raw) => {
+        if (this.historyReader !== modal) return;
+        content.empty();
+        return this.markdown(
+          content,
+          readable(raw) || "暂无正文",
+          file.path,
+          owner,
+        );
+      })
+      .catch(() => {
+        if (this.historyReader === modal)
+          content.textContent = "无法读取日记，请打开原文";
+      });
+  }
+  history(d: string, around = false) {
+    this.historyModal?.close();
     const m = new Modal(this.app);
+    this.historyModal = m;
     m.setTitle("历史上的今天 · " + d.slice(5));
-    m.contentEl.addClass("df");
-    m.contentEl.dataset.theme = this.p.opts.theme;
-    this.years(m.contentEl, d, () => m.close());
-    m.onClose = () => this.closeHover();
+    const panel = m.contentEl;
+    panel.addClass("df");
+    panel.dataset.theme = this.p.opts.theme;
+    const controls = panel.createDiv({ cls: "df-history-switch" });
+    const same = button(controls, "往年同日", () => render(false));
+    const week = button(controls, "往年这一周", () => render(true));
+    const cards = panel.createDiv({ cls: "df-history-list" });
+    const render = (range: boolean) => {
+      this.closeHover();
+      same.setAttribute("aria-pressed", String(!range));
+      week.setAttribute("aria-pressed", String(range));
+      cards.empty();
+      const dates = this.earlier(d, range);
+      if (!dates.length)
+        cards.createEl("p", {
+          text: range ? "往年前后三天都没有记录" : "这一天还没有往年记录",
+        });
+      this.years(cards, dates, () => m.close());
+    };
+    m.onClose = () => {
+      this.closeHover();
+      this.historyModal = undefined;
+    };
     m.open();
+    render(around);
   }
   openMonth() {
     this.go(day(), 1);
@@ -757,7 +927,7 @@ export class Folio extends ItemView {
       config = this.config;
     const token = ++this.pendingEdit;
     const folder = this.p.opts.folder,
-      path = folder + "/" + d + ".md",
+      path = this.p.path(d),
       draft =
         "daily-folio-section:" +
         path +
@@ -803,7 +973,9 @@ export class Folio extends ItemView {
           : "在这里写下 Markdown…",
       });
       const hint = el.createEl("small", {
-        text: "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
+        text: this.phone
+          ? "点保存写入日记，取消会丢弃草稿"
+          : "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
       });
       const conflict = saved && saved.initial !== initial;
       area.value = saved?.text ?? initial;
@@ -819,6 +991,7 @@ export class Folio extends ItemView {
       };
       const insert = async (image: File) => {
         if (save.disabled || area.readOnly || this.active?.el !== el) return;
+        links.close();
         const start = area.selectionStart,
           end = area.selectionEnd;
         area.readOnly =
@@ -827,7 +1000,7 @@ export class Folio extends ItemView {
           upload.disabled =
             true;
         try {
-          const attachment = await saveImage(this.app, path, image);
+          const attachment = await saveImage(this.app, path, d, image);
           if (this.active?.el !== el || config !== this.config)
             throw Error("编辑已关闭，图片已保存在 " + attachment.path);
           const link = this.app.fileManager.generateMarkdownLink(
@@ -878,7 +1051,7 @@ export class Folio extends ItemView {
           try {
             if (config !== this.config)
               throw Error("栏目设置已修改，请重新打开草稿");
-            await this.p.write(d, i, area.value, folder, base, true);
+            await this.p.write(d, i, area.value, folder, base, true, path);
             if (this.app.loadLocalStorage(draft)?.text === area.value)
               this.app.saveLocalStorage(draft, null);
             finish();
@@ -898,9 +1071,36 @@ export class Folio extends ItemView {
           draft,
           area.value === initial ? null : { initial, text: area.value },
         );
-      area.oninput = remember;
+      const links = wikiSuggest(this.app, area, path, remember);
+      let composing = false;
+      area.oninput = (event) => {
+        remember();
+        if (!composing && !(event as InputEvent | undefined)?.isComposing)
+          links.update();
+      };
+      area.addEventListener("compositionstart", () => {
+        composing = true;
+        links.close();
+      });
+      area.addEventListener("compositionend", () => {
+        composing = false;
+        remember();
+        links.update();
+      });
+      area.onclick = () => {
+        if (!composing) links.update();
+      };
+      area.onkeyup = (event) => {
+        if (
+          !composing &&
+          ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
+        )
+          links.update();
+      };
+      area.onblur = links.close;
       area.onkeydown = (e) => {
-        if (e.isComposing) return;
+        if (composing || e.isComposing) return;
+        if (links.keydown(e)) return;
         if (e.key === "Escape") {
           e.stopPropagation();
           finish();
@@ -938,7 +1138,7 @@ export class Folio extends ItemView {
     });
   }
   private rebuild() {
-    this.columns = this.mode === 2 ? 2 : 1;
+    this.columns = this.mode === 2 && !this.phone ? 2 : 1;
     const offsets = [0];
     for (let i = 0; i < this.data.length; i += this.columns) {
       const d = this.data[i];
@@ -1011,14 +1211,10 @@ export class Folio extends ItemView {
       dates.add(this.selected);
       if (this.active) dates.add(this.active.d);
     }
-    this.data = this.q
-      ? this.dates.filter((d) =>
-          (d + " " + this.text(d)).toLowerCase().includes(this.q.toLowerCase()),
-        )
-      : Array.from(dates)
-          .filter((d) => !this.mode || d.startsWith(prefix))
-          .sort()
-          .reverse();
+    this.data = Array.from(dates)
+      .filter((d) => !this.mode || d.startsWith(prefix))
+      .sort()
+      .reverse();
     if (
       this.active &&
       (this.mode ||
@@ -1026,11 +1222,30 @@ export class Folio extends ItemView {
         this.active.config !== this.config)
     )
       this.endEdit();
+    if (this.lastDay !== this.taskDay) {
+      this.taskDay = this.lastDay;
+      this.todoPage = 0;
+    }
+    this.pending = pendingTasks(
+      this.dates,
+      catalog.rows,
+      this.lastDay,
+      shift(this.lastDay, -29),
+    );
+    this.overdue = this.pending.filter((t) => t.late > 0).length;
     this.bar();
     this.calendar();
     this.stats();
     this.size =
-      this.mode === 1 ? 106 : this.mode === 2 ? 210 : this.compact ? 270 : 240;
+      this.mode === 1
+        ? 106
+        : this.mode === 2
+          ? this.phone
+            ? 258
+            : 210
+          : this.compact
+            ? 270
+            : 240;
     this.rebuild();
     if (this.target) {
       const j = this.data.indexOf(this.target);
@@ -1125,7 +1340,7 @@ export class Folio extends ItemView {
       }
       card.el.style.top = this.offsets[Math.floor(j / this.columns)] + "px";
       if (this.mode) card.el.style.height = this.size + "px";
-      if (this.columns === 2) card.el.style.left = j % 2 ? "50%" : "0";
+      card.el.style.left = this.columns === 2 && j % 2 ? "50%" : "0";
     }
   }
   private chooseCover(d: string, base: string | null, cover: string) {
@@ -1133,7 +1348,7 @@ export class Folio extends ItemView {
     const modal = new Modal(this.app);
     modal.setTitle(d + " · " + (cover ? "更换封面" : "选择封面"));
     const panel = modal.contentEl;
-    const source = folder + "/" + d + ".md";
+    const source = this.p.path(d);
     const doc = panel.ownerDocument;
     let closed = false,
       busy = false;
@@ -1150,12 +1365,12 @@ export class Folio extends ItemView {
         if (typeof value === "string") path = value;
         else {
           const blob = await value;
-          if (closed || folder !== this.p.opts.folder) return;
-          attachment = (await saveImage(this.app, source, blob)).path;
+          if (closed || source !== this.p.path(d)) return;
+          attachment = (await saveImage(this.app, source, d, blob)).path;
           if (closed) throw Error("已关闭封面选择");
           path = attachment;
         }
-        await this.p.setCover(d, folder, base, path);
+        await this.p.setCover(d, folder, base, path, source);
         modal.close();
       } catch (e) {
         new Notice(

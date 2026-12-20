@@ -15,6 +15,30 @@ export function weekStart(d: string) {
   return shift(d, -((dateOf(d).getDay() + 6) % 7));
 }
 
+export function historyDates(date: string, dates: string[], around = false) {
+  if (!around)
+    return dates.filter((d) => d < date && d.slice(4) === date.slice(4));
+  const available = new Set(dates);
+  const year = Number(date.slice(0, 4));
+  const anchors = new Set(
+    dates.flatMap((d) => {
+      const y = Number(d.slice(0, 4));
+      return [y - 1, y, y + 1];
+    }),
+  );
+  const found = new Set<string>();
+  for (const y of anchors) {
+    if (y >= year) continue;
+    const anniversary = y + date.slice(4);
+    const center = valid(anniversary) ? anniversary : y + "-02-28";
+    for (let offset = -3; offset <= 3; offset++) {
+      const d = shift(center, offset);
+      if (d < date && available.has(d)) found.add(d);
+    }
+  }
+  return [...found].sort().reverse();
+}
+
 // Keep the chart still while navigating within its twenty visible weeks.
 export function heatWindow(today: string, selected: string) {
   const end = shift(weekStart(today), 6);
@@ -65,6 +89,30 @@ export function sectionsOf(input: string) {
   )
     throw Error("请填写不重复的二级标题，每行一个，不含脚本或历史上的今天");
   return list;
+}
+export type SectionAlias = [section: string, alias: string];
+
+export function aliasesOf(input: string, names: string[]): SectionAlias[] {
+  const current = new Set(names.map(label));
+  const used = new Set(current);
+  const aliases: SectionAlias[] = [];
+  for (const line of input.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const split = Array.from(line.matchAll(/=/g)).find(({ index }) =>
+      current.has(label(line.slice(0, index))),
+    )?.index;
+    if (split === undefined)
+      throw Error("请按「当前栏目 = 旧标题」填写，每行一条");
+    const section = label(line.slice(0, split));
+    const alias = line.slice(split + 1).trim();
+    const old = label(alias);
+    if (!old) throw Error("请按「当前栏目 = 旧标题」填写，每行一条");
+    if (used.has(old) || old === "历史上的今天")
+      throw Error("旧标题重复或已用作栏目：" + old);
+    used.add(old);
+    aliases.push([section, alias]);
+  }
+  return aliases;
 }
 export function inferSections(samples: string[][]) {
   if (samples.length < 2) return defaults;
@@ -173,14 +221,32 @@ export function append(
     raw.slice(stop ?? raw.length)
   );
 }
-export type Todo = { offset: number; text: string };
+export type Todo = { offset: number; text: string; inProgress?: true };
 
 // Only change the checkbox when the same task is still present in Markdown.
-export function completeTodo(raw: string, todo: Todo) {
+export function completeTodo(
+  raw: string,
+  todo: Todo,
+  toggle?: (line: string) => string,
+) {
   const current = summarize(raw).todos.find((t) => t.offset === todo.offset);
-  if (!current || current.text !== todo.text)
+  if (
+    !current ||
+    current.text !== todo.text ||
+    current.inProgress !== todo.inProgress
+  )
     throw Error("待办已变化，请刷新后重试");
-  return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
+  if (!toggle)
+    return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
+  const start = raw.lastIndexOf("\n", todo.offset) + 1;
+  const newline = raw.indexOf("\n", todo.offset);
+  const end =
+    newline < 0 ? raw.length : newline - Number(raw[newline - 1] === "\r");
+  const updated = toggle(raw.slice(start, end));
+  if (!updated)
+    return raw.slice(0, start) + raw.slice(newline < 0 ? end : newline + 1);
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  return raw.slice(0, start) + updated.replace(/\r?\n/g, eol) + raw.slice(end);
 }
 
 export function summarize(raw: string, names = defaults) {
@@ -202,11 +268,12 @@ export function summarize(raw: string, names = defaults) {
     } else if (text.startsWith("%%") && !text.includes("%%", 2)) comment = "%%";
     else if (text.startsWith("<!--") && !text.includes("-->")) comment = "-->";
     else {
-      const task = text.match(/^(?:[-*+]|\d+[.)])[ \t]+\[ \][ \t]+(.+)$/);
+      const task = text.match(/^(?:[-*+]|\d+[.)])[ \t]+\[([ /])\][ \t]+(.+)$/);
       if (task)
         todos.push({
-          offset: index + raw.slice(index, end).indexOf("[ ]") + 1,
-          text: task[1],
+          offset: index + raw.slice(index, end).indexOf("[") + 1,
+          text: task[2],
+          ...(task[1] === "/" ? { inProgress: true as const } : {}),
         });
     }
     const s = text
@@ -277,8 +344,10 @@ function metadataEnd(raw: string) {
   return metadata(raw)?.length ?? 0;
 }
 export function readable(raw: string) {
+  return readableBody(raw.slice(metadataEnd(raw)));
+}
+function readableBody(raw: string) {
   return raw
-    .slice(metadataEnd(raw))
     .replace(/^---[ \t]*\r?\n/, "")
     .replace(
       /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
@@ -305,6 +374,76 @@ export function previewSections(raw: string, names = defaults) {
   }
   parts[i] += raw.slice(offset);
   return parts.map(readable);
+}
+
+export type JournalMatch = {
+  section: string;
+  markdown: string;
+  excerpt?: { before: string; match: string; after: string };
+};
+
+export function journalMatcher(
+  names: string[],
+  aliases: SectionAlias[],
+  keyword: string,
+  section: string,
+) {
+  const titles = new Map(names.map((name) => [label(name), label(name)]));
+  for (const [name, alias] of aliases)
+    if (titles.has(name)) titles.set(label(alias), name);
+  const query = keyword.trim().replace(/\s+/g, " ");
+  const pattern =
+    query && new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  return (raw: string, date: string): JournalMatch[] => {
+    const matchDate =
+      /^\d{4}(?:-\d\d){0,2}$/.test(query) && date.startsWith(query);
+    const headings = scan(raw).lines.filter((line) => line.heading);
+    const matches: JournalMatch[] = [];
+    let start = metadataEnd(raw);
+    let title = "";
+    let current: string | undefined;
+    function collect(end: number) {
+      if (section && current !== section) return;
+      const body = readableBody(raw.slice(start, end));
+      if (!body) return;
+      const name = current || title || "正文";
+      if (!pattern || matchDate) {
+        matches.push({ section: name, markdown: body });
+        return;
+      }
+      const breaks = scan(body).lines.filter((line) => !line.text);
+      let offset = 0;
+      for (const stop of [...breaks.map((line) => line.end), body.length]) {
+        const markdown = body.slice(offset, stop).trim();
+        offset = stop;
+        const text = markdown.replace(/\s+/g, " ");
+        const hit = pattern.exec(text);
+        if (!hit) continue;
+        const left = Math.max(0, hit.index - 36);
+        const right = hit.index + hit[0].length;
+        const end = Math.min(text.length, right + 64);
+        matches.push({
+          section: name,
+          markdown,
+          excerpt: {
+            before: (left ? "…" : "") + text.slice(left, hit.index),
+            match: hit[0],
+            after: text.slice(right, end) + (end < text.length ? "…" : ""),
+          },
+        });
+      }
+    }
+    for (const heading of headings) {
+      collect(heading.index);
+      title = label(heading.text.replace(/^#{1,2}\s+/, ""));
+      current = /^##\s/.test(heading.text) ? titles.get(title) : undefined;
+      start = heading.end;
+    }
+    collect(raw.length);
+    if (matchDate && !section && !matches.length)
+      matches.push({ section: "正文", markdown: "" });
+    return matches;
+  };
 }
 
 // Prefix sums include the trailing edge. Clamp elastic overscroll at both ends.
@@ -338,7 +477,11 @@ export function monthExcerpt(raw: string, names = defaults): string[] {
         return "";
       })
       .trim();
-    if (!value || /^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value)) continue;
+    if (
+      !value ||
+      /^#{1,6}(?:\s|$)|^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value)
+    )
+      continue;
     const lines = found.get(section) || [];
     if (lines.length < 3) lines.push(value);
     found.set(section, lines);

@@ -1,5 +1,6 @@
 import { App, TFile } from "obsidian";
-import { key, summarize, Summary } from "./core";
+import { summarize, Summary } from "./core";
+import { JournalSource } from "./journal-source";
 type Row = Summary & { stamp: string };
 export class Catalog {
   rows = new Map<string, Row>();
@@ -11,14 +12,14 @@ export class Catalog {
   private running = false;
   constructor(
     private app: App,
-    readonly folder: string,
+    readonly source: JournalSource,
     private notify: () => void,
     private names: string[],
   ) {}
   async start() {
     const files = this.app.vault.getMarkdownFiles();
     for (const f of files) {
-      const d = key(f.path, this.folder);
+      const d = this.source.key(f.path);
       if (d) this.paths.set(d, f.path);
     }
     this.notify();
@@ -30,7 +31,10 @@ export class Catalog {
       }
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const req = indexedDB.open(
-          "daily-folio-1-" + id + "-" + this.folder,
+          "daily-folio-2-" +
+            id +
+            "-" +
+            JSON.stringify([this.source.folder, this.source.format]),
           1,
         );
         req.onupgradeneeded = () => req.result.createObjectStore("summaries");
@@ -78,7 +82,7 @@ export class Catalog {
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!(f instanceof TFile)) return;
     const stamp =
-      "3:" +
+      "4:" +
       JSON.stringify(this.names) +
       ":" +
       f.stat.mtime +
@@ -111,7 +115,7 @@ export class Catalog {
     }
   }
   change(path: string, removed = false) {
-    const d = key(path, this.folder);
+    const d = this.source.key(path);
     if (!d || this.closed) return;
     this.generation.set(d, (this.generation.get(d) || 0) + 1);
     if (removed) {

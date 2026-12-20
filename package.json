@@ -1,11 +1,13 @@
 {
   "name": "daily-folio",
-  "version": "0.5.1",
+  "version": "0.6.2",
   "private": true,
   "scripts": {
-    "build": "tsc --noEmit && esbuild src/main.ts --bundle --external:obsidian --external:node:* --platform=node --target=es2020 --format=cjs --outfile=main.js",
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --platform=browser --external:obsidian --target=es2020 --format=cjs --define:COMMUNITY_BUILD=true --outfile=main.js",
     "test": "npm run build && node --import tsx --test test/*.test.*",
-    "pack:plugin": "npm run build && mkdir -p dist/daily-folio && cp main.js styles.css manifest.json dist/daily-folio/ && cd dist && zip -q -r daily-folio.zip daily-folio"
+    "pack:plugin": "npm run build:desktop && cp styles.css dist/daily-folio/ && node -e 'require(\"fs\").writeFileSync(\"dist/daily-folio/manifest.json\",JSON.stringify({...require(\"./manifest.json\"),isDesktopOnly:true},null,2))' && cd dist && zip -q -r daily-folio.zip daily-folio",
+    "pack:community": "npm run build && mkdir -p dist/community/daily-folio && cp main.js manifest.json styles.css dist/community/daily-folio/ && cd dist/community && zip -q -r daily-folio.zip daily-folio",
+    "build:desktop": "tsc --noEmit && esbuild src/main.ts --bundle --external:obsidian --external:node:* --platform=node --target=es2020 --format=cjs --outfile=dist/daily-folio/main.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
