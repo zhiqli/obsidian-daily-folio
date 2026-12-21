@@ -1454,7 +1454,7 @@ textarea.df-aliases {
     gap: 10px;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .df-compose-field:has(input[type="date"]) {
+  .df-compose-date {
     grid-column: 1/-1;
   }
   .df-image-actions button.df-btn {

@@ -496,10 +496,6 @@ class Settings extends PluginSettingTab {
       }
     }
   }
-  private refreshSettings() {
-    if (typeof this.update === "function") this.update();
-    else this.display();
-  }
   getSettingDefinitions() {
     const p = this.p;
     type Row = {
@@ -612,11 +608,24 @@ class Settings extends PluginSettingTab {
       name: "自动提交和推送",
       desc: "仅用于已配置上游的私有日记库。确认远端访问权限，并关闭其他自动同步工具。保存 60 秒后尝试推送，退出应用会取消待执行任务。",
       render: (setting) => {
-        setting.addButton((b) =>
-          b.setButtonText(p.managed ? "关闭" : "检查上游").onClick(async () => {
+        const status = setting.descEl.createDiv();
+        const retry = setting.controlEl.createEl("button", {
+          text: "立即检查并重试",
+        });
+        setting.addButton((b) => {
+          const refresh = () => {
+            b.setButtonText(p.managed ? "关闭" : "检查上游");
+            status.setText(p.managed ? p.status : "");
+            retry.hidden = !p.managed;
+          };
+          refresh();
+          retry.onclick = () => {
+            void p.flush().finally(refresh);
+          };
+          b.onClick(async () => {
             if (p.managed) {
               p.setRepo();
-              this.refreshSettings();
+              refresh();
               return;
             }
             try {
@@ -638,26 +647,16 @@ class Settings extends PluginSettingTab {
                 () => {
                   p.setRepo(repo);
                   m.close();
-                  this.refreshSettings();
+                  refresh();
                 };
               m.open();
             } catch (e) {
               new Notice(String(e));
             }
-          }),
-        );
+          });
+        });
       },
     });
-    if (p.managed)
-      repo.push({
-        name: p.status,
-        desc: "",
-        render: (setting) => {
-          setting.addButton((b) =>
-            b.setButtonText("立即检查并重试").onClick(() => p.flush()),
-          );
-        },
-      });
     return groups;
   }
 }

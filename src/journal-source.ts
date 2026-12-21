@@ -1,6 +1,9 @@
-import { App, moment } from "obsidian";
+import { App, moment as obsidianMoment } from "obsidian";
+import type momentFactory from "moment";
 import { checkFolder, day, valid } from "./core";
 
+// Use the callable Moment type even when namespace imports are not callable.
+const moment = obsidianMoment as unknown as typeof momentFactory;
 export const defaultDateFormat = "YYYY-MM-DD";
 
 export class JournalSource {

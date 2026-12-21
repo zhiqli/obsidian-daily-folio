@@ -47,11 +47,13 @@ export function openTodoComposer(
     title: string,
     type = "text",
     placeholder = "",
-  ) =>
-    (fields[key] = field(parent, title).createEl("input", {
-      type,
-      attr: { placeholder },
-    }));
+  ) => {
+    const label = field(parent, title);
+    if (type === "date") label.addClass("df-compose-date");
+    const element = label.createEl("input", { type, attr: { placeholder } });
+    fields[key] = element;
+    return element;
+  };
   const choose = (
     parent: HTMLElement,
     key: string,

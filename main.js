@@ -592,12 +592,12 @@ async function clipboardImage(doc) {
   }
   throw Error("\u526A\u8D34\u677F\u91CC\u6CA1\u6709\u652F\u6301\u7684\u56FE\u7247");
 }
-async function png(app, doc, file) {
+async function png(app, file) {
   const bytes = await app.vault.readBinary(file);
   if (/\.png$/i.test(file.path))
     return new Blob([bytes], { type: "image/png" });
   const bitmap = await createImageBitmap(new Blob([bytes]));
-  const canvas = doc.createDocumentFragment().createEl("canvas");
+  const canvas = createEl("canvas");
   try {
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
@@ -619,7 +619,7 @@ async function copyImage(app, doc, file) {
   if (!win?.navigator.clipboard?.write || !win.ClipboardItem)
     throw Error("\u5F53\u524D\u8BBE\u5907\u4E0D\u652F\u6301\u590D\u5236\u56FE\u7247");
   await win.navigator.clipboard.write([
-    new win.ClipboardItem({ "image/png": png(app, doc, file) })
+    new win.ClipboardItem({ "image/png": png(app, file) })
   ]);
 }
 
@@ -927,10 +927,13 @@ function openTodoComposer(app, { date, theme, sections, write }) {
   const form = panel.createEl("form");
   const fields2 = {};
   const field = (parent, title2) => parent.createEl("label", { cls: "df-compose-field", text: title2 });
-  const input = (parent, key, title2, type = "text", placeholder = "") => fields2[key] = field(parent, title2).createEl("input", {
-    type,
-    attr: { placeholder }
-  });
+  const input = (parent, key, title2, type = "text", placeholder = "") => {
+    const label2 = field(parent, title2);
+    if (type === "date") label2.addClass("df-compose-date");
+    const element = label2.createEl("input", { type, attr: { placeholder } });
+    fields2[key] = element;
+    return element;
+  };
   const choose = (parent, key, title2, options) => {
     const select = field(parent, title2).createEl("select");
     for (const [value, text] of options)
@@ -2562,6 +2565,7 @@ var Folio = class extends import_obsidian5.ItemView {
 
 // src/journal-source.ts
 var import_obsidian6 = require("obsidian");
+var moment = import_obsidian6.moment;
 var defaultDateFormat = "YYYY-MM-DD";
 var JournalSource = class {
   constructor(folder, format) {
@@ -2576,7 +2580,7 @@ var JournalSource = class {
   }
   path(date) {
     if (!valid(date)) throw Error("\u65E5\u8BB0\u65E5\u671F\u65E0\u6548");
-    const name = this.format === defaultDateFormat ? date : (0, import_obsidian6.moment)(date, defaultDateFormat, "en", true).locale(import_obsidian6.moment.locale()).format(this.format);
+    const name = this.format === defaultDateFormat ? date : moment(date, defaultDateFormat, "en", true).locale(moment.locale()).format(this.format);
     if (!checkFolder(name) || name.toLowerCase().endsWith(".md"))
       throw Error("\u65E5\u671F\u683C\u5F0F\u751F\u6210\u4E86\u65E0\u6548\u8DEF\u5F84\uFF0C\u8BF7\u7701\u7565 .md \u540E\u7F00");
     return (this.folder ? this.folder + "/" : "") + name + ".md";
@@ -2586,7 +2590,7 @@ var JournalSource = class {
     if (!path.startsWith(prefix) || !path.endsWith(".md")) return "";
     const name = path.slice(prefix.length, -3);
     if (this.format === defaultDateFormat) return valid(name) ? name : "";
-    const parsed = (0, import_obsidian6.moment)(name, this.format, true);
+    const parsed = moment(name, this.format, true);
     if (!parsed.isValid() || parsed.format(this.format) !== name) return "";
     const date = day(parsed.toDate());
     return valid(date) ? date : "";
@@ -3146,10 +3150,6 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
       }
     }
   }
-  refreshSettings() {
-    if (typeof this.update === "function") this.update();
-    else this.display();
-  }
   getSettingDefinitions() {
     const p = this.p;
     const journal = [];
@@ -3251,11 +3251,24 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
       name: "\u81EA\u52A8\u63D0\u4EA4\u548C\u63A8\u9001",
       desc: "\u4EC5\u7528\u4E8E\u5DF2\u914D\u7F6E\u4E0A\u6E38\u7684\u79C1\u6709\u65E5\u8BB0\u5E93\u3002\u786E\u8BA4\u8FDC\u7AEF\u8BBF\u95EE\u6743\u9650\uFF0C\u5E76\u5173\u95ED\u5176\u4ED6\u81EA\u52A8\u540C\u6B65\u5DE5\u5177\u3002\u4FDD\u5B58 60 \u79D2\u540E\u5C1D\u8BD5\u63A8\u9001\uFF0C\u9000\u51FA\u5E94\u7528\u4F1A\u53D6\u6D88\u5F85\u6267\u884C\u4EFB\u52A1\u3002",
       render: (setting) => {
-        setting.addButton(
-          (b) => b.setButtonText(p.managed ? "\u5173\u95ED" : "\u68C0\u67E5\u4E0A\u6E38").onClick(async () => {
+        const status = setting.descEl.createDiv();
+        const retry = setting.controlEl.createEl("button", {
+          text: "\u7ACB\u5373\u68C0\u67E5\u5E76\u91CD\u8BD5"
+        });
+        setting.addButton((b) => {
+          const refresh = () => {
+            b.setButtonText(p.managed ? "\u5173\u95ED" : "\u68C0\u67E5\u4E0A\u6E38");
+            status.setText(p.managed ? p.status : "");
+            retry.hidden = !p.managed;
+          };
+          refresh();
+          retry.onclick = () => {
+            void p.flush().finally(refresh);
+          };
+          b.onClick(async () => {
             if (p.managed) {
               p.setRepo();
-              this.refreshSettings();
+              refresh();
               return;
             }
             try {
@@ -3273,26 +3286,16 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
               m.contentEl.createEl("button", { text: "\u5141\u8BB8\u81EA\u52A8\u63A8\u9001" }).onclick = () => {
                 p.setRepo(repo2);
                 m.close();
-                this.refreshSettings();
+                refresh();
               };
               m.open();
             } catch (e) {
               new import_obsidian8.Notice(String(e));
             }
-          })
-        );
+          });
+        });
       }
     });
-    if (p.managed)
-      repo.push({
-        name: p.status,
-        desc: "",
-        render: (setting) => {
-          setting.addButton(
-            (b) => b.setButtonText("\u7ACB\u5373\u68C0\u67E5\u5E76\u91CD\u8BD5").onClick(() => p.flush())
-          );
-        }
-      });
     return groups;
   }
 };

@@ -64,12 +64,12 @@ export async function clipboardImage(doc: Document) {
   throw Error("剪贴板里没有支持的图片");
 }
 
-async function png(app: App, doc: Document, file: TFile) {
+async function png(app: App, file: TFile) {
   const bytes = await app.vault.readBinary(file);
   if (/\.png$/i.test(file.path))
     return new Blob([bytes], { type: "image/png" });
   const bitmap = await createImageBitmap(new Blob([bytes]));
-  const canvas = doc.createDocumentFragment().createEl("canvas");
+  const canvas = createEl("canvas");
   try {
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;
@@ -92,6 +92,6 @@ export async function copyImage(app: App, doc: Document, file: TFile) {
   if (!win?.navigator.clipboard?.write || !win.ClipboardItem)
     throw Error("当前设备不支持复制图片");
   await win.navigator.clipboard.write([
-    new win.ClipboardItem({ "image/png": png(app, doc, file) }),
+    new win.ClipboardItem({ "image/png": png(app, file) }),
   ]);
 }

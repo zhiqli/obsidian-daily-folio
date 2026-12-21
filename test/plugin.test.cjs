@@ -207,9 +207,10 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   const groups = p.settingsTab.getSettingDefinitions();
   assert.equal(groups.length, 1);
   assert.equal(groups[0].heading, "日记与外观");
-  assert.deepEqual(groups[0].items.map((row) => row.name), [
-    "启动时打开拾日", "主题", "日记模板", "日记来源", "模板文件", "写作提示",
-  ]);
+  assert.deepEqual(
+    groups[0].items.map((row) => row.name),
+    ["启动时打开拾日", "主题", "日记模板", "日记来源", "模板文件", "写作提示"],
+  );
   const v = p.factory({ app: p.app });
   await v.onOpen();
   assert(window.document.querySelector(".df-source-preview"));
@@ -452,7 +453,10 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   c.querySelector('[aria-label="添加今天的待办"]').click();
   const composer = window.document.querySelector(".df-composer");
   assert(composer.querySelector("details").textContent.includes("依赖任务 ID"));
-  assert.equal(composer.querySelectorAll('input[type="date"]').length, 6);
+  assert.equal(
+    composer.querySelectorAll('.df-compose-date > input[type="date"]').length,
+    6,
+  );
   composer.querySelector(".df-search").value = "复习笔记";
   composer.querySelector('[aria-label="添加到今天"]').click();
   await wait();
