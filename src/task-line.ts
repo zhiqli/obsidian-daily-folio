@@ -22,7 +22,7 @@ export function taskLine(fields: Record<string, string>) {
   if (!title || /[\r\n]/.test(title)) throw Error("请填写一行待办内容");
   const status =
     fields.status === "custom" ? fields.marker : fields.status || " ";
-  if (!status || status.length !== 1 || /[\r\n\[\]]/.test(status))
+  if (!status || status.length !== 1 || /[\r\n[\]]/.test(status))
     throw Error("请填写一个有效的自定义状态字符");
   const tags = fields.tags?.split(/[\s,，]+/).filter(Boolean) ?? [];
   const parts = [

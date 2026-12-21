@@ -52,7 +52,7 @@ export const themes: Record<string, string> = {
 function button(
   el: HTMLElement,
   text: string,
-  fn: () => void,
+  fn: () => void | Promise<void>,
   icon = "",
   cls = "",
 ) {
@@ -62,7 +62,9 @@ function button(
   });
   if (icon) setIcon(b, icon);
   if (!icon || cls.includes("label")) b.createSpan({ text });
-  b.onclick = fn;
+  b.onclick = () => {
+    void fn();
+  };
   return b;
 }
 export class Folio extends ItemView {
@@ -157,7 +159,7 @@ export class Folio extends ItemView {
     this.historyModal?.close();
     this.contentEl.onclick = null;
     this.measure?.disconnect();
-    this.frame && cancelAnimationFrame(this.frame);
+    this.frame && window.cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.endEdit();
     this.closeHover();
@@ -694,7 +696,7 @@ export class Folio extends ItemView {
       if (!(file instanceof TFile)) return;
       this.closeHover();
       this.source = anchor;
-      this.hoverTimer = window.setTimeout(async () => {
+      const renderPreview = async () => {
         if (!anchor.isConnected || this.source !== anchor) return;
         const doc = anchor.ownerDocument;
         const pop = (this.popup = doc.body.createDiv({ cls: "df df-hover" }));
@@ -761,6 +763,9 @@ export class Folio extends ItemView {
         } catch {
           content.textContent = "无法读取笔记";
         }
+      };
+      this.hoverTimer = window.setTimeout(() => {
+        void renderPreview();
       }, 160);
     };
     anchor.onmouseenter = show;
@@ -948,16 +953,24 @@ export class Folio extends ItemView {
       const initial =
         base === null ? "" : editable(base, i, names)?.value || "";
       const legacy = "daily-folio-inline:" + path + ":" + i;
-      const previous = this.app.loadLocalStorage(legacy);
-      if (
-        previous &&
-        previous.initial === initial &&
-        !this.app.loadLocalStorage(draft)
-      ) {
+      const readDraft = (key: string) => {
+        const value: unknown = this.app.loadLocalStorage(key);
+        if (
+          value &&
+          typeof value === "object" &&
+          "text" in value &&
+          typeof value.text === "string" &&
+          "initial" in value &&
+          typeof value.initial === "string"
+        )
+          return { text: value.text, initial: value.initial };
+      };
+      const previous = readDraft(legacy);
+      if (previous && previous.initial === initial && !readDraft(draft)) {
         this.app.saveLocalStorage(draft, previous);
         this.app.saveLocalStorage(legacy, null);
       }
-      const saved = this.app.loadLocalStorage(draft);
+      const saved = readDraft(draft);
       this.endEdit();
 
       const el = this.canvas.createDiv({ cls: "df-entry df-edit" });
@@ -1028,11 +1041,11 @@ export class Folio extends ItemView {
       const upload = button(
         head,
         "插入图片",
-        filePicker(el, insert),
+        filePicker(el, (file) => void insert(file)),
         "image-plus",
       );
       upload.disabled = !!conflict;
-      pasteImages(area, insert);
+      pasteImages(area, (file) => void insert(file));
       const discard = button(head, "取消", () => {
         this.app.saveLocalStorage(draft, null);
         finish();
@@ -1052,7 +1065,7 @@ export class Folio extends ItemView {
             if (config !== this.config)
               throw Error("栏目设置已修改，请重新打开草稿");
             await this.p.write(d, i, area.value, folder, base, true, path);
-            if (this.app.loadLocalStorage(draft)?.text === area.value)
+            if (readDraft(draft)?.text === area.value)
               this.app.saveLocalStorage(draft, null);
             finish();
           } catch (err) {
@@ -1132,7 +1145,7 @@ export class Folio extends ItemView {
   private buffered = false;
   private queuePaint() {
     if (this.frame || !this.ready) return;
-    this.frame = requestAnimationFrame(() => {
+    this.frame = window.requestAnimationFrame(() => {
       this.frame = 0;
       this.paint();
     });
@@ -1281,7 +1294,6 @@ export class Folio extends ItemView {
     if (this.active) {
       const j = this.data.indexOf(this.active.d);
       this.active.el.style.top = this.offsets[j] + "px";
-      this.active.el.style.height = "400px";
     }
     const top = this.scroll.scrollTop - this.cal.offsetHeight;
     const first = Math.max(0, rowAt(this.offsets, top) - 3) * this.columns;
@@ -1334,7 +1346,7 @@ export class Folio extends ItemView {
           })
           .finally(() => {
             if (!this.mode && this.cards.get(d)?.el === el) {
-              el.style.minHeight = "";
+              el.style.removeProperty("min-height");
             }
           });
       }

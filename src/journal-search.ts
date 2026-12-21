@@ -160,7 +160,7 @@ export class JournalSearch extends Modal {
         );
         for (const hits of batch) for (const hit of hits) found.push(hit);
         if (i + 16 < dates.length)
-          await new Promise((resolve) => setTimeout(resolve, 0));
+          await new Promise((resolve) => window.setTimeout(resolve, 0));
       }
       if (run !== this.run) return;
       const count = new Set(found.map(({ date }) => date)).size;

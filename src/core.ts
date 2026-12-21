@@ -63,7 +63,8 @@ export function checkFolder(f: string) {
           x.trim() === x &&
           !!x &&
           !x.startsWith(".") &&
-          !/[\\:*?"<>|\x00-\x1f]/.test(x),
+          !/[\\:*?"<>|]/.test(x) &&
+          !Array.from(x).some((c) => c.charCodeAt(0) < 32),
       )
   );
 }
@@ -164,7 +165,7 @@ function scan(raw: string, names = defaults) {
     section = -1;
   for (const m of raw.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const text = m[0].trim(),
-      index = m.index!;
+      index = m.index;
     if (!index && text === "---") {
       yaml = true;
       continue;
@@ -250,7 +251,7 @@ export function completeTodo(
 }
 
 export function summarize(raw: string, names = defaults) {
-  const parts: string[] = Array(names.length + 1).fill("");
+  const parts: string[] = Array<string>(names.length + 1).fill("");
   let count = 0;
   const todos: Todo[] = [];
   let comment = "";
@@ -364,7 +365,7 @@ function readableBody(raw: string) {
 }
 export function previewSections(raw: string, names = defaults) {
   const heads = scan(raw, names).lines.filter((l) => l.heading);
-  const parts: string[] = Array(names.length + 1).fill("");
+  const parts: string[] = Array<string>(names.length + 1).fill("");
   let offset = 0,
     i = names.length;
   for (const h of heads) {

@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { git, identity, sync } from "../src/git";
+import { createGit } from "../src/git";
+const { git, identity, sync } = createGit({ isDesktop: true });
+test("mobile refuses Git access", async () => {
+  await assert.rejects(
+    createGit({ isDesktop: false }).git(".", "status"),
+    /仅支持桌面端/,
+  );
+});
 test("local bare remote accepts only the expected note and stops on unrelated changes", async () => {
   const root = await mkdtemp(join(tmpdir(), "folio-test-")),
     dir = join(root, "local"),

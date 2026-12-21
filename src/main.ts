@@ -35,10 +35,7 @@ import type { Repo } from "./git";
 
 // The community bundle excludes the desktop Git implementation entirely.
 declare const COMMUNITY_BUILD: boolean;
-const desktopGit: typeof import("./git") | null =
-  typeof COMMUNITY_BUILD !== "undefined" && COMMUNITY_BUILD
-    ? null
-    : require("./git");
+let desktopGit: ReturnType<typeof import("./git").createGit> | undefined;
 const defaults = {
   sections: basic,
   aliases: [] as SectionAlias[],
@@ -64,7 +61,14 @@ export default class DailyFolio extends Plugin {
   private writing = new Set<string>();
   private sourceModal?: Modal;
   async onload() {
-    const saved = this.app.loadLocalStorage("daily-folio-settings");
+    if (
+      (typeof COMMUNITY_BUILD === "undefined" || !COMMUNITY_BUILD) &&
+      Platform.isDesktopApp
+    )
+      desktopGit = (await import("./git")).createGit(Platform);
+    const saved = this.app.loadLocalStorage("daily-folio-settings") as Partial<
+      typeof defaults
+    > | null;
     this.opts = {
       ...defaults,
       ...saved,
@@ -155,7 +159,9 @@ export default class DailyFolio extends Plugin {
       }, 60000),
     );
     if (desktopGit && Platform.isDesktopApp)
-      this.repo = this.app.loadLocalStorage("daily-folio-repo") || undefined;
+      this.repo =
+        (this.app.loadLocalStorage("daily-folio-repo") as Repo | null) ??
+        undefined;
     if (this.repo) this.status = "Git 已启用";
   }
   reset() {
@@ -300,7 +306,10 @@ export default class DailyFolio extends Plugin {
     }
   }
   draftCover(d: string): string {
-    return this.app.loadLocalStorage("daily-folio-cover:" + this.path(d)) || "";
+    const path: unknown = this.app.loadLocalStorage(
+      "daily-folio-cover:" + this.path(d),
+    );
+    return typeof path === "string" ? path : "";
   }
   async setCover(
     d: string,
@@ -474,126 +483,181 @@ class Settings extends PluginSettingTab {
   ) {
     super(app, p);
   }
+  // Obsidian before 1.13 renders the same definitions manually.
   display() {
-    const { containerEl: c, p } = this;
+    const c = this.containerEl;
     c.empty();
-    new Setting(c).setName("拾日 · Daily Folio").setHeading();
-    new Setting(c)
-      .setName("启动时打开拾日")
-      .setDesc("只打开视图，不创建文件")
-      .addToggle((t) =>
-        t.setValue(p.opts.startup).onChange((v) => {
-          p.opts.startup = v;
-          p.save();
-        }),
-      );
-    new Setting(c).setName("主题").addDropdown((t) =>
-      t
-        .addOptions(themes)
-        .setValue(p.opts.theme)
-        .onChange((v) => {
-          p.opts.theme = v;
-          p.save();
-        }),
-    );
-    new Setting(c)
-      .setName("日记模板")
-      .setDesc("管理标题、顺序与新日记模板")
-      .addButton((b) =>
-        b.setButtonText("编辑模板").onClick(() => p.configureSections()),
-      );
-    new Setting(c)
-      .setName("日记来源")
-      .setDesc("预览匹配的日记，设置目录和日期格式")
-      .addButton((b) =>
-        b.setButtonText("预览与设置").onClick(() => p.configureSource()),
-      );
-    new Setting(c)
-      .setName("模板文件")
-      .setDesc(
-        "留空使用内置模板。支持静态 Markdown 和 {{date}}，不执行 Templater 脚本。",
-      )
-      .addText((t) =>
-        t
-          .setPlaceholder("templates/journal.md")
-          .setValue(p.opts.template)
-          .onChange((v) => {
-            p.opts.template = v.trim();
+    for (const group of this.getSettingDefinitions()) {
+      new Setting(c).setName(group.heading).setHeading();
+      for (const row of group.items) {
+        const setting = new Setting(c).setName(row.name);
+        if (row.desc) setting.setDesc(row.desc);
+        row.render(setting);
+      }
+    }
+  }
+  private refreshSettings() {
+    if (typeof this.update === "function") this.update();
+    else this.display();
+  }
+  getSettingDefinitions() {
+    const p = this.p;
+    type Row = {
+      name: string;
+      desc?: string;
+      render: (setting: Setting) => void;
+    };
+    const journal: Row[] = [];
+    const groups = [
+      { type: "group" as const, heading: "日记与外观", items: journal },
+    ];
+    journal.push({
+      name: "启动时打开拾日",
+      desc: "只打开视图，不创建文件",
+      render: (setting) => {
+        setting.addToggle((t) =>
+          t.setValue(p.opts.startup).onChange((v) => {
+            p.opts.startup = v;
             p.save();
           }),
-      );
-    new Setting(c)
-      .setName("写作提示")
-      .setDesc("仅在写作时显示")
-      .addText((t) =>
-        t.setValue(p.opts.prompt).onChange((v) => {
-          p.opts.prompt = v;
-          p.save();
-        }),
-      );
-    if (!desktopGit || !Platform.isDesktopApp || !p.root) return;
-    const { git, identity } = desktopGit;
-    new Setting(c).setName("Git · 当前设备").setHeading();
-    new Setting(c)
-      .setName("检查本地状态")
-      .setDesc("不联网，不修改仓库")
-      .addButton((b) =>
-        b.setButtonText("检查").onClick(async () => {
-          try {
-            new Notice(
-              (await git(p.root, "status", "--short", "--branch")).slice(
-                0,
-                400,
-              ),
-              8000,
-            );
-          } catch (e) {
-            new Notice(String(e));
-          }
-        }),
-      );
-    new Setting(c)
-      .setName("自动提交和推送")
-      .setDesc(
-        "仅用于已配置上游的私有日记库。确认远端访问权限，并关闭其他自动同步工具。保存 60 秒后尝试推送，退出应用会取消待执行任务。",
-      )
-      .addButton((b) =>
-        b.setButtonText(p.managed ? "关闭" : "检查上游").onClick(async () => {
-          if (p.managed) {
-            p.setRepo();
-            this.display();
-            return;
-          }
-          try {
-            const repo = await identity(p.root);
-            if (
-              repo.url.includes("://") &&
-              repo.url.split("://")[1].split("/")[0].includes("@")
-            )
-              throw Error("请使用不含凭据的仓库地址");
-            const m = new Modal(this.app);
-            m.setTitle("允许将日记推送至此远端？");
-            m.contentEl.createEl("p", { text: repo.url + " · " + repo.branch });
-            m.contentEl.createEl("p", {
-              text: "仅推送拾日写入的日期文件，包含完整正文。不会自动拉取或合并。",
-            });
-            m.contentEl.createEl("button", { text: "允许自动推送" }).onclick =
-              () => {
-                p.setRepo(repo);
-                m.close();
-                this.display();
-              };
-            m.open();
-          } catch (e) {
-            new Notice(String(e));
-          }
-        }),
-      );
-    if (p.managed)
-      new Setting(c)
-        .setName(p.status)
-        .addButton((b) =>
-          b.setButtonText("立即检查并重试").onClick(() => p.flush()),
         );
+      },
+    });
+    journal.push({
+      name: "主题",
+      desc: "",
+      render: (setting) => {
+        setting.addDropdown((t) =>
+          t
+            .addOptions(themes)
+            .setValue(p.opts.theme)
+            .onChange((v) => {
+              p.opts.theme = v;
+              p.save();
+            }),
+        );
+      },
+    });
+    journal.push({
+      name: "日记模板",
+      desc: "管理标题、顺序与新日记模板",
+      render: (setting) => {
+        setting.addButton((b) =>
+          b.setButtonText("编辑模板").onClick(() => p.configureSections()),
+        );
+      },
+    });
+    journal.push({
+      name: "日记来源",
+      desc: "预览匹配的日记，设置目录和日期格式",
+      render: (setting) => {
+        setting.addButton((b) =>
+          b.setButtonText("预览与设置").onClick(() => p.configureSource()),
+        );
+      },
+    });
+    journal.push({
+      name: "模板文件",
+      desc: "留空使用内置模板。支持静态 Markdown 和 {{date}}，不执行 Templater 脚本。",
+      render: (setting) => {
+        setting.addText((t) =>
+          t
+            .setPlaceholder("templates/journal.md")
+            .setValue(p.opts.template)
+            .onChange((v) => {
+              p.opts.template = v.trim();
+              p.save();
+            }),
+        );
+      },
+    });
+    journal.push({
+      name: "写作提示",
+      desc: "仅在写作时显示",
+      render: (setting) => {
+        setting.addText((t) =>
+          t.setValue(p.opts.prompt).onChange((v) => {
+            p.opts.prompt = v;
+            p.save();
+          }),
+        );
+      },
+    });
+    if (!desktopGit || !Platform.isDesktopApp || !p.root) return groups;
+    const { git, identity } = desktopGit;
+    const repo: Row[] = [];
+    groups.push({ type: "group", heading: "Git · 当前设备", items: repo });
+    repo.push({
+      name: "检查本地状态",
+      desc: "不联网，不修改仓库",
+      render: (setting) => {
+        setting.addButton((b) =>
+          b.setButtonText("检查").onClick(async () => {
+            try {
+              new Notice(
+                (await git(p.root, "status", "--short", "--branch")).slice(
+                  0,
+                  400,
+                ),
+                8000,
+              );
+            } catch (e) {
+              new Notice(String(e));
+            }
+          }),
+        );
+      },
+    });
+    repo.push({
+      name: "自动提交和推送",
+      desc: "仅用于已配置上游的私有日记库。确认远端访问权限，并关闭其他自动同步工具。保存 60 秒后尝试推送，退出应用会取消待执行任务。",
+      render: (setting) => {
+        setting.addButton((b) =>
+          b.setButtonText(p.managed ? "关闭" : "检查上游").onClick(async () => {
+            if (p.managed) {
+              p.setRepo();
+              this.refreshSettings();
+              return;
+            }
+            try {
+              const repo = await identity(p.root);
+              if (
+                repo.url.includes("://") &&
+                repo.url.split("://")[1].split("/")[0].includes("@")
+              )
+                throw Error("请使用不含凭据的仓库地址");
+              const m = new Modal(this.app);
+              m.setTitle("允许将日记推送至此远端？");
+              m.contentEl.createEl("p", {
+                text: repo.url + " · " + repo.branch,
+              });
+              m.contentEl.createEl("p", {
+                text: "仅推送拾日写入的日期文件，包含完整正文。不会自动拉取或合并。",
+              });
+              m.contentEl.createEl("button", { text: "允许自动推送" }).onclick =
+                () => {
+                  p.setRepo(repo);
+                  m.close();
+                  this.refreshSettings();
+                };
+              m.open();
+            } catch (e) {
+              new Notice(String(e));
+            }
+          }),
+        );
+      },
+    });
+    if (p.managed)
+      repo.push({
+        name: p.status,
+        desc: "",
+        render: (setting) => {
+          setting.addButton((b) =>
+            b.setButtonText("立即检查并重试").onClick(() => p.flush()),
+          );
+        },
+      });
+    return groups;
   }
 }

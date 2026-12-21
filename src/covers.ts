@@ -2,7 +2,8 @@
 export function imagePath(path: string) {
   return (
     /\.(?:png|jpe?g|webp|avif|gif)$/i.test(path) &&
-    !/[\\:|\[\]#"\x00-\x1f]/.test(path) &&
+    !/[\\:|[\]#"]/.test(path) &&
+    !Array.from(path).some((c) => c.charCodeAt(0) < 32) &&
     !path.split("/").some((s) => !s || s === "." || s === "..")
   );
 }

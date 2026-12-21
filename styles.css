@@ -865,6 +865,7 @@
   object-fit: cover;
 }
 .df .df-entry.df-edit {
+  height: 400px;
   display: flex;
   flex-direction: column;
   gap: 8px;

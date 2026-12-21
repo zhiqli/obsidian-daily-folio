@@ -54,7 +54,9 @@ class Plugin {
   registerInterval() {}
   addCommand() {}
   addRibbonIcon() {}
-  addSettingTab() {}
+  addSettingTab(tab) {
+    this.settingsTab = tab;
+  }
 }
 class ItemView {
   constructor(leaf) {
@@ -202,6 +204,12 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     saveLocalStorage: (k, v) => store.set(k, v),
   };
   await p.onload();
+  const groups = p.settingsTab.getSettingDefinitions();
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].heading, "日记与外观");
+  assert.deepEqual(groups[0].items.map((row) => row.name), [
+    "启动时打开拾日", "主题", "日记模板", "日记来源", "模板文件", "写作提示",
+  ]);
   const v = p.factory({ app: p.app });
   await v.onOpen();
   assert(window.document.querySelector(".df-source-preview"));

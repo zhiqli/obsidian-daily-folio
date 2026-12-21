@@ -45,7 +45,7 @@ export async function officialDailyNotes(app: App) {
   const { adapter, configDir } = app.vault;
   try {
     const raw = await adapter.read(configDir + "/daily-notes.json");
-    const options = JSON.parse(raw);
+    const options = JSON.parse(raw) as Record<string, unknown> | null;
     if (!options || typeof options !== "object" || Array.isArray(options))
       return null;
     const path = (value: unknown) =>
@@ -60,13 +60,16 @@ export async function officialDailyNotes(app: App) {
     };
   } catch {
     try {
-      const enabled = JSON.parse(
+      const enabled: unknown = JSON.parse(
         await adapter.read(configDir + "/core-plugins.json"),
       );
       if (
         Array.isArray(enabled)
           ? enabled.includes("daily-notes")
-          : enabled?.["daily-notes"] === true
+          : enabled &&
+            typeof enabled === "object" &&
+            "daily-notes" in enabled &&
+            enabled["daily-notes"] === true
       )
         return { folder: "", format: defaultDateFormat, template: "" };
     } catch {

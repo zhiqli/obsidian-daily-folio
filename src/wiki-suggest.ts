@@ -5,12 +5,12 @@ type VaultEntry = { file: TFile; name: string; aliases: string[] };
 let nextId = 0;
 
 function atCursor(value: string, caret: number) {
-  const open = /\[\[([^\[\]\r\n|]*)$/.exec(value.slice(0, caret));
+  const open = /\[\[([^[\]\r\n|]*)$/.exec(value.slice(0, caret));
   if (!open) return;
   const escapes = /\\+$/.exec(value.slice(0, open.index));
   if (escapes && escapes[0].length % 2) return;
   const after = value.slice(caret);
-  const closed = /^[^\[\]\r\n|]*(\|[^\[\]\r\n]*)?\]\]/.exec(after);
+  const closed = /^[^[\]\r\n|]*(\|[^[\]\r\n]*)?\]\]/.exec(after);
   return {
     start: open.index,
     end: caret + (closed?.[0].length ?? Number(after.startsWith("]"))),

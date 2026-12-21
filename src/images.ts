@@ -69,7 +69,7 @@ async function png(app: App, doc: Document, file: TFile) {
   if (/\.png$/i.test(file.path))
     return new Blob([bytes], { type: "image/png" });
   const bitmap = await createImageBitmap(new Blob([bytes]));
-  const canvas = doc.createElement("canvas");
+  const canvas = doc.createDocumentFragment().createEl("canvas");
   try {
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;

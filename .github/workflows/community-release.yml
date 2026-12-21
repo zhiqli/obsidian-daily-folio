@@ -19,6 +19,7 @@ jobs:
           test -s LICENSE
           node -e 'const m=require("./manifest.json"); if (m.version!==process.env.GITHUB_REF_NAME || m.id!=="daily-folio" || m.isDesktopOnly!==false) process.exit(1)'
       - run: npm ci
+      - run: npm run lint
       - run: npm run pack:community
       - run: node --import tsx --test test/*.test.*
         env:

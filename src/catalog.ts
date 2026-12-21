@@ -24,7 +24,8 @@ export class Catalog {
     }
     this.notify();
     try {
-      let id = this.app.loadLocalStorage("daily-folio-cache");
+      const stored: unknown = this.app.loadLocalStorage("daily-folio-cache");
+      let id = typeof stored === "string" ? stored : "";
       if (!id) {
         id = crypto.randomUUID();
         this.app.saveLocalStorage("daily-folio-cache", id);
@@ -39,7 +40,7 @@ export class Catalog {
         );
         req.onupgradeneeded = () => req.result.createObjectStore("summaries");
         req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+        req.onerror = () => reject(req.error ?? Error("无法打开日记缓存"));
       });
       if (this.closed) {
         db.close();
@@ -50,7 +51,7 @@ export class Catalog {
       /* Browsing also works when browser storage is unavailable. */
     }
     this.queue = [...this.paths.keys()].sort();
-    this.pump();
+    void this.pump();
   }
   private async pump() {
     if (this.running || this.closed) return;
@@ -59,7 +60,7 @@ export class Catalog {
       const batch = this.queue.splice(-16);
       await Promise.all(batch.map((d) => this.read(d, false)));
       if (!this.closed) this.notify();
-      await new Promise((r) => setTimeout(r, 12));
+      await new Promise((r) => window.setTimeout(r, 12));
     }
     this.running = false;
   }
@@ -99,7 +100,7 @@ export class Catalog {
           const req = this.db!.transaction("summaries")
             .objectStore("summaries")
             .get(d);
-          req.onsuccess = () => resolve(req.result);
+          req.onsuccess = () => resolve(req.result as Row | undefined);
           req.onerror = () => resolve(undefined);
         });
       if (!current()) return;
