@@ -79,3 +79,7 @@ npm run pack:plugin
 安装包输出到 `dist/daily-folio.zip`。
 
 运行 `npm run pack:community` 构建社区版。发布时将 `dist/community/daily-folio/` 中的三个文件分别上传，标签使用清单中的完整版本号，不加 v 前缀。
+
+## 开源协议
+
+[MIT 许可证](LICENSE) © 2026 zhiqli

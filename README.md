@@ -77,3 +77,7 @@ npm run pack:plugin
 The installable archive is written to `dist/daily-folio.zip`.
 
 For the community release run `npm run pack:community`. Attach the three files from `dist/community/daily-folio/` to a release tagged with the exact manifest version, without a leading v.
+
+## License
+
+[MIT](LICENSE) © 2026 zhiqli

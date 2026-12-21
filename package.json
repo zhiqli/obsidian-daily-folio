@@ -1,6 +1,7 @@
 {
   "name": "daily-folio",
   "version": "0.6.2",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && esbuild src/main.ts --bundle --platform=browser --external:obsidian --target=es2020 --format=cjs --define:COMMUNITY_BUILD=true --outfile=main.js",
