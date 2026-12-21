@@ -79,6 +79,7 @@ const fake = {
     load() {}
     unload() {}
   },
+  MarkdownView: class {},
   MarkdownRenderer: {
     async render(app, md, host, path) {
       host.textContent = md;
@@ -209,7 +210,15 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.equal(groups[0].heading, "日记与外观");
   assert.deepEqual(
     groups[0].items.map((row) => row.name),
-    ["启动时打开拾日", "主题", "日记模板", "日记来源", "模板文件", "写作提示"],
+    [
+      "启动时打开拾日",
+      "使用原生编辑器",
+      "主题",
+      "日记模板",
+      "日记来源",
+      "模板文件",
+      "写作提示",
+    ],
   );
   const v = p.factory({ app: p.app });
   await v.onOpen();
@@ -303,8 +312,17 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     });
     assert.equal(files.size, 120);
   }
+  v.phone = true;
   c.querySelector(".df-write").click();
   const late = c.querySelector("textarea");
+  late.value = "- 一";
+  late.setSelectionRange(3, 3);
+  late.oninput();
+  c.querySelector('[aria-label="增加缩进"]').click();
+  assert.equal(late.value, "\t- 一");
+  c.querySelector('[aria-label="减少缩进"]').click();
+  assert.equal(late.value, "- 一");
+  v.phone = false;
   late.value = "test";
   late.oninput();
   t.mock.timers.setTime(new Date(2026, 11, 20, 0, 1).getTime());
@@ -408,6 +426,44 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   };
   const press = (key) =>
     area.onkeydown(new window.KeyboardEvent("keydown", { key }));
+  const keyboard = (key, opts = {}) =>
+    area.dispatchEvent(
+      new window.KeyboardEvent("keydown", {
+        key,
+        cancelable: true,
+        bubbles: true,
+        ...opts,
+      }),
+    );
+  writeToArea("- 第一条");
+  assert.equal(keyboard("Enter"), false);
+  assert.equal(area.value, "- 第一条\n- ");
+  keyboard("Tab");
+  assert.equal(area.value, "- 第一条\n\t- ");
+  keyboard("Tab", { shiftKey: true });
+  assert.equal(area.value, "- 第一条\n- ");
+  keyboard("Enter");
+  assert.equal(area.value, "- 第一条\n");
+  keyboard("z", { metaKey: true });
+  assert.equal(area.value, "- 第一条\n- ");
+  keyboard("z", { metaKey: true, shiftKey: true });
+  assert.equal(area.value, "- 第一条\n");
+  writeToArea("- [x] 完成");
+  assert.equal(keyboard("Enter", { isComposing: true }), true);
+  assert.equal(area.value, "- [x] 完成");
+  area.dispatchEvent(
+    new window.InputEvent("beforeinput", {
+      inputType: "insertLineBreak",
+      cancelable: true,
+    }),
+  );
+  assert.equal(area.value, "- [x] 完成\n- [ ] ");
+  writeToArea("文字");
+  area.setSelectionRange(0, 2);
+  keyboard("b", { metaKey: true });
+  assert.equal(area.value, "**文字**");
+  keyboard("b", { metaKey: true });
+  assert.equal(area.value, "文字");
   const beforeLink = files.get(path);
   writeToArea("**edited** [[");
   assert.equal(c.querySelector(".df-wiki-suggest").hidden, false);
@@ -444,6 +500,35 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert(!c.querySelector("textarea"));
   const wait = () => new Promise((r) => setTimeout(r, 10));
   v.update();
+  const native = new fake.MarkdownView();
+  let focused = false,
+    position;
+  native.editor = {
+    getValue: () => files.get(path),
+    offsetToPos: (n) => n,
+    setCursor: (n) => (position = n),
+    scrollIntoView() {},
+    focus() {
+      focused = true;
+    },
+  };
+  p.app.workspace.getLeaf = () => ({
+    view: native,
+    async openFile(file, options) {
+      native.file = file;
+      assert.equal(options.state.mode, "source");
+    },
+  });
+  p.opts.nativeEditor = true;
+  c.querySelector('.df-body[data-source="daily/2026-12-19.md"]').click();
+  await wait();
+  assert.equal(focused, true);
+  assert.equal(
+    position,
+    files.get(path).indexOf("#^quote]]") + "#^quote]]".length,
+  );
+  assert(!c.querySelector("textarea"));
+  p.opts.nativeEditor = false;
   const original = files.get(previousDay);
   c.querySelector(".df-todo input").click();
   await wait();

@@ -883,6 +883,19 @@
   font: 16px/1.7 var(--font-text);
   user-select: text;
 }
+.df .df-editor-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.df .df-editor-footer small {
+  flex: 1;
+  min-width: 0;
+}
+.df .df-editor-footer button.df-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
 .df .df-edit button {
   flex-shrink: 0;
 }

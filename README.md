@@ -32,6 +32,10 @@ The **历史上的今天** cards show an excerpt and the saved cover, when avail
 
 Click a blank area in the journal view or the month heading to open the calendar. Click **今天** beside Search to return to today. Run **Daily Folio → 写今天** to open a draft for today, or click a section on the date you want to edit. Press <kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> to save. <kbd>Esc</kbd> closes the editor and keeps the draft on this device. Reopen the same date and section to resume. If the source note changes while you’re editing, Daily Folio keeps the draft and asks you to check the note before saving.
 
+Press **Enter** to continue lists, tasks and block quotes, or press it on an empty item to exit. **Shift + Enter** inserts a plain line break. **Tab / Shift + Tab** indent or outdent one or more lines. Narrow screens have indent controls below the editor. The view reads the vault’s tab and indentation preferences when opened.
+
+For Live Preview and editor extensions, enable **Settings → Daily Folio → 使用原生编辑器**. Existing sections open in a native Obsidian tab with the cursor at the end of the section and Obsidian handles saving. New notes, missing sections and local drafts still open inline.
+
 While editing, type `[[` to find vault notes, aliases, and attachments. Use the arrow keys to select a result, then press <kbd>Enter</kbd> or <kbd>Tab</kbd> to insert the wikilink. Type `[[Note#` for headings or `[[Note#^` for existing block IDs.
 
 The badge on Insights counts overdue tasks. Daily Folio recognizes 📅 YYYY-MM-DD and [due:: YYYY-MM-DD] and lists the longest overdue first. Reminders appear inside the plugin starting the day after the deadline in local time. Narrow screens use a two-row toolbar, full-width entries, and single-column collage.

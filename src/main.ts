@@ -44,6 +44,7 @@ const defaults = {
   sourceReviewed: false,
   theme: "mist",
   startup: false,
+  nativeEditor: false,
   template: "",
   prompt: "",
   focus: false,
@@ -514,6 +515,18 @@ class Settings extends PluginSettingTab {
         setting.addToggle((t) =>
           t.setValue(p.opts.startup).onChange((v) => {
             p.opts.startup = v;
+            p.save();
+          }),
+        );
+      },
+    });
+    journal.push({
+      name: "使用原生编辑器",
+      desc: "点已有日记的栏目时，在 Obsidian 编辑器中打开原文。未创建的日记、缺少的栏目和本机草稿仍在拾日内编辑。",
+      render: (setting) => {
+        setting.addToggle((t) =>
+          t.setValue(p.opts.nativeEditor).onChange((v) => {
+            p.opts.nativeEditor = v;
             p.save();
           }),
         );

@@ -2,6 +2,7 @@ import {
   ItemView,
   Component,
   MarkdownRenderer,
+  MarkdownView,
   WorkspaceLeaf,
   setIcon,
   Menu,
@@ -20,6 +21,7 @@ import { coverOf, imagePath } from "./covers";
 import { pendingTasks } from "./deadlines";
 import { JournalSearch } from "./journal-search";
 import { openTodoComposer } from "./todo";
+import { editHistory, indentation, markdownInput } from "./markdown-input";
 import { wikiSuggest } from "./wiki-suggest";
 import type DailyFolio from "./main";
 import {
@@ -117,7 +119,11 @@ export class Folio extends ItemView {
   getIcon() {
     return "calendar-heart";
   }
+  private indent = { unit: "\t", width: 4 };
   async onOpen() {
+    void indentation(this.app.vault).then((options) => {
+      this.indent = options;
+    });
     const c = this.contentEl;
     c.empty();
     c.addClass("df");
@@ -942,6 +948,7 @@ export class Folio extends ItemView {
     try {
       const base =
         file instanceof TFile ? await this.app.vault.read(file) : null;
+      const indent = this.indent;
       if (
         !this.ready ||
         config !== this.config ||
@@ -950,8 +957,8 @@ export class Folio extends ItemView {
         !this.data.includes(d)
       )
         return;
-      const initial =
-        base === null ? "" : editable(base, i, names)?.value || "";
+      const section = base === null ? null : editable(base, i, names);
+      const initial = section?.value ?? "";
       const legacy = "daily-folio-inline:" + path + ":" + i;
       const readDraft = (key: string) => {
         const value: unknown = this.app.loadLocalStorage(key);
@@ -972,6 +979,37 @@ export class Folio extends ItemView {
       }
       const saved = readDraft(draft);
       this.endEdit();
+      if (
+        this.p.opts.nativeEditor &&
+        file instanceof TFile &&
+        section &&
+        !saved
+      ) {
+        this.update();
+        const leaf = this.app.workspace.getLeaf("tab");
+        await leaf.openFile(file, { active: true, state: { mode: "source" } });
+        if (
+          leaf.view instanceof MarkdownView &&
+          leaf.view.file?.path === path
+        ) {
+          const editor = leaf.view.editor;
+          const raw = editor.getValue();
+          const current = editable(raw, i, names);
+          if (current) {
+            const offset =
+              !current.value &&
+              current.end < raw.length &&
+              raw.slice(0, current.end).endsWith("\n\n")
+                ? current.end - 1
+                : current.end;
+            const pos = editor.offsetToPos(offset);
+            editor.setCursor(pos);
+            editor.scrollIntoView({ from: pos, to: pos }, true);
+          }
+          editor.focus();
+        }
+        return;
+      }
 
       const el = this.canvas.createDiv({ cls: "df-entry df-edit" });
       const head = el.createDiv({ cls: "df-head" });
@@ -985,7 +1023,9 @@ export class Folio extends ItemView {
           ? this.p.opts.prompt
           : "在这里写下 Markdown…",
       });
-      const hint = el.createEl("small", {
+      area.style.tabSize = String(indent.width);
+      const footer = el.createDiv({ cls: "df-editor-footer" });
+      const hint = footer.createEl("small", {
         text: this.phone
           ? "点保存写入日记，取消会丢弃草稿"
           : "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
@@ -1079,20 +1119,42 @@ export class Folio extends ItemView {
       );
       save.disabled = !!conflict;
       area.readOnly = !!conflict;
-      const remember = () =>
+      const history = editHistory(area, () =>
         this.app.saveLocalStorage(
           draft,
           area.value === initial ? null : { initial, text: area.value },
-        );
+        ),
+      );
+      const remember = () => history.record();
       const links = wikiSuggest(this.app, area, path, remember);
+      const markdown = markdownInput(area, indent, history, links.close);
       let composing = false;
+      if (this.phone && !conflict) {
+        for (const back of [true, false]) {
+          const control = button(
+            footer,
+            back ? "减少缩进" : "增加缩进",
+            () => {
+              if (composing || area.disabled || area.readOnly) return;
+              area.focus({ preventScroll: true });
+              markdown.shiftIndent(back);
+            },
+            back ? "indent-decrease" : "indent-increase",
+          );
+          control.onpointerdown = (event) => event.preventDefault();
+        }
+      }
+      area.addEventListener("beforeinput", (event) => {
+        if (!composing) markdown.beforeinput(event);
+      });
       area.oninput = (event) => {
-        remember();
-        if (!composing && !(event as InputEvent | undefined)?.isComposing)
-          links.update();
+        if (composing || (event as InputEvent | undefined)?.isComposing) return;
+        history.record((event as InputEvent | undefined)?.inputType);
+        links.update();
       };
       area.addEventListener("compositionstart", () => {
         composing = true;
+        history.before();
         links.close();
       });
       area.addEventListener("compositionend", () => {
@@ -1121,7 +1183,9 @@ export class Folio extends ItemView {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
           save.click();
+          return;
         }
+        markdown.keydown(e);
       };
       this.paint();
       area.focus({ preventScroll: true });

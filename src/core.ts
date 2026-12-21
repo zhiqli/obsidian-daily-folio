@@ -216,7 +216,7 @@ export function append(
     (before && !before.endsWith("\n") ? nl : "") +
     (!targets.length ? nl + headings[section] + nl : "") +
     nl +
-    input.trim().replace(/\r?\n/g, nl) +
+    input.replace(/^\n+|\n+$/g, "").replace(/\r?\n/g, nl) +
     nl +
     nl +
     raw.slice(stop ?? raw.length)

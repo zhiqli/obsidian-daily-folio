@@ -224,7 +224,7 @@ function append(raw, section, input, names = defaults) {
   const nl = raw.includes("\r\n") ? "\r\n" : "\n";
   const stop = targets.length ? lines.find((l) => l.heading && l.index > targets[0].index)?.index : void 0;
   const before = raw.slice(0, stop ?? raw.length);
-  return before + (before && !before.endsWith("\n") ? nl : "") + (!targets.length ? nl + headings[section] + nl : "") + nl + input.trim().replace(/\r?\n/g, nl) + nl + nl + raw.slice(stop ?? raw.length);
+  return before + (before && !before.endsWith("\n") ? nl : "") + (!targets.length ? nl + headings[section] + nl : "") + nl + input.replace(/^\n+|\n+$/g, "").replace(/\r?\n/g, nl) + nl + nl + raw.slice(stop ?? raw.length);
 }
 function completeTodo(raw, todo, toggle) {
   const current = summarize(raw).todos.find((t) => t.offset === todo.offset);
@@ -233,11 +233,11 @@ function completeTodo(raw, todo, toggle) {
   if (!toggle)
     return raw.slice(0, todo.offset) + "x" + raw.slice(todo.offset + 1);
   const start = raw.lastIndexOf("\n", todo.offset) + 1;
-  const newline = raw.indexOf("\n", todo.offset);
-  const end = newline < 0 ? raw.length : newline - Number(raw[newline - 1] === "\r");
+  const newline2 = raw.indexOf("\n", todo.offset);
+  const end = newline2 < 0 ? raw.length : newline2 - Number(raw[newline2 - 1] === "\r");
   const updated = toggle(raw.slice(start, end));
   if (!updated)
-    return raw.slice(0, start) + raw.slice(newline < 0 ? end : newline + 1);
+    return raw.slice(0, start) + raw.slice(newline2 < 0 ? end : newline2 + 1);
   const eol = raw.includes("\r\n") ? "\r\n" : "\n";
   return raw.slice(0, start) + updated.replace(/\r?\n/g, eol) + raw.slice(end);
 }
@@ -972,9 +972,9 @@ function openTodoComposer(app, { date, theme, sections, write }) {
   ]);
   const [due, dueLabel] = taskDates[0];
   input(basics, due, dueLabel, "date");
-  const marker = input(basics, "marker", "\u72B6\u6001\u5B57\u7B26", "text", "\u4F8B\u5982 >");
-  marker.setAttribute("maxlength", "1");
-  marker.parentElement.hidden = true;
+  const marker2 = input(basics, "marker", "\u72B6\u6001\u5B57\u7B26", "text", "\u4F8B\u5982 >");
+  marker2.setAttribute("maxlength", "1");
+  marker2.parentElement.hidden = true;
   const more = form.createEl("details", { cls: "df-compose-more" });
   more.createEl("summary", { text: "\u66F4\u591A\u8BBE\u7F6E" });
   const optional = more.createDiv({ cls: "df-compose-grid" });
@@ -1033,7 +1033,7 @@ function openTodoComposer(app, { date, theme, sections, write }) {
       }
     };
   status.onchange = () => {
-    marker.parentElement.hidden = status.value !== "custom";
+    marker2.parentElement.hidden = status.value !== "custom";
   };
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -1056,6 +1056,207 @@ function openTodoComposer(app, { date, theme, sections, write }) {
   modal.open();
   title.focus();
   return modal;
+}
+
+// src/markdown-input.ts
+async function indentation(vault) {
+  try {
+    const raw = JSON.parse(
+      await vault.adapter.read(vault.configDir + "/app.json")
+    );
+    if (raw && typeof raw === "object") {
+      const width = "tabSize" in raw && typeof raw.tabSize === "number" && Number.isInteger(raw.tabSize) && raw.tabSize >= 1 && raw.tabSize <= 16 ? raw.tabSize : 4;
+      return {
+        width,
+        unit: "useTab" in raw && raw.useTab === false ? " ".repeat(width) : "	"
+      };
+    }
+  } catch {
+  }
+  return { width: 4, unit: "	" };
+}
+function replace(from, to, text, start = from + text.length, end = start) {
+  return { from, to, text, start, end };
+}
+function inFence(text) {
+  let fence = "";
+  for (const match of text.matchAll(
+    /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})(.*)$/gm
+  )) {
+    if (!fence) fence = match[1];
+    else if (match[1].startsWith(fence) && !match[2].trim()) fence = "";
+  }
+  return !!fence;
+}
+var marker = /^([ \t]*(?:>[ \t]*)*)([-+*]|(\d{1,9})[.)])([ \t]+)(?:\[([^\]\n])\]([ \t]+))?/;
+function lineStart(value, at) {
+  return at === 0 ? 0 : value.lastIndexOf("\n", at - 1) + 1;
+}
+function lineEnd(value, at) {
+  const end = value.indexOf("\n", at);
+  return end < 0 ? value.length : end;
+}
+function newline(value, start, end) {
+  const from = lineStart(value, start);
+  const left = value.slice(from, start);
+  const spaces = /^[ \t]*/.exec(left)?.[0] ?? "";
+  const prefix = /^[ \t]*(?:>[ \t]*)*/.exec(left)?.[0] ?? "";
+  const item = marker.exec(left);
+  const quoted = prefix.includes(">");
+  if (!item && !quoted && !spaces) return;
+  const code = inFence(value.slice(0, from));
+  if (code) return replace(start, end, "\n" + (quoted ? prefix : spaces));
+  const last = lineEnd(value, end);
+  const empty = (length) => !left.slice(length).trim() && !value.slice(end, last).trim();
+  if (item) {
+    const [, indent2, bullet, number, gap, task, taskGap] = item;
+    if (empty(item[0].length)) return replace(from, last, quoted ? indent2 : "");
+    const next = number ? String(Number(number) + 1).padStart(number.length, "0") + bullet.slice(-1) : bullet;
+    return replace(
+      start,
+      end,
+      "\n" + indent2 + next + gap + (task === void 0 ? "" : "[ ]" + taskGap)
+    );
+  }
+  if (quoted && empty(prefix.length))
+    return replace(from, last, prefix.slice(0, prefix.lastIndexOf(">")));
+  return replace(start, end, "\n" + prefix);
+}
+function indent(value, start, end, back, unit, width) {
+  const from = lineStart(value, start);
+  const to = lineEnd(
+    value,
+    end > start && value[end - 1] === "\n" ? end - 1 : end
+  );
+  const block = value.slice(from, to);
+  if (!back && start === end && !marker.test(block) && value.slice(from, start).trim())
+    return replace(start, end, unit);
+  let offset = from, a = start, b = end;
+  const text = block.split("\n").map((line) => {
+    const quote = /^(?:[ \t]*>[ \t]?)+/.exec(line)?.[0] ?? "";
+    const body = line.slice(quote.length);
+    const at = offset + quote.length;
+    offset += line.length + 1;
+    const remove = back ? body.startsWith("	") ? 1 : Math.min(width, /^ */.exec(body)?.[0].length ?? 0) : 0;
+    const add = back ? "" : unit;
+    const delta = (pos) => pos < at ? 0 : add.length - Math.min(remove, pos - at);
+    a += delta(start);
+    b += delta(end);
+    return quote + add + body.slice(remove);
+  }).join("\n");
+  return replace(from, to, text, a, b);
+}
+function editHistory(area, save) {
+  const snapshot = () => ({
+    value: area.value,
+    start: area.selectionStart,
+    end: area.selectionEnd
+  });
+  let current = snapshot();
+  const undo = [], redo = [];
+  let lastTime = 0, lastType = "";
+  const before = () => {
+    if (current.value === area.value) current = snapshot();
+  };
+  const record = (type = "") => {
+    if (current.value !== area.value) {
+      const now = Date.now();
+      const combine = type === lastType && [
+        "insertText",
+        "deleteContentBackward",
+        "deleteContentForward"
+      ].includes(type) && now - lastTime < 650 && current.start === current.end && current.start === previousEnd;
+      if (!combine) undo.push(current);
+      current = snapshot();
+      previousEnd = current.end;
+      lastTime = now;
+      lastType = type;
+      redo.length = 0;
+      const max = Math.min(
+        100,
+        Math.max(2, Math.floor(2e6 / Math.max(1, current.value.length)))
+      );
+      if (undo.length > max) undo.splice(0, undo.length - max);
+    }
+    save();
+  };
+  let previousEnd = current.end;
+  const restore = (forward) => {
+    const target = (forward ? redo : undo).pop();
+    if (!target) return;
+    (forward ? undo : redo).push(snapshot());
+    current = target;
+    lastType = "";
+    area.value = current.value;
+    area.setSelectionRange(current.start, current.end);
+    save();
+  };
+  return { before, record, restore };
+}
+function markdownInput(area, options, history, close) {
+  const run = (event, change) => {
+    if (!change || event && !event.cancelable || area.disabled || area.readOnly)
+      return;
+    event?.preventDefault();
+    event?.stopPropagation();
+    const { from, to, text, start, end } = change;
+    if (area.value.slice(from, to) === text) return;
+    history.before();
+    const direction = area.selectionDirection;
+    area.setRangeText(text, from, to, "end");
+    area.setSelectionRange(start, end, direction);
+    history.record();
+    close();
+  };
+  const restore = (event, forward) => {
+    if (!event.cancelable || area.disabled || area.readOnly) return;
+    event.preventDefault();
+    event.stopPropagation();
+    history.restore(forward);
+    close();
+  };
+  const shiftIndent = (back, event = null) => run(
+    event,
+    indent(
+      area.value,
+      area.selectionStart,
+      area.selectionEnd,
+      back,
+      options.unit,
+      options.width
+    )
+  );
+  return {
+    shiftIndent,
+    beforeinput(event) {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.inputType === "historyUndo" || event.inputType === "historyRedo")
+        return restore(event, event.inputType === "historyRedo");
+      history.before();
+      if (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph")
+        run(event, newline(area.value, area.selectionStart, area.selectionEnd));
+    },
+    keydown(event) {
+      if (event.altKey || event.isComposing || event.defaultPrevented) return;
+      const { value, selectionStart: a, selectionEnd: b } = area;
+      if (event.ctrlKey || event.metaKey) {
+        const key = event.key.toLowerCase();
+        if (key === "z" || event.ctrlKey && key === "y")
+          return restore(event, event.shiftKey || key === "y");
+        if (event.shiftKey || key !== "b" && key !== "i") return;
+        const mark = key === "b" ? "**" : "*";
+        const n = mark.length;
+        const selected = value.slice(a, b);
+        if (a >= n && value.slice(a - n, a) === mark && value.slice(b, b + n) === mark)
+          run(event, replace(a - n, b + n, selected, a - n, b - n));
+        else run(event, replace(a, b, mark + selected + mark, a + n, b + n));
+      } else if (event.key === "Tab") shiftIndent(event.shiftKey, event);
+      else if (event.key === "Enter") {
+        if (event.shiftKey) run(event, replace(a, b, "\n"));
+        else run(event, newline(value, a, b));
+      }
+    }
+  };
 }
 
 // src/wiki-suggest.ts
@@ -1250,6 +1451,7 @@ var Folio = class extends import_obsidian5.ItemView {
     this.ready = false;
     this.target = "";
     this.lastDay = day();
+    this.indent = { unit: "	", width: 4 };
     this.todoPage = 0;
     this.taskDay = "";
     this.pendingEdit = 0;
@@ -1277,6 +1479,9 @@ var Folio = class extends import_obsidian5.ItemView {
     return "calendar-heart";
   }
   async onOpen() {
+    void indentation(this.app.vault).then((options) => {
+      this.indent = options;
+    });
     const c = this.contentEl;
     c.empty();
     c.addClass("df");
@@ -1989,9 +2194,11 @@ var Folio = class extends import_obsidian5.ItemView {
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
       const base = file instanceof import_obsidian5.TFile ? await this.app.vault.read(file) : null;
+      const indent2 = this.indent;
       if (!this.ready || config !== this.config || token !== this.pendingEdit || this.mode || !this.data.includes(d))
         return;
-      const initial = base === null ? "" : editable(base, i, names)?.value || "";
+      const section = base === null ? null : editable(base, i, names);
+      const initial = section?.value ?? "";
       const legacy = "daily-folio-inline:" + path + ":" + i;
       const readDraft = (key) => {
         const value = this.app.loadLocalStorage(key);
@@ -2005,6 +2212,24 @@ var Folio = class extends import_obsidian5.ItemView {
       }
       const saved = readDraft(draft);
       this.endEdit();
+      if (this.p.opts.nativeEditor && file instanceof import_obsidian5.TFile && section && !saved) {
+        this.update();
+        const leaf = this.app.workspace.getLeaf("tab");
+        await leaf.openFile(file, { active: true, state: { mode: "source" } });
+        if (leaf.view instanceof import_obsidian5.MarkdownView && leaf.view.file?.path === path) {
+          const editor = leaf.view.editor;
+          const raw = editor.getValue();
+          const current = editable(raw, i, names);
+          if (current) {
+            const offset = !current.value && current.end < raw.length && raw.slice(0, current.end).endsWith("\n\n") ? current.end - 1 : current.end;
+            const pos = editor.offsetToPos(offset);
+            editor.setCursor(pos);
+            editor.scrollIntoView({ from: pos, to: pos }, true);
+          }
+          editor.focus();
+        }
+        return;
+      }
       const el = this.canvas.createDiv({ cls: "df-entry df-edit" });
       const head = el.createDiv({ cls: "df-head" });
       head.createEl("b", {
@@ -2015,7 +2240,9 @@ var Folio = class extends import_obsidian5.ItemView {
         cls: "df-inline",
         placeholder: this.p.opts.prompt ? this.p.opts.prompt : "\u5728\u8FD9\u91CC\u5199\u4E0B Markdown\u2026"
       });
-      const hint = el.createEl("small", {
+      area.style.tabSize = String(indent2.width);
+      const footer = el.createDiv({ cls: "df-editor-footer" });
+      const hint = footer.createEl("small", {
         text: this.phone ? "\u70B9\u4FDD\u5B58\u5199\u5165\u65E5\u8BB0\uFF0C\u53D6\u6D88\u4F1A\u4E22\u5F03\u8349\u7A3F" : "\u2318 / Ctrl + Enter \u4FDD\u5B58 \xB7 Esc \u6536\u8D77\u5E76\u4FDD\u7559\u8349\u7A3F"
       });
       const conflict = saved && saved.initial !== initial;
@@ -2098,19 +2325,43 @@ var Folio = class extends import_obsidian5.ItemView {
       );
       save.disabled = !!conflict;
       area.readOnly = !!conflict;
-      const remember = () => this.app.saveLocalStorage(
-        draft,
-        area.value === initial ? null : { initial, text: area.value }
+      const history = editHistory(
+        area,
+        () => this.app.saveLocalStorage(
+          draft,
+          area.value === initial ? null : { initial, text: area.value }
+        )
       );
+      const remember = () => history.record();
       const links = wikiSuggest(this.app, area, path, remember);
+      const markdown = markdownInput(area, indent2, history, links.close);
       let composing = false;
+      if (this.phone && !conflict) {
+        for (const back of [true, false]) {
+          const control = button(
+            footer,
+            back ? "\u51CF\u5C11\u7F29\u8FDB" : "\u589E\u52A0\u7F29\u8FDB",
+            () => {
+              if (composing || area.disabled || area.readOnly) return;
+              area.focus({ preventScroll: true });
+              markdown.shiftIndent(back);
+            },
+            back ? "indent-decrease" : "indent-increase"
+          );
+          control.onpointerdown = (event) => event.preventDefault();
+        }
+      }
+      area.addEventListener("beforeinput", (event) => {
+        if (!composing) markdown.beforeinput(event);
+      });
       area.oninput = (event) => {
-        remember();
-        if (!composing && !event?.isComposing)
-          links.update();
+        if (composing || event?.isComposing) return;
+        history.record(event?.inputType);
+        links.update();
       };
       area.addEventListener("compositionstart", () => {
         composing = true;
+        history.before();
         links.close();
       });
       area.addEventListener("compositionend", () => {
@@ -2136,7 +2387,9 @@ var Folio = class extends import_obsidian5.ItemView {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
           save.click();
+          return;
         }
+        markdown.keydown(e);
       };
       this.paint();
       area.focus({ preventScroll: true });
@@ -2751,6 +3004,7 @@ var defaults2 = {
   sourceReviewed: false,
   theme: "mist",
   startup: false,
+  nativeEditor: false,
   template: "",
   prompt: "",
   focus: false
@@ -3023,7 +3277,7 @@ var DailyFolio = class extends import_obsidian8.Plugin {
       this.writing.delete(path);
     }
   }
-  async write(d, i, text, folder, base, replace = false, expectedPath) {
+  async write(d, i, text, folder, base, replace2 = false, expectedPath) {
     if (!valid(d) || !text.trim() || folder !== this.opts.folder)
       throw Error("\u8BF7\u68C0\u67E5\u65E5\u671F\u3001\u76EE\u5F55\u548C\u5185\u5BB9");
     const path = this.path(d);
@@ -3044,7 +3298,7 @@ var DailyFolio = class extends import_obsidian8.Plugin {
           check();
           if (raw !== base)
             throw Error("\u539F\u6587\u5DF2\u53D8\u5316\u3002\u8349\u7A3F\u5DF2\u4FDD\u7559\uFF0C\u8BF7\u5148\u6838\u5BF9\u539F\u6587\u518D\u91CD\u65B0\u6253\u5F00\u8349\u7A3F\u3002");
-          return written = replace ? replacePart(raw, i, text, sections) : append(raw, i, text, sections);
+          return written = replace2 ? replacePart(raw, i, text, sections) : append(raw, i, text, sections);
         });
       } else {
         if (f || base !== null) throw Error("\u6587\u4EF6\u72B6\u6001\u5DF2\u6539\u53D8\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
@@ -3163,6 +3417,18 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
         setting.addToggle(
           (t) => t.setValue(p.opts.startup).onChange((v) => {
             p.opts.startup = v;
+            p.save();
+          })
+        );
+      }
+    });
+    journal.push({
+      name: "\u4F7F\u7528\u539F\u751F\u7F16\u8F91\u5668",
+      desc: "\u70B9\u5DF2\u6709\u65E5\u8BB0\u7684\u680F\u76EE\u65F6\uFF0C\u5728 Obsidian \u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u539F\u6587\u3002\u672A\u521B\u5EFA\u7684\u65E5\u8BB0\u3001\u7F3A\u5C11\u7684\u680F\u76EE\u548C\u672C\u673A\u8349\u7A3F\u4ECD\u5728\u62FE\u65E5\u5185\u7F16\u8F91\u3002",
+      render: (setting) => {
+        setting.addToggle(
+          (t) => t.setValue(p.opts.nativeEditor).onChange((v) => {
+            p.opts.nativeEditor = v;
             p.save();
           })
         );
