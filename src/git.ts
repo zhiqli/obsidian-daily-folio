@@ -36,6 +36,7 @@ export function createGit(
       const env = {
         ...process.env,
         GIT_TERMINAL_PROMPT: "0",
+        LC_MESSAGES: "C",
         ...(index ? { GIT_INDEX_FILE: index } : {}),
       };
       const child = execFile(
@@ -48,14 +49,50 @@ export function createGit(
           timeout: timeout * 1000,
           maxBuffer: 110 * 1024 * 1024,
         },
-        (error, out) => {
-          if (error)
-            reject(
-              error.killed
-                ? new Timeout()
-                : Error("Git " + args[0] + " 失败，请检查仓库、权限和网络"),
-            );
-          else resolve(new Uint8Array(out));
+        (error, out, stderr) => {
+          // Git returns 1 without a diagnostic for an absent config key.
+          if (
+            error?.code === 1 &&
+            args[0] === "config" &&
+            args[1] === "--get-all" &&
+            !stderr.length
+          ) {
+            resolve(new Uint8Array());
+            return;
+          }
+          if (error) {
+            const diagnostic = decode(new Uint8Array(stderr));
+            let message =
+              "Git " + args[0] + " 失败（" + String(error.code) + "）";
+            if (error.code === "ENOENT")
+              message =
+                "未找到系统 Git 或笔记库路径，请检查 Git 安装和 Obsidian 的 PATH";
+            else if (/dubious ownership/i.test(diagnostic))
+              message = "Git 拒绝访问，请核对笔记库目录的所有者";
+            else if (
+              /bad config|invalid config/i.test(diagnostic) ||
+              args[0] === "config"
+            )
+              message = "无法读取 Git 配置，请检查配置文件格式和访问权限";
+            else if (args[0] === "symbolic-ref" && error.code === 1)
+              message = "当前处于分离 HEAD，请先切换到要同步的分支";
+            else if (/couldn't find remote ref/i.test(diagnostic))
+              message = "远端没有同名分支，请先用 Git 推送或切换分支";
+            else if (
+              /permission denied|authentication failed|could not read username/i.test(
+                diagnostic,
+              )
+            )
+              message += "，请检查本机 Git 凭据或 SSH 密钥";
+            else if (
+              /connection closed|connection reset|could not resolve|timed out|failed to connect/i.test(
+                diagnostic,
+              )
+            )
+              message += "，请检查网络和代理连接";
+
+            reject(error.killed ? new Timeout() : Error(message));
+          } else resolve(new Uint8Array(out));
         },
       );
       child.stdin?.on("error", () => {}).end(input);
@@ -64,25 +101,37 @@ export function createGit(
   async function git(cwd: string, ...args: string[]) {
     return decode(await run(cwd, args)).trimEnd();
   }
-  async function identity(root: string): Promise<Repo> {
+  async function identity(root: string): Promise<Repo & { inferred: boolean }> {
     const g = (...args: string[]) => git(root, ...args);
     if (await g("rev-parse", "--show-prefix"))
       throw Error("仅支持库根目录仓库");
-    const branch = await g("symbolic-ref", "--short", "HEAD");
-    const remote = await g("config", "--get", "branch." + branch + ".remote");
-    if (!remote || remote.startsWith("-") || remote === ".")
-      throw Error("请配置远端");
+    const ref = await g("symbolic-ref", "--quiet", "HEAD");
+    if (!ref.startsWith("refs/heads/")) throw Error("请切换到本地分支");
+    const branch = ref.slice("refs/heads/".length);
+    const remotes = (await g("remote")).split(/\r?\n/).filter(Boolean);
+    if (!remotes.length)
+      throw Error("当前仓库尚未添加远端，请先用 Git 添加 GitHub 远端");
     if (
-      (await g("rev-parse", "--abbrev-ref", "@{u}")) !==
-      remote + "/" + branch
+      !(await g("for-each-ref", "--format=%(refname)", ref))
+        .split("\n")
+        .includes(ref)
     )
-      throw Error("需要同名上游分支");
+      throw Error("当前分支还没有提交，请先完成首次提交");
+    const key = "branch." + branch;
+    const configured = await g("config", "--get-all", key + ".remote");
+    const merge = await g("config", "--get-all", key + ".merge");
+    if (!configured && remotes.length !== 1)
+      throw Error("仓库有多个远端，请先为当前分支设置同名上游");
+    const remote = configured || remotes[0];
+    if (!remotes.includes(remote) || remote.startsWith("-") || remote === ".")
+      throw Error("当前分支的远端无效，请重新设置上游");
+    if (merge && merge !== ref) throw Error("需要同名上游分支");
     const url = await g("remote", "get-url", "--push", "--all", remote);
     if (url.includes("\n") || url !== (await g("remote", "get-url", remote)))
       throw Error("需要唯一且一致的同步地址");
     if (/:\/\/[^/]*@/.test(url) && !url.startsWith("ssh://git@"))
       throw Error("请从远端地址移除内嵌凭据");
-    return { branch, remote, url };
+    return { branch, remote, url, inferred: !configured || !merge };
   }
   function repository(root: string, repo: Repo): Remote {
     const g = (...args: string[]) => git(root, ...args);
@@ -135,8 +184,17 @@ export function createGit(
         gitDir = await g("rev-parse", "--absolute-git-dir");
         localHead = await g("rev-parse", "HEAD");
         await guard();
-        await g("fetch", "--no-tags", repo.remote);
-        const head = await g("rev-parse", "@{u}");
+        // Fetch the exact branch even without @{u}. A deleted branch must not
+        // silently fall back to an old remote-tracking ref.
+        const tracking = "refs/remotes/" + repo.remote + "/" + repo.branch;
+        await g(
+          "fetch",
+          "--no-tags",
+          "--refmap=",
+          repo.remote,
+          "refs/heads/" + repo.branch + ":" + tracking,
+        );
+        const head = await g("rev-parse", "--verify", tracking);
         if (
           localHead !== head &&
           (await g("merge-base", localHead, head)) !== localHead
@@ -228,7 +286,7 @@ export function createGit(
           try {
             if (
               (await g("diff", "--cached", "--name-only", "-z")) ||
-              (await g("symbolic-ref", "--short", "HEAD")) !== repo.branch
+              (await g("symbolic-ref", "HEAD")) !== "refs/heads/" + repo.branch
             )
               throw Error("暂存或分支已变更");
             await g("update-ref", "refs/heads/" + repo.branch, head, localHead);

@@ -267,6 +267,7 @@ async function run(method, t) {
     fake.Platform.isDesktopApp = fake.Platform.isDesktop = method === "git";
     fake.Platform.isMobile = method === "mobile-git";
     assert.equal(p.sync.canGit, method === "git");
+    let workspace;
     if (method === "git") {
       fake.FileSystemAdapter = class {
         getBasePath() {
@@ -277,8 +278,25 @@ async function run(method, t) {
         p.app.vault.adapter,
         fake.FileSystemAdapter.prototype,
       );
-      const { git, root } = await p.sync.desktop(p.sync.c, () => {});
-      assert.match(await git.git(root, "--version"), /^git version /);
+      const { git } = await p.sync.desktop(p.sync.c, () => {});
+      const dir = fs.mkdtempSync(
+        require("node:path").join(require("node:os").tmpdir(), "folio-ui-"),
+      );
+      const g = (...args) => git.git(dir, ...args);
+      await g("init", "-b", "master");
+      await g(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      );
+      workspace = { g, identity: () => git.identity(dir) };
     }
     disk.set(".git", "gitdir: example");
     let attempts = 0;
@@ -290,12 +308,8 @@ async function run(method, t) {
         }),
         safePath: async () => {},
         identity: async () => {
-          if (++attempts === 1) throw Error("请配置远端");
-          return {
-            remote: "origin",
-            branch: "master",
-            url: "git@github.com:owner/notes.git",
-          };
+          attempts++;
+          return workspace.identity();
         },
       },
     });
@@ -304,10 +318,18 @@ async function run(method, t) {
     assert(!doc.querySelector('[aria-label="同步引擎"]'));
     assert(!find("使用 GitHub 登录"));
     if (p.sync.canGit) {
+      await wait(() => find("重新检测"));
+      assert(doc.body.textContent.includes("尚未添加远端"));
+      await workspace.g(
+        "remote",
+        "add",
+        "origin",
+        "git@github.com:owner/notes.git",
+      );
       await click("重新检测");
       await wait(() => find("确认同步"));
       assert(doc.body.textContent.includes("owner/notes"));
-      assert(doc.body.textContent.includes("origin/master"));
+      assert(doc.body.textContent.includes("同名远端分支 · origin/master"));
       assert.equal(attempts, 2);
     } else {
       assert(doc.body.textContent.includes("移动端无法调用系统 Git"));

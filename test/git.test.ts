@@ -188,3 +188,45 @@ test("two actual working trees sync independent edits and preserve unresolved co
   await symlink(a, join(b, "linked"));
   await assert.rejects(client.safePath(b, "linked/future.md"), /符号链接/);
 });
+
+test("untracked branch uses its only same-name remote without changing Git config", async () => {
+  const root = await mkdtemp(join(tmpdir(), "folio-upstream-"));
+  const remote = join(root, "remote"),
+    local = join(root, "vault");
+  await git(root, "init", "--bare", "-b", "main", remote);
+  await git(root, "init", "-b", "main", local);
+  const g = (...args: string[]) => git(local, ...args);
+  await g("config", "user.name", "Test");
+  await g("config", "user.email", "test@example.invalid");
+  await g("config", "commit.gpgsign", "false");
+  await g("commit", "--allow-empty", "-m", "initial");
+  await g("remote", "add", "origin", remote);
+  await g("-c", "push.autoSetupRemote=false", "push", "origin", "main");
+  const config = await readFile(join(local, ".git/config"), "utf8");
+  const repo = await identity(local);
+  assert.equal(repo.remote, "origin");
+  const driver = client.repository(local, repo);
+  const snap = (await driver.snapshot())!;
+  assert.equal(snap.head, await g("rev-parse", "HEAD"));
+  const bytes = encode("ok");
+  const next = await driver.publish(
+    snap.head,
+    new Map([["note.md", await blobId(bytes)]]),
+    async () => bytes,
+    "test",
+  );
+  await writeFile(join(local, "note.md"), bytes);
+  await driver.finish!(next);
+  assert.equal(await git(remote, "show", "main:note.md"), "ok");
+  assert.equal(await readFile(join(local, ".git/config"), "utf8"), config);
+  await git(remote, "update-ref", "-d", "refs/heads/main");
+  await assert.rejects(driver.snapshot(), /远端没有同名分支/);
+  await g("remote", "add", "backup", remote);
+  await assert.rejects(identity(local), /多个远端/);
+  await g("branch", "--set-upstream-to=origin/main");
+  assert.equal((await identity(local)).remote, "origin");
+  await g("config", "branch.main.merge", "refs/heads/different");
+  await assert.rejects(identity(local), /同名/);
+  await g("checkout", "--detach");
+  await assert.rejects(identity(local), /分支/);
+});

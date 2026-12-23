@@ -241,14 +241,21 @@ export class SyncUI {
               info.url,
             );
           if (!match) throw Error("仅支持 GitHub 上游，请检查远端地址");
-          Object.assign(c, info, { repo: repoName(match[1]), secret: "" });
+          const { inferred, ...repo } = info;
+          Object.assign(c, repo, { repo: repoName(match[1]), secret: "" });
           body.empty();
           body.createEl("strong", { text: c.repo });
           body.createEl("small", {
-            text: "上游分支 · " + info.remote + "/" + c.branch,
+            text:
+              (inferred ? "同名远端分支 · " : "上游分支 · ") +
+              info.remote +
+              "/" +
+              c.branch,
           });
           body.createEl("p", {
-            text: "已识别当前工作区，使用本机 Git 凭据。请确认仓库的可见范围。",
+            text: inferred
+              ? "当前分支未完整配置上游。请核对同名远端分支，拾日不会修改 Git 配置。"
+              : "已识别当前工作区，使用本机 Git 凭据。请确认仓库的可见范围。",
           });
           await review(body.createDiv(), check);
         } catch (error) {

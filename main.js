@@ -614,6 +614,7 @@ function createGit(Platform3, timeout = 10, check = () => {
       const env = {
         ...process.env,
         GIT_TERMINAL_PROMPT: "0",
+        LC_MESSAGES: "C",
         ...index ? { GIT_INDEX_FILE: index } : {}
       };
       const child = execFile(
@@ -626,12 +627,34 @@ function createGit(Platform3, timeout = 10, check = () => {
           timeout: timeout * 1e3,
           maxBuffer: 110 * 1024 * 1024
         },
-        (error, out) => {
-          if (error)
-            reject(
-              error.killed ? new Timeout() : Error("Git " + args[0] + " \u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u4ED3\u5E93\u3001\u6743\u9650\u548C\u7F51\u7EDC")
-            );
-          else resolve(new Uint8Array(out));
+        (error, out, stderr) => {
+          if (error?.code === 1 && args[0] === "config" && args[1] === "--get-all" && !stderr.length) {
+            resolve(new Uint8Array());
+            return;
+          }
+          if (error) {
+            const diagnostic = decode(new Uint8Array(stderr));
+            let message = "Git " + args[0] + " \u5931\u8D25\uFF08" + String(error.code) + "\uFF09";
+            if (error.code === "ENOENT")
+              message = "\u672A\u627E\u5230\u7CFB\u7EDF Git \u6216\u7B14\u8BB0\u5E93\u8DEF\u5F84\uFF0C\u8BF7\u68C0\u67E5 Git \u5B89\u88C5\u548C Obsidian \u7684 PATH";
+            else if (/dubious ownership/i.test(diagnostic))
+              message = "Git \u62D2\u7EDD\u8BBF\u95EE\uFF0C\u8BF7\u6838\u5BF9\u7B14\u8BB0\u5E93\u76EE\u5F55\u7684\u6240\u6709\u8005";
+            else if (/bad config|invalid config/i.test(diagnostic) || args[0] === "config")
+              message = "\u65E0\u6CD5\u8BFB\u53D6 Git \u914D\u7F6E\uFF0C\u8BF7\u68C0\u67E5\u914D\u7F6E\u6587\u4EF6\u683C\u5F0F\u548C\u8BBF\u95EE\u6743\u9650";
+            else if (args[0] === "symbolic-ref" && error.code === 1)
+              message = "\u5F53\u524D\u5904\u4E8E\u5206\u79BB HEAD\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u8981\u540C\u6B65\u7684\u5206\u652F";
+            else if (/couldn't find remote ref/i.test(diagnostic))
+              message = "\u8FDC\u7AEF\u6CA1\u6709\u540C\u540D\u5206\u652F\uFF0C\u8BF7\u5148\u7528 Git \u63A8\u9001\u6216\u5207\u6362\u5206\u652F";
+            else if (/permission denied|authentication failed|could not read username/i.test(
+              diagnostic
+            ))
+              message += "\uFF0C\u8BF7\u68C0\u67E5\u672C\u673A Git \u51ED\u636E\u6216 SSH \u5BC6\u94A5";
+            else if (/connection closed|connection reset|could not resolve|timed out|failed to connect/i.test(
+              diagnostic
+            ))
+              message += "\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u548C\u4EE3\u7406\u8FDE\u63A5";
+            reject(error.killed ? new Timeout() : Error(message));
+          } else resolve(new Uint8Array(out));
         }
       );
       child.stdin?.on("error", () => {
@@ -645,18 +668,29 @@ function createGit(Platform3, timeout = 10, check = () => {
     const g = (...args) => git(root, ...args);
     if (await g("rev-parse", "--show-prefix"))
       throw Error("\u4EC5\u652F\u6301\u5E93\u6839\u76EE\u5F55\u4ED3\u5E93");
-    const branch = await g("symbolic-ref", "--short", "HEAD");
-    const remote = await g("config", "--get", "branch." + branch + ".remote");
-    if (!remote || remote.startsWith("-") || remote === ".")
-      throw Error("\u8BF7\u914D\u7F6E\u8FDC\u7AEF");
-    if (await g("rev-parse", "--abbrev-ref", "@{u}") !== remote + "/" + branch)
-      throw Error("\u9700\u8981\u540C\u540D\u4E0A\u6E38\u5206\u652F");
+    const ref = await g("symbolic-ref", "--quiet", "HEAD");
+    if (!ref.startsWith("refs/heads/")) throw Error("\u8BF7\u5207\u6362\u5230\u672C\u5730\u5206\u652F");
+    const branch = ref.slice("refs/heads/".length);
+    const remotes = (await g("remote")).split(/\r?\n/).filter(Boolean);
+    if (!remotes.length)
+      throw Error("\u5F53\u524D\u4ED3\u5E93\u5C1A\u672A\u6DFB\u52A0\u8FDC\u7AEF\uFF0C\u8BF7\u5148\u7528 Git \u6DFB\u52A0 GitHub \u8FDC\u7AEF");
+    if (!(await g("for-each-ref", "--format=%(refname)", ref)).split("\n").includes(ref))
+      throw Error("\u5F53\u524D\u5206\u652F\u8FD8\u6CA1\u6709\u63D0\u4EA4\uFF0C\u8BF7\u5148\u5B8C\u6210\u9996\u6B21\u63D0\u4EA4");
+    const key = "branch." + branch;
+    const configured = await g("config", "--get-all", key + ".remote");
+    const merge = await g("config", "--get-all", key + ".merge");
+    if (!configured && remotes.length !== 1)
+      throw Error("\u4ED3\u5E93\u6709\u591A\u4E2A\u8FDC\u7AEF\uFF0C\u8BF7\u5148\u4E3A\u5F53\u524D\u5206\u652F\u8BBE\u7F6E\u540C\u540D\u4E0A\u6E38");
+    const remote = configured || remotes[0];
+    if (!remotes.includes(remote) || remote.startsWith("-") || remote === ".")
+      throw Error("\u5F53\u524D\u5206\u652F\u7684\u8FDC\u7AEF\u65E0\u6548\uFF0C\u8BF7\u91CD\u65B0\u8BBE\u7F6E\u4E0A\u6E38");
+    if (merge && merge !== ref) throw Error("\u9700\u8981\u540C\u540D\u4E0A\u6E38\u5206\u652F");
     const url = await g("remote", "get-url", "--push", "--all", remote);
     if (url.includes("\n") || url !== await g("remote", "get-url", remote))
       throw Error("\u9700\u8981\u552F\u4E00\u4E14\u4E00\u81F4\u7684\u540C\u6B65\u5730\u5740");
     if (/:\/\/[^/]*@/.test(url) && !url.startsWith("ssh://git@"))
       throw Error("\u8BF7\u4ECE\u8FDC\u7AEF\u5730\u5740\u79FB\u9664\u5185\u5D4C\u51ED\u636E");
-    return { branch, remote, url };
+    return { branch, remote, url, inferred: !configured || !merge };
   }
   function repository(root, repo) {
     const g = (...args) => git(root, ...args);
@@ -701,8 +735,15 @@ function createGit(Platform3, timeout = 10, check = () => {
         gitDir = await g("rev-parse", "--absolute-git-dir");
         localHead = await g("rev-parse", "HEAD");
         await guard();
-        await g("fetch", "--no-tags", repo.remote);
-        const head = await g("rev-parse", "@{u}");
+        const tracking = "refs/remotes/" + repo.remote + "/" + repo.branch;
+        await g(
+          "fetch",
+          "--no-tags",
+          "--refmap=",
+          repo.remote,
+          "refs/heads/" + repo.branch + ":" + tracking
+        );
+        const head = await g("rev-parse", "--verify", tracking);
         if (localHead !== head && await g("merge-base", localHead, head) !== localHead)
           throw Error("\u5B58\u5728\u672C\u673A\u672A\u63A8\u9001\u63D0\u4EA4\u6216\u5206\u53C9\uFF0C\u8BF7\u5148\u7528 Git \u540C\u6B65");
         const readTree = async (revision) => {
@@ -775,7 +816,7 @@ function createGit(Platform3, timeout = 10, check = () => {
           const target = path.join(gitDir, "index"), lock = target + ".lock";
           await fs.copyFile(index, lock, fs.constants.COPYFILE_EXCL);
           try {
-            if (await g("diff", "--cached", "--name-only", "-z") || await g("symbolic-ref", "--short", "HEAD") !== repo.branch)
+            if (await g("diff", "--cached", "--name-only", "-z") || await g("symbolic-ref", "HEAD") !== "refs/heads/" + repo.branch)
               throw Error("\u6682\u5B58\u6216\u5206\u652F\u5DF2\u53D8\u66F4");
             await g("update-ref", "refs/heads/" + repo.branch, head, localHead);
             await fs.rename(lock, target);
@@ -5570,14 +5611,15 @@ var SyncUI = class {
             info.url
           );
           if (!match) throw Error("\u4EC5\u652F\u6301 GitHub \u4E0A\u6E38\uFF0C\u8BF7\u68C0\u67E5\u8FDC\u7AEF\u5730\u5740");
-          Object.assign(c, info, { repo: repoName(match[1]), secret: "" });
+          const { inferred, ...repo } = info;
+          Object.assign(c, repo, { repo: repoName(match[1]), secret: "" });
           body.empty();
           body.createEl("strong", { text: c.repo });
           body.createEl("small", {
-            text: "\u4E0A\u6E38\u5206\u652F \xB7 " + info.remote + "/" + c.branch
+            text: (inferred ? "\u540C\u540D\u8FDC\u7AEF\u5206\u652F \xB7 " : "\u4E0A\u6E38\u5206\u652F \xB7 ") + info.remote + "/" + c.branch
           });
           body.createEl("p", {
-            text: "\u5DF2\u8BC6\u522B\u5F53\u524D\u5DE5\u4F5C\u533A\uFF0C\u4F7F\u7528\u672C\u673A Git \u51ED\u636E\u3002\u8BF7\u786E\u8BA4\u4ED3\u5E93\u7684\u53EF\u89C1\u8303\u56F4\u3002"
+            text: inferred ? "\u5F53\u524D\u5206\u652F\u672A\u5B8C\u6574\u914D\u7F6E\u4E0A\u6E38\u3002\u8BF7\u6838\u5BF9\u540C\u540D\u8FDC\u7AEF\u5206\u652F\uFF0C\u62FE\u65E5\u4E0D\u4F1A\u4FEE\u6539 Git \u914D\u7F6E\u3002" : "\u5DF2\u8BC6\u522B\u5F53\u524D\u5DE5\u4F5C\u533A\uFF0C\u4F7F\u7528\u672C\u673A Git \u51ED\u636E\u3002\u8BF7\u786E\u8BA4\u4ED3\u5E93\u7684\u53EF\u89C1\u8303\u56F4\u3002"
           });
           await review(body.createDiv(), check);
         } catch (error) {
