@@ -45,17 +45,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.1
+            ## 拾日 0.8.2
 
-            - 修复桌面端从社区商店安装后，已有 Git 工作区的笔记库被提示更换笔记库的问题。
-            - 在桌面端配置同步时，拾日会识别库根目录的 .git，使用本机 Git 读取上游仓库和分支。请保留 .git，核对预览后再确认同步。
-            - 移动端无法调用系统 Git。没有 Git 工作区的笔记库仍可使用 GitHub API。
+            - 修复桌面端当前分支未设置上游时出现的 Git config 错误。
+            - 只有一个远端时，拾日会查找同名远端分支，不修改 .git/config。请在同步前核对仓库和分支。
+            - 多个远端且未指定上游、远端分支不存在或凭据无效时，显示更具体的提示。
 
-            ## Daily Folio 0.8.1
+            ## Daily Folio 0.8.2
 
-            - Fixed the community build prompting desktop users to switch vaults when a Git working tree was present.
-            - Desktop sync setup now detects .git at the vault root and uses system Git to read the upstream repository and branch. Keep .git in place and review the preview before confirming.
-            - System Git is unavailable on mobile. Vaults without a Git working tree can still use the GitHub API.
+            - Fixed Git config errors on desktop when the current branch has no upstream.
+            - With a single remote, Daily Folio checks for a branch of the same name without editing .git/config. Review the repository and branch before syncing.
+            - Added clearer messages for ambiguous remotes, missing remote branches and authentication failures.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \
