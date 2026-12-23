@@ -1088,6 +1088,18 @@ async function checkSearchNavigation(Search) {
     leaf,
     staleTab = false;
   const moves = [];
+  let simulateFolds = false;
+  const originalFolds = [
+    { from: 0, to: 11 },
+    { from: 12, to: 13 },
+  ];
+  let persisted, delayed;
+  const unloadFile = async function () {
+    // Obsidian snapshots synchronously on close, then drains pending work.
+    persisted = this.currentMode.getFoldInfo().folds;
+    await tick();
+    delayed?.();
+  };
   let cancelled = 0,
     completed = 0;
   const home = {};
@@ -1133,6 +1145,26 @@ async function checkSearchNavigation(Search) {
               run: () => completed++,
             },
           };
+          if (simulateFolds) {
+            view.onUnloadFile = unloadFile;
+            view.currentMode = {
+              folds: originalFolds,
+              getFoldInfo() {
+                return { lines: 14, folds: this.folds };
+              },
+              applyFoldInfo(info) {
+                this.folds = info.folds;
+                delayed = () => {
+                  persisted = info.folds;
+                };
+              },
+              requestSaveFolds: {
+                cancel() {
+                  delayed = undefined;
+                },
+              },
+            };
+          }
           view.getMode = () => "source";
           view.editor = {
             getValue: () => initial ?? buffer ?? disk,
@@ -1142,6 +1174,8 @@ async function checkSearchNavigation(Search) {
             exec: assert.fail,
             setValue: assert.fail,
             setCursor(pos) {
+              if (simulateFolds)
+                view.currentMode.folds = originalFolds.slice(1);
               moves.push(pos);
               position = pos;
             },
@@ -1377,6 +1411,47 @@ async function checkSearchNavigation(Search) {
     staleTab = false;
     buffer = undefined;
   }
+  simulateFolds = true;
+  disk = [
+    "## Alpha",
+    "onlyword",
+    ...Array(10).fill("more"),
+    "## Beta",
+    "end",
+  ].join("\n");
+  for (const action of ["return", "direct", "dispose", "user", "edit"]) {
+    leaf = undefined;
+    if (!panel.isConnected) modal.open();
+    await submit("onlyword");
+    persisted = originalFolds;
+    locate()[0].click();
+    await tick();
+    const view = leaf.view;
+    assert.deepEqual(view.currentMode.folds, originalFolds.slice(1));
+    if (action === "user") view.currentMode.folds = [];
+    if (action === "edit") buffer = disk + "!";
+    if (action === "return") await back();
+    else if (action !== "direct") modal.dispose();
+    if (action !== "direct") assert.equal(view.onUnloadFile, unloadFile);
+    await view.onUnloadFile(file);
+    assert.equal(view.onUnloadFile, unloadFile);
+    assert.deepEqual(
+      persisted,
+      action === "user"
+        ? []
+        : action === "edit"
+          ? originalFolds.slice(1)
+          : originalFolds,
+    );
+    // Restoration must not queue a stale write over a later user operation.
+    persisted = [];
+    delayed?.();
+    assert.deepEqual(persisted, []);
+    modal.dispose();
+    buffer = undefined;
+  }
+  simulateFolds = false;
+  modal.open();
   leaf = undefined;
   let release;
   vault.cachedRead = () =>

@@ -56,6 +56,63 @@ function countLabel(found: Result[]) {
 function normalizeSearchText(raw: string) {
   return raw.replace(/\r\n/g, "\n");
 }
+type FoldInfo = { lines: number; folds: { from: number; to: number }[] };
+type SourceMode = {
+  requestSaveFolds?: { cancel?: () => void; run?: () => void };
+  getFoldInfo?: () => FoldInfo;
+  applyFoldInfo?: (info: FoldInfo) => void;
+};
+
+// onUnloadFile saves folds synchronously, before layout-change. Restore the
+// temporary reveal on return/disposal or just before a direct tab close.
+function trackReveal(
+  view: MarkdownView,
+  mode: SourceMode,
+  before: FoldInfo,
+  raw: string,
+) {
+  const revealed = mode.getFoldInfo?.();
+  if (
+    !revealed ||
+    !mode.applyFoldInfo ||
+    revealed.folds.length >= before.folds.length
+  )
+    return;
+  const file = view.file;
+  const unload = view.onUnloadFile.bind(view);
+  const own = Object.getOwnPropertyDescriptor(view, "onUnloadFile");
+  let active = true;
+  const restore = () => {
+    if (!active) return;
+    active = false;
+    try {
+      if (view.onUnloadFile === close) {
+        if (own) Object.defineProperty(view, "onUnloadFile", own);
+        else Reflect.deleteProperty(view, "onUnloadFile");
+      }
+      // Never replay stale line ranges over an edit or a user's new folds.
+      if (
+        view.file !== file ||
+        view.currentMode !== mode ||
+        JSON.stringify(mode.getFoldInfo?.()) !== JSON.stringify(revealed) ||
+        normalizeSearchText(view.editor.getValue()) !== raw
+      )
+        return;
+      mode.applyFoldInfo?.(before);
+      mode.requestSaveFolds?.cancel?.();
+    } catch (error) {
+      // Optional host APIs must never prevent closing or saving the note.
+      console.warn("Could not restore search folds", error);
+    }
+  };
+  const close = (file: TFile) => {
+    restore();
+    return unload(file);
+  };
+  view.onUnloadFile = close;
+  return restore;
+}
+
 const pageSize = 12;
 
 export class JournalSearch extends Modal {
@@ -183,7 +240,9 @@ export class JournalSearch extends Modal {
         this.resume = undefined;
       }
     });
+    let restoreFolds: (() => void) | undefined;
     this.clearReturn = () => {
+      restoreFolds?.();
       workspace.offref(watch);
       back.remove();
       view.containerEl.removeClass("df-search-flash");
@@ -201,9 +260,8 @@ export class JournalSearch extends Modal {
       // would later snapshot that temporary reveal. Discard the one from
       // tab initialization, or let an existing user fold operation finish
       // against its original folds first. This is separate from note saves.
-      const mode = view.currentMode as {
-        requestSaveFolds?: { cancel?: () => void; run?: () => void };
-      };
+      const mode = view.currentMode as SourceMode;
+      const folds = mode?.getFoldInfo?.();
       if (reuse) mode?.requestSaveFolds?.run?.();
       else mode?.requestSaveFolds?.cancel?.();
       editor.focus();
@@ -223,6 +281,7 @@ export class JournalSearch extends Modal {
       }
       editor.setCursor(pos);
       editor.scrollIntoView({ from: pos, to: pos }, true);
+      if (folds) restoreFolds = trackReveal(view, mode, folds, raw);
       if (hit.excerpt) {
         view.containerEl.addClass("df-search-flash");
         window.setTimeout(

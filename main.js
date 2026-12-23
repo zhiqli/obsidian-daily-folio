@@ -1799,6 +1799,37 @@ function countLabel(found) {
 function normalizeSearchText(raw) {
   return raw.replace(/\r\n/g, "\n");
 }
+function trackReveal(view, mode, before, raw) {
+  const revealed = mode.getFoldInfo?.();
+  if (!revealed || !mode.applyFoldInfo || revealed.folds.length >= before.folds.length)
+    return;
+  const file = view.file;
+  const unload = view.onUnloadFile.bind(view);
+  const own = Object.getOwnPropertyDescriptor(view, "onUnloadFile");
+  let active = true;
+  const restore = () => {
+    if (!active) return;
+    active = false;
+    try {
+      if (view.onUnloadFile === close) {
+        if (own) Object.defineProperty(view, "onUnloadFile", own);
+        else Reflect.deleteProperty(view, "onUnloadFile");
+      }
+      if (view.file !== file || view.currentMode !== mode || JSON.stringify(mode.getFoldInfo?.()) !== JSON.stringify(revealed) || normalizeSearchText(view.editor.getValue()) !== raw)
+        return;
+      mode.applyFoldInfo?.(before);
+      mode.requestSaveFolds?.cancel?.();
+    } catch (error) {
+      console.warn("Could not restore search folds", error);
+    }
+  };
+  const close = (file2) => {
+    restore();
+    return unload(file2);
+  };
+  view.onUnloadFile = close;
+  return restore;
+}
 var pageSize = 12;
 var JournalSearch = class extends import_obsidian4.Modal {
   constructor(plugin, selected, home) {
@@ -1876,7 +1907,9 @@ var JournalSearch = class extends import_obsidian4.Modal {
         this.resume = void 0;
       }
     });
+    let restoreFolds;
     this.clearReturn = () => {
+      restoreFolds?.();
       workspace.offref(watch);
       back.remove();
       view.containerEl.removeClass("df-search-flash");
@@ -1891,6 +1924,7 @@ var JournalSearch = class extends import_obsidian4.Modal {
     if (target) {
       const pos = { line: target.first.line - 1, ch: target.first.column - 1 };
       const mode = view.currentMode;
+      const folds = mode?.getFoldInfo?.();
       if (reuse) mode?.requestSaveFolds?.run?.();
       else mode?.requestSaveFolds?.cancel?.();
       editor.focus();
@@ -1902,6 +1936,7 @@ var JournalSearch = class extends import_obsidian4.Modal {
       }
       editor.setCursor(pos);
       editor.scrollIntoView({ from: pos, to: pos }, true);
+      if (folds) restoreFolds = trackReveal(view, mode, folds, raw);
       if (hit.excerpt) {
         view.containerEl.addClass("df-search-flash");
         window.setTimeout(
