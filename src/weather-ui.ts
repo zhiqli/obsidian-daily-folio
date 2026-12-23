@@ -1,7 +1,7 @@
 import { Modal, Notice, requestUrl, TFile } from "obsidian";
 import type DailyFolio from "./main";
 import { day } from "./core";
-import { cities, savedWeather, type City } from "./weather";
+import { cities, savedWeather, weatherSummary, type City } from "./weather";
 
 export async function weatherRequest(url: string): Promise<unknown> {
   let timeout: number | undefined;
@@ -40,9 +40,7 @@ export function weatherSettings(p: DailyFolio, changed?: () => void) {
       .current(city)
       .then(async (now) => {
         if (!info.isConnected) return;
-        const summary = [city.name, now.label, now.temperature + "°C"]
-          .filter(Boolean)
-          .join(" ");
+        const summary = weatherSummary(city, now);
         info.setText(summary);
         const date = day(),
           file = p.app.vault.getAbstractFileByPath(p.path(date));
@@ -83,7 +81,7 @@ export function weatherSettings(p: DailyFolio, changed?: () => void) {
       .catch(() => info.setText(city.name + " · 天气暂不可用"));
   }
   el.createEl("small", {
-    text: "手动选城市，不读取设备位置。搜索会发送城市名，显示实时天气会发送城市坐标。仅手动记录时写入日记。",
+    text: "手动选城市，不读取设备位置。搜索会发送城市名，显示实时天气会发送城市坐标。可在拾日设置中关闭自动记录。记录后，城市和天气会随日记同步。",
   });
   const row = el.createDiv({ cls: "df-weather-search" });
   const input = row.createEl("input", {

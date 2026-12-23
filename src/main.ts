@@ -28,10 +28,18 @@ import { tasksApi } from "./todo";
 import { defaultDateFormat, JournalSource } from "./journal-source";
 import { openSourcePreview } from "./source-preview";
 import { SyncController } from "./sync/controller";
-import { Weather, weatherSlot, type City } from "./weather";
+import {
+  Weather,
+  weatherSlot,
+  savedWeather,
+  weatherSummary,
+  type City,
+} from "./weather";
 import { weatherRequest, weatherSettings } from "./weather-ui";
 const defaults = {
   city: null as City | null,
+  autoWeather: true,
+  coverFolder: "file/daily-cover",
   sections: [] as string[],
   aliases: [] as SectionAlias[],
   folder: "daily",
@@ -315,6 +323,34 @@ export default class DailyFolio extends Plugin {
       this.writing.delete(path);
     }
   }
+  private async recordWeather(d: string, path: string, raw: string) {
+    const city = this.opts.city;
+    const allowed = () =>
+      !this.stopped &&
+      this.opts.autoWeather &&
+      this.opts.city === city &&
+      day() === d &&
+      this.path(d) === path &&
+      !this.sync.state.conflicts.has(path);
+    if (!city || !allowed() || savedWeather(raw)) return;
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    const now = await this.weather.current(city);
+    if (!allowed() || file.path !== path || this.writing.has(path)) return;
+    await this.app.fileManager.processFrontMatter(
+      file,
+      (data: Record<string, unknown>) => {
+        if (
+          !allowed() ||
+          file.path !== path ||
+          (data.weather != null && data.weather !== "")
+        )
+          throw Error("跳过天气记录");
+        data.weather = weatherSummary(city, now);
+      },
+    );
+    this.catalog.change(path);
+  }
   async write(
     d: string,
     i: number,
@@ -383,6 +419,8 @@ export default class DailyFolio extends Plugin {
         if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
       this.catalog.change(path);
+      // Weather must never delay or invalidate a successful journal save.
+      void this.recordWeather(d, path, written).catch(() => {});
     } finally {
       this.writing.delete(path);
     }
@@ -534,6 +572,35 @@ class Settings extends PluginSettingTab {
         });
       },
     });
+    journal.push(
+      {
+        name: "自动记录天气",
+        desc: "选择城市后，在拾日保存今日日记时自动填写空白的 weather 属性。城市和天气会随日记同步。",
+        render: (setting) => {
+          setting.addToggle((t) =>
+            t.setValue(p.opts.autoWeather).onChange((value) => {
+              p.opts.autoWeather = value;
+              p.save();
+            }),
+          );
+        },
+      },
+      {
+        name: "题图保存目录",
+        desc: "新上传或粘贴的封面保存在此库内目录。留空恢复默认，已有图片保持原位。",
+        render: (setting) => {
+          setting.addText((t) =>
+            t
+              .setPlaceholder(defaults.coverFolder)
+              .setValue(p.opts.coverFolder)
+              .onChange((value) => {
+                p.opts.coverFolder = value.trim() || defaults.coverFolder;
+                p.save();
+              }),
+          );
+        },
+      },
+    );
     groups.push({
       type: "group",
       heading: "GitHub 同步",

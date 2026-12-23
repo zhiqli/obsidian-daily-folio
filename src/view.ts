@@ -1547,7 +1547,9 @@ export class Folio extends ItemView {
         else {
           const blob = await value;
           if (closed || source !== this.p.path(d)) return;
-          attachment = (await saveImage(this.app, source, d, blob)).path;
+          attachment = (
+            await saveImage(this.app, source, d, blob, this.p.opts.coverFolder)
+          ).path;
           if (closed) throw Error("已关闭封面选择");
           path = attachment;
         }

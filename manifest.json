@@ -1,7 +1,7 @@
 {
   "id": "daily-folio",
   "name": "Daily Folio",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "minAppVersion": "1.8.7",
   "description": "Browse daily notes in a continuous journal, revisit past years, and write directly to Markdown.",
   "author": "zhiqli",

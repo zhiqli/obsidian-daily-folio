@@ -45,17 +45,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.2
+            ## 拾日 0.8.3
 
-            - 修复桌面端当前分支未设置上游时出现的 Git config 错误。
-            - 只有一个远端时，拾日会查找同名远端分支，不修改 .git/config。请在同步前核对仓库和分支。
-            - 多个远端且未指定上游、远端分支不存在或凭据无效时，显示更具体的提示。
+            - 选择城市后，在拾日保存今日日记时默认自动记录城市、天气和温度，已有天气不会覆盖。天气会随日记同步，可在设置中关闭自动记录。
+            - 新题图默认存入 `file/daily-cover/`，可自定义目录。首次上传或粘贴时自动创建缺少的目录，历史图片和引用保持原样。
+            - 在拾日正文中插入图片时，如果 Obsidian 附件位置是库根目录，图片会改存到 `file/`。
 
-            ## Daily Folio 0.8.2
+            ## Daily Folio 0.8.3
 
-            - Fixed Git config errors on desktop when the current branch has no upstream.
-            - With a single remote, Daily Folio checks for a branch of the same name without editing .git/config. Review the repository and branch before syncing.
-            - Added clearer messages for ambiguous remotes, missing remote branches and authentication failures.
+            - After you select a city, saving today’s entry in Daily Folio fills in missing weather with the city, conditions and temperature. This syncs with the note. You can disable automatic recording in settings.
+            - New covers default to `file/daily-cover/`. Choose a custom folder in settings. Missing folders are created on import or paste. Existing images and links stay in place.
+            - Inline images now use `file/` when Obsidian would otherwise save them at the vault root.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \

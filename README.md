@@ -51,6 +51,8 @@ The **待办** (Tasks) panel shows unchecked or in-progress Markdown tasks from 
 
 Use the image button beside a date to choose a cover from your vault, import one, or paste it from the clipboard. The note stores the cover link in a Markdown property, such as `folio-cover: "[[photos/lake.jpg]]"`. For a date without a note, the selection stays on this device until the first save. You can also insert or paste images into the inline editor. Imported images are saved as vault attachments when inserted.
 
+New cover imports and pastes default to `file/daily-cover/`. Change **题图保存目录** in Daily Folio settings on each device to choose a different vault folder. Existing images stay in place. Inline images use the Obsidian attachment location, falling back to `file/` if it points to the vault root.
+
 Use **搜索** to search dates or journal text. You can combine a keyword with a section and a date range. Leave the keyword blank to read all matching sections, or expand a highlighted search result to read the matching paragraph in Markdown. Closing search returns you to the same reading position. The palette menu offers five built-in color palettes that adapt to Obsidian’s light or dark appearance, a fully native option, and a focus mode.
 
 ## Files and templates
@@ -69,7 +71,7 @@ When you write to an existing note, Daily Folio finds the section by heading and
 
 The timeline and anniversary cards read the note’s `weather` property. Anniversary excerpts use Obsidian’s Markdown renderer. Select **阅读全文** for the complete entry.
 
-Live weather is off by default. Choose a city from the weather icon next to today’s date or in settings. [Open-Meteo](https://open-meteo.com/) receives search terms and the selected city’s coordinates. The plugin does not request device location or share note content with the weather service. The city stays on this device and readings refresh every half hour. **记录到今日日记** saves a reading only when today’s note exists and has no weather recorded.
+Live weather is off by default. Choose a city from the weather icon next to today’s date or in settings. [Open-Meteo](https://open-meteo.com/) receives search terms and the selected city’s coordinates. The plugin does not request device location or share note content with the weather service. The city preference is local and readings refresh every half hour. Saving today’s entry in Daily Folio automatically fills an empty `weather` property with the city, conditions and temperature. This property syncs with the note. Existing weather and other dates are left alone. A failed weather request does not block saving. Turn off **自动记录天气** to record weather manually using **记录到今日日记**.
 
 ## Storage and sync
 

@@ -10,6 +10,12 @@ export type City = {
 export type Conditions = { label: string; icon: string; temperature: number };
 type Get = (url: string) => Promise<unknown>;
 
+export function weatherSummary(city: City, now: Conditions) {
+  return [city.name, now.label, now.temperature + "°C"]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function savedWeather(raw: string) {
   const value = (metadata(raw) || "")
     .match(/^weather:[ \t]*([^\r\n]*)/m)?.[1]

@@ -236,6 +236,8 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       "模板文件",
       "写作提示",
       "天气",
+      "自动记录天气",
+      "题图保存目录",
     ],
   );
   const v = p.factory({ app: p.app });
@@ -747,6 +749,46 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   await wait();
   assert.equal(entry.weather, "北京 多云 12°C");
   assert.equal(notices.pop(), "已记录天气");
+  assert.equal(p.opts.autoWeather, true);
+  entry.weather = null;
+  const saveToday = () =>
+    p.write("2026-12-19", 0, "自动天气测试", "daily", files.get(path));
+  p.opts.autoWeather = false;
+  await saveToday();
+  await wait();
+  assert.equal(entry.weather, null);
+  p.opts.autoWeather = true;
+  await saveToday();
+  await wait();
+  assert.equal(entry.weather, "北京 多云 12°C");
+  entry.weather = "已记录";
+  await saveToday();
+  await wait();
+  assert.equal(entry.weather, "已记录");
+  const originalCurrent = p.weather.current;
+  p.weather.current = async () => {
+    throw Error("offline");
+  };
+  entry.weather = null;
+  await saveToday();
+  await wait();
+  assert(files.get(path).includes("自动天气测试"));
+  assert.equal(entry.weather, null);
+  p.weather.current = originalCurrent;
+  files.delete(path);
+  await p.write("2026-12-19", 0, "今天新建", "daily", null);
+  await wait();
+  assert.equal(entry.weather, "北京 多云 12°C");
+  entry.weather = null;
+  const yesterday = files.get(previousDay);
+  await p.write("2026-12-18", 0, "补写", "daily", yesterday);
+  await wait();
+  assert.equal(entry.weather, null);
+  files.set(previousDay, yesterday);
+  p.catalog.change(previousDay);
+  files.set(path, beforeWeather);
+  p.catalog.change(path);
+  await wait();
   weatherButton().click();
   weatherAction("关闭实时天气").click();
   v.update();
@@ -761,7 +803,11 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   v.update();
   await wait();
   assert.equal(bytes.size, 1, JSON.stringify(notices));
-  assert(files.get(path).includes('folio-cover: "[[images/0-'));
+  assert(folders.has("file/daily-cover"));
+  assert(
+    files.get(path).includes('folio-cover: "[[file/daily-cover/2026-12-19-'),
+  );
+  p.opts.coverFolder = "file/封面/";
   assert(c.querySelector(".df-cover"));
   c.querySelector('[aria-label="更换或移除封面"]').click();
   assert(!paste(doc.querySelector(".df-search"), []));
@@ -769,7 +815,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   await wait();
   v.update();
   await wait();
-  assert(files.get(path).includes('folio-cover: "[[images/1-'));
+  assert(files.get(path).includes('folio-cover: "[[file/封面/2026-12-19-'));
   let copied;
   window.ClipboardItem = class {
     constructor(data) {
@@ -793,16 +839,19 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   await wait();
   v.update();
   await wait();
-  assert(files.get(path).includes('folio-cover: "[[images/2-'));
+  assert(files.get(path).includes('folio-cover: "[[file/封面/2026-12-19-'));
   c.querySelector('.df-body[data-source="daily/2026-12-19.md"]').click();
   await wait();
   const editor = c.querySelector("textarea");
+  const originalPath = p.app.fileManager.getAvailablePathForAttachment;
+  p.app.fileManager.getAvailablePathForAttachment = async (name) => name;
   assert(paste(editor, [png]));
   await wait();
-  assert(editor.value.includes("![[images/3-"));
+  assert(editor.value.includes("![[file/2026-12-19-"));
+  p.app.fileManager.getAvailablePathForAttachment = originalPath;
   c.querySelector(".df-edit .active").click();
   await wait();
-  assert(files.get(path).includes("![[images/3-"));
+  assert(files.get(path).includes("![[file/2026-12-19-"));
   assert.equal(files.size, 121);
   assert.equal(bytes.size, 4);
   for (const year of [2024, 2025]) {

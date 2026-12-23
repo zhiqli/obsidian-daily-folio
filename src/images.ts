@@ -1,4 +1,4 @@
-import type { App, TFile } from "obsidian";
+import { TFolder, type App, type TFile } from "obsidian";
 import { imagePath } from "./covers";
 
 const formats: Record<string, string> = {
@@ -39,14 +39,47 @@ export async function saveImage(
   source: string,
   date: string,
   image: Blob,
+  folder?: string,
 ) {
   const ext = formats[image.type];
   if (!ext || !image.size)
     throw Error("请选择 PNG、JPEG、GIF、WebP 或 AVIF 图片");
-  const path = await app.fileManager.getAvailablePathForAttachment(
-    date + "-" + Date.now() + "." + ext,
-    source,
-  );
+  const stem = date + "-" + Date.now();
+  const name = stem + "." + ext;
+  let path = folder
+    ? ""
+    : await app.fileManager.getAvailablePathForAttachment(name, source);
+  if (folder || !path.includes("/")) {
+    const dir = (folder || "file").trim().replace(/\/+$/, "");
+    const parts = dir.split("/");
+    if (
+      !imagePath(dir + "/" + name) ||
+      parts.some(
+        (part) =>
+          part.startsWith(".") ||
+          part.endsWith(".") ||
+          part.trim() !== part ||
+          /[<>?*]/.test(part),
+      )
+    )
+      throw Error("请在拾日设置中填写有效的库内图片目录");
+    let parent = "";
+    for (const part of parts) {
+      parent = parent ? parent + "/" + part : part;
+      const existing = app.vault.getAbstractFileByPath(parent);
+      if (existing instanceof TFolder) continue;
+      if (existing) throw Error("图片目录与已有文件重名");
+      try {
+        await app.vault.createFolder(parent);
+      } catch (error) {
+        if (!(app.vault.getAbstractFileByPath(parent) instanceof TFolder))
+          throw error;
+      }
+    }
+    path = dir + "/" + name;
+    for (let n = 1; app.vault.getAbstractFileByPath(path); n++)
+      path = dir + "/" + stem + "-" + n + "." + ext;
+  }
   if (!imagePath(path)) throw Error("附件目录包含无法用于图片链接的字符");
   return app.vault.createBinary(path, await image.arrayBuffer());
 }
