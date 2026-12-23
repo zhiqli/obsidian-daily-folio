@@ -225,7 +225,7 @@ export class SyncUI {
       m.setTitle("系统 Git · 确认仓库");
       if (!s.canGit) {
         body.createEl("p", {
-          text: "此笔记库已有 Git 工作区，需要拾日桌面增强版。要使用 GitHub API，请打开不含 .git 的独立笔记库。",
+          text: "此笔记库已有 Git 工作区。移动端无法调用系统 Git，请在电脑上打开此库进行同步。请保留 .git 目录。",
         });
         return;
       }

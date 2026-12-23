@@ -6,14 +6,13 @@ const notices = readFileSync("THIRD-PARTY-NOTICES.md", "utf8");
 await build({
   entryPoints: ["src/main.ts"],
   bundle: true,
-  platform: desktop ? "node" : "browser",
+  platform: "browser",
   // Obsidian's desktop renderer exposes Node through CommonJS, not browser import().
-  supported: desktop ? { "dynamic-import": false } : {},
+  supported: { "dynamic-import": false },
   target: "es2020",
   format: "cjs",
-  external: desktop ? ["obsidian", "node:*"] : ["obsidian"],
+  external: ["obsidian", "node:*"],
   define: {
-    COMMUNITY_BUILD: JSON.stringify(!desktop),
     GITHUB_CLIENT_ID: JSON.stringify(
       process.env.FOLIO_GITHUB_CLIENT_ID || "Iv23lirlF54EwsJEjnmc",
     ),

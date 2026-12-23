@@ -67,6 +67,14 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
+};
 var __commonJS = (cb, mod) => function __require() {
   try {
     return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
@@ -480,6 +488,325 @@ var require_ignore = __commonJS({
       const REGIX_IS_WINDOWS_PATH_ABSOLUTE = /^[a-z]:\//i;
       checkPath.isNotRelative = (path) => REGIX_IS_WINDOWS_PATH_ABSOLUTE.test(path) || isNotRelative(path);
     }
+  }
+});
+
+// src/sync/model.ts
+async function blobId(data) {
+  const prefix = encode("blob " + data.length + "\0");
+  const bytes = new Uint8Array(prefix.length + data.length);
+  bytes.set(prefix);
+  bytes.set(data, prefix.length);
+  const hash = await crypto.subtle.digest("SHA-1", bytes);
+  return Array.from(
+    new Uint8Array(hash),
+    (b) => b.toString(16).padStart(2, "0")
+  ).join("");
+}
+function defaults2(configDir) {
+  return {
+    enabled: false,
+    engine: "api",
+    repo: "",
+    branch: "main",
+    secret: "",
+    mobileData: false,
+    minutes: 5,
+    timeout: 10,
+    binding: "",
+    client: "",
+    rules: [
+      ".trash/",
+      ".DS_Store",
+      configDir + "/workspace*.json",
+      configDir + "/plugins/",
+      configDir + "/community-plugins.json",
+      configDir + "/core-plugins*.json",
+      configDir + "/app.json",
+      configDir + "/appearance.json",
+      ".env",
+      ".env.*"
+    ].join("\n")
+  };
+}
+function paddedPath(path) {
+  return path.split("/").some((part) => part.trim() !== part);
+}
+function validPath(path) {
+  if (!path || /[\\:\r\n]/.test(path) || path.includes("\0") || path.split("/").some(
+    (p) => !p || p === "." || p === ".." || p.endsWith(".") || p !== p.trim()
+  ))
+    throw Error("\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u8DEF\u5F84\uFF1A" + path);
+}
+function protectedPath(path) {
+  return /(^|\/)(?:\.git|\.daily-folio-sync|\.obsidian-git|\.ssh)(?:\/|$)/i.test(
+    path
+  ) || /(^|\/)(?:plugins\/daily-folio\/data|secrets)\.json$/i.test(path);
+}
+function exclusions(rules, files) {
+  const extra = (0, import_ignore.default)().add(rules);
+  const nested = [...files].map(([dir, content]) => ({
+    dir,
+    matcher: (0, import_ignore.default)().add(content)
+  }));
+  return (path, tracked) => {
+    if (protectedPath(path)) return true;
+    validPath(path);
+    if (extra.ignores(path)) return true;
+    if (tracked) return false;
+    return nested.some(
+      ({ dir, matcher }) => path.startsWith(dir) && matcher.ignores(path.slice(dir.length))
+    );
+  };
+}
+var import_ignore, encode, decode, emptyState, Timeout, AuthError, Paused, RetryAfter;
+var init_model = __esm({
+  "src/sync/model.ts"() {
+    "use strict";
+    import_ignore = __toESM(require_ignore());
+    encode = (s) => new TextEncoder().encode(s);
+    decode = (b) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+    emptyState = () => ({
+      base: /* @__PURE__ */ new Map(),
+      conflicts: /* @__PURE__ */ new Map(),
+      stamps: /* @__PURE__ */ new Map()
+    });
+    Timeout = class extends Error {
+      constructor(detail = "") {
+        super("\u8FDE\u63A5\u8D85\u65F6\uFF0C\u672C\u5730\u4FEE\u6539\u5DF2\u4FDD\u7559" + detail);
+      }
+    };
+    AuthError = class extends Error {
+    };
+    Paused = class extends Error {
+    };
+    RetryAfter = class extends Error {
+      constructor(until) {
+        super("GitHub \u8BF7\u6C42\u53D7\u9650\uFF0C\u7A0D\u540E\u81EA\u52A8\u91CD\u8BD5");
+        this.until = until;
+      }
+    };
+  }
+});
+
+// src/git.ts
+var git_exports = {};
+__export(git_exports, {
+  createGit: () => createGit
+});
+function createGit(Platform3, timeout = 10, check = () => {
+}) {
+  async function tools() {
+    if (Platform3.isDesktop) {
+      const [{ execFile }, fs, path] = await Promise.all([
+        Promise.resolve().then(() => __toESM(require("node:child_process"))),
+        Promise.resolve().then(() => __toESM(require("node:fs/promises"))),
+        Promise.resolve().then(() => __toESM(require("node:path")))
+      ]);
+      return { execFile, fs, path };
+    }
+    throw Error("Git \u4EC5\u652F\u6301\u684C\u9762\u7AEF");
+  }
+  async function run(cwd, args, input, index) {
+    const { execFile } = await tools();
+    check();
+    return new Promise((resolve, reject) => {
+      const env = {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        ...index ? { GIT_INDEX_FILE: index } : {}
+      };
+      const child = execFile(
+        "git",
+        ["--literal-pathspecs", ...args],
+        {
+          cwd,
+          env,
+          encoding: "buffer",
+          timeout: timeout * 1e3,
+          maxBuffer: 110 * 1024 * 1024
+        },
+        (error, out) => {
+          if (error)
+            reject(
+              error.killed ? new Timeout() : Error("Git " + args[0] + " \u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u4ED3\u5E93\u3001\u6743\u9650\u548C\u7F51\u7EDC")
+            );
+          else resolve(new Uint8Array(out));
+        }
+      );
+      child.stdin?.on("error", () => {
+      }).end(input);
+    });
+  }
+  async function git(cwd, ...args) {
+    return decode(await run(cwd, args)).trimEnd();
+  }
+  async function identity(root) {
+    const g = (...args) => git(root, ...args);
+    if (await g("rev-parse", "--show-prefix"))
+      throw Error("\u4EC5\u652F\u6301\u5E93\u6839\u76EE\u5F55\u4ED3\u5E93");
+    const branch = await g("symbolic-ref", "--short", "HEAD");
+    const remote = await g("config", "--get", "branch." + branch + ".remote");
+    if (!remote || remote.startsWith("-") || remote === ".")
+      throw Error("\u8BF7\u914D\u7F6E\u8FDC\u7AEF");
+    if (await g("rev-parse", "--abbrev-ref", "@{u}") !== remote + "/" + branch)
+      throw Error("\u9700\u8981\u540C\u540D\u4E0A\u6E38\u5206\u652F");
+    const url = await g("remote", "get-url", "--push", "--all", remote);
+    if (url.includes("\n") || url !== await g("remote", "get-url", remote))
+      throw Error("\u9700\u8981\u552F\u4E00\u4E14\u4E00\u81F4\u7684\u540C\u6B65\u5730\u5740");
+    if (/:\/\/[^/]*@/.test(url) && !url.startsWith("ssh://git@"))
+      throw Error("\u8BF7\u4ECE\u8FDC\u7AEF\u5730\u5740\u79FB\u9664\u5185\u5D4C\u51ED\u636E");
+    return { branch, remote, url };
+  }
+  function repository(root, repo) {
+    const g = (...args) => git(root, ...args);
+    const modes = /* @__PURE__ */ new Map();
+    let localHead = "", gitDir = "";
+    async function guard() {
+      const current = await identity(root);
+      if (current.branch !== repo.branch || current.remote !== repo.remote || current.url !== repo.url || await g("rev-parse", "HEAD") !== localHead)
+        throw Error("\u4ED3\u5E93\u6216\u5206\u652F\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5");
+      const { fs, path } = await tools();
+      for (const name of [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "index.lock"
+      ]) {
+        if (await fs.stat(path.join(gitDir, name)).then(
+          () => true,
+          (e) => {
+            if (e.code !== "ENOENT") throw e;
+            return false;
+          }
+        ))
+          throw Error("\u8BF7\u5148\u5B8C\u6210\u5F53\u524D Git \u64CD\u4F5C");
+      }
+      if (await g("diff", "--cached", "--name-only", "-z"))
+        throw Error("\u6709\u5DF2\u6682\u5B58\u4FEE\u6539\uFF0C\u4FDD\u7559\u73B0\u573A\uFF0C\u5B8C\u6210\u63D0\u4EA4\u540E\u518D\u540C\u6B65");
+    }
+    async function temporary(work) {
+      const { fs, path } = await tools();
+      const dir = await fs.mkdtemp(path.join(gitDir, "folio-"));
+      try {
+        return await work(path.join(dir, "index"));
+      } finally {
+        await fs.rm(dir, { force: true, recursive: true });
+      }
+    }
+    return {
+      async snapshot(previous) {
+        gitDir = await g("rev-parse", "--absolute-git-dir");
+        localHead = await g("rev-parse", "HEAD");
+        await guard();
+        await g("fetch", "--no-tags", repo.remote);
+        const head = await g("rev-parse", "@{u}");
+        if (localHead !== head && await g("merge-base", localHead, head) !== localHead)
+          throw Error("\u5B58\u5728\u672C\u673A\u672A\u63A8\u9001\u63D0\u4EA4\u6216\u5206\u53C9\uFF0C\u8BF7\u5148\u7528 Git \u540C\u6B65");
+        const readTree = async (revision) => {
+          const files2 = /* @__PURE__ */ new Map();
+          const links2 = /* @__PURE__ */ new Set();
+          for (const row of (await g("ls-tree", "-rz", revision)).split("\0")) {
+            if (!row) continue;
+            const split = row.indexOf("	"), file = row.slice(split + 1);
+            const [mode, , id] = row.slice(0, split).split(" ");
+            if (mode === "120000") {
+              links2.add(file);
+              continue;
+            }
+            if (!["100644", "100755"].includes(mode))
+              throw Error("\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u7C7B\u578B\u6216\u5B50\u6A21\u5757\uFF1A" + file);
+            if (revision === head) modes.set(file, mode);
+            files2.set(file, id);
+          }
+          return { files: files2, links: links2 };
+        };
+        const { files, links } = await readTree(head);
+        const checkout = previous || head === localHead ? void 0 : (await readTree(localHead)).files;
+        return { head, files, links, checkout };
+      },
+      read: (id) => run(root, ["cat-file", "blob", id]),
+      async publish(head, changes, load, message) {
+        await guard();
+        return temporary(async (index) => {
+          await run(root, ["read-tree", head], void 0, index);
+          let rows = "";
+          for (const [p, id] of changes) {
+            if (id && decode(
+              await run(
+                root,
+                ["hash-object", "-w", "--stdin"],
+                await load(p)
+              )
+            ).trim() !== id)
+              throw Error("\u6587\u4EF6\u5DF2\u53D8\u5316");
+            rows += (id ? (modes.get(p) ?? "100644") + " " + id : "0 " + "0".repeat(40)) + "	" + p + "\0";
+          }
+          await run(
+            root,
+            ["update-index", "-z", "--index-info"],
+            encode(rows),
+            index
+          );
+          const tree = decode(
+            await run(root, ["write-tree"], void 0, index)
+          ).trim();
+          const commit = await g(
+            "commit-tree",
+            tree,
+            "-p",
+            head,
+            "-m",
+            message
+          );
+          await guard();
+          await g("push", repo.remote, commit + ":refs/heads/" + repo.branch);
+          return commit;
+        });
+      },
+      async finish(head) {
+        if (head === localHead) return;
+        await guard();
+        const { fs, path } = await tools();
+        await temporary(async (index) => {
+          await run(root, ["read-tree", head], void 0, index);
+          const target = path.join(gitDir, "index"), lock = target + ".lock";
+          await fs.copyFile(index, lock, fs.constants.COPYFILE_EXCL);
+          try {
+            if (await g("diff", "--cached", "--name-only", "-z") || await g("symbolic-ref", "--short", "HEAD") !== repo.branch)
+              throw Error("\u6682\u5B58\u6216\u5206\u652F\u5DF2\u53D8\u66F4");
+            await g("update-ref", "refs/heads/" + repo.branch, head, localHead);
+            await fs.rename(lock, target);
+          } finally {
+            await fs.rm(lock, { force: true });
+          }
+        });
+      }
+    };
+  }
+  async function safePath(root, file) {
+    const { fs, path } = await tools();
+    root = path.resolve(root);
+    let full = path.join(root, file);
+    while (full !== root) {
+      const stat = await fs.lstat(full).catch((e) => {
+        if (e.code !== "ENOENT") throw e;
+        return null;
+      });
+      if (stat?.isSymbolicLink()) throw Error("\u8BF7\u79FB\u9664\u7B26\u53F7\u94FE\u63A5\uFF1A" + file);
+      const parent = path.dirname(full);
+      if (parent === full) throw Error("\u8DEF\u5F84\u8D85\u51FA\u7B14\u8BB0\u5E93");
+      full = parent;
+    }
+  }
+  return { git, identity, repository, safePath };
+}
+var init_git = __esm({
+  "src/git.ts"() {
+    "use strict";
+    init_model();
   }
 });
 
@@ -3784,99 +4111,8 @@ function openSourcePreview(plugin, detect) {
 // src/sync/controller.ts
 var import_obsidian10 = require("obsidian");
 
-// src/sync/model.ts
-var import_ignore = __toESM(require_ignore());
-var encode = (s) => new TextEncoder().encode(s);
-var decode = (b) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
-async function blobId(data) {
-  const prefix = encode("blob " + data.length + "\0");
-  const bytes = new Uint8Array(prefix.length + data.length);
-  bytes.set(prefix);
-  bytes.set(data, prefix.length);
-  const hash = await crypto.subtle.digest("SHA-1", bytes);
-  return Array.from(
-    new Uint8Array(hash),
-    (b) => b.toString(16).padStart(2, "0")
-  ).join("");
-}
-function defaults2(configDir) {
-  return {
-    enabled: false,
-    engine: "api",
-    repo: "",
-    branch: "main",
-    secret: "",
-    mobileData: false,
-    minutes: 5,
-    timeout: 10,
-    binding: "",
-    client: "",
-    rules: [
-      ".trash/",
-      ".DS_Store",
-      configDir + "/workspace*.json",
-      configDir + "/plugins/",
-      configDir + "/community-plugins.json",
-      configDir + "/core-plugins*.json",
-      configDir + "/app.json",
-      configDir + "/appearance.json",
-      ".env",
-      ".env.*"
-    ].join("\n")
-  };
-}
-var emptyState = () => ({
-  base: /* @__PURE__ */ new Map(),
-  conflicts: /* @__PURE__ */ new Map(),
-  stamps: /* @__PURE__ */ new Map()
-});
-var Timeout = class extends Error {
-  constructor(detail = "") {
-    super("\u8FDE\u63A5\u8D85\u65F6\uFF0C\u672C\u5730\u4FEE\u6539\u5DF2\u4FDD\u7559" + detail);
-  }
-};
-var AuthError = class extends Error {
-};
-var Paused = class extends Error {
-};
-var RetryAfter = class extends Error {
-  constructor(until) {
-    super("GitHub \u8BF7\u6C42\u53D7\u9650\uFF0C\u7A0D\u540E\u81EA\u52A8\u91CD\u8BD5");
-    this.until = until;
-  }
-};
-function paddedPath(path) {
-  return path.split("/").some((part) => part.trim() !== part);
-}
-function validPath(path) {
-  if (!path || /[\\:\r\n]/.test(path) || path.includes("\0") || path.split("/").some(
-    (p) => !p || p === "." || p === ".." || p.endsWith(".") || p !== p.trim()
-  ))
-    throw Error("\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u8DEF\u5F84\uFF1A" + path);
-}
-function protectedPath(path) {
-  return /(^|\/)(?:\.git|\.daily-folio-sync|\.obsidian-git|\.ssh)(?:\/|$)/i.test(
-    path
-  ) || /(^|\/)(?:plugins\/daily-folio\/data|secrets)\.json$/i.test(path);
-}
-function exclusions(rules, files) {
-  const extra = (0, import_ignore.default)().add(rules);
-  const nested = [...files].map(([dir, content]) => ({
-    dir,
-    matcher: (0, import_ignore.default)().add(content)
-  }));
-  return (path, tracked) => {
-    if (protectedPath(path)) return true;
-    validPath(path);
-    if (extra.ignores(path)) return true;
-    if (tracked) return false;
-    return nested.some(
-      ({ dir, matcher }) => path.startsWith(dir) && matcher.ignores(path.slice(dir.length))
-    );
-  };
-}
-
 // src/sync/github.ts
+init_model();
 var api = "https://api.github.com";
 var oauth = "https://github.com/login/";
 var segment = encodeURIComponent;
@@ -4209,6 +4445,7 @@ var HttpError = class extends Error {
 };
 
 // src/sync/local.ts
+init_model();
 var DeviceStore = class {
   constructor(id) {
     this.db = new Promise((resolve, reject) => {
@@ -4339,6 +4576,9 @@ function localVault(app, store, check, safe) {
     }
   };
 }
+
+// src/sync/controller.ts
+init_model();
 
 // src/sync/policy.ts
 function wifiAllowed(mobile, cellular, type) {
@@ -4683,6 +4923,7 @@ function splitConflict(text) {
 }
 
 // src/sync/run.ts
+init_model();
 function checkNames(paths) {
   const names = /* @__PURE__ */ new Map();
   for (const p of paths) {
@@ -5126,6 +5367,7 @@ var SyncScreen = class {
 
 // src/sync/ui.ts
 var import_obsidian9 = require("obsidian");
+init_model();
 var slug = false ? "" : "daily-folio";
 var clientId = false ? "" : "Iv23lirlF54EwsJEjnmc";
 function button2(el, label2, action, primary = false) {
@@ -5313,7 +5555,7 @@ var SyncUI = class {
       m.setTitle("\u7CFB\u7EDF Git \xB7 \u786E\u8BA4\u4ED3\u5E93");
       if (!s.canGit) {
         body.createEl("p", {
-          text: "\u6B64\u7B14\u8BB0\u5E93\u5DF2\u6709 Git \u5DE5\u4F5C\u533A\uFF0C\u9700\u8981\u62FE\u65E5\u684C\u9762\u589E\u5F3A\u7248\u3002\u8981\u4F7F\u7528 GitHub API\uFF0C\u8BF7\u6253\u5F00\u4E0D\u542B .git \u7684\u72EC\u7ACB\u7B14\u8BB0\u5E93\u3002"
+          text: "\u6B64\u7B14\u8BB0\u5E93\u5DF2\u6709 Git \u5DE5\u4F5C\u533A\u3002\u79FB\u52A8\u7AEF\u65E0\u6CD5\u8C03\u7528\u7CFB\u7EDF Git\uFF0C\u8BF7\u5728\u7535\u8111\u4E0A\u6253\u5F00\u6B64\u5E93\u8FDB\u884C\u540C\u6B65\u3002\u8BF7\u4FDD\u7559 .git \u76EE\u5F55\u3002"
         });
         return;
       }
@@ -5911,7 +6153,7 @@ var SyncController = class {
     return this.c.enabled && !!this.c.binding && !!this.c.confirmed;
   }
   get canGit() {
-    return false;
+    return import_obsidian10.Platform.isDesktopApp;
   }
   get mobile() {
     return !!import_obsidian10.Platform.isMobile;
@@ -5943,15 +6185,15 @@ var SyncController = class {
   }
   async desktop(c, check) {
     const adapter = this.app.vault.adapter;
-    if (false) {
-      const git = (await null).createGit(
+    if (this.canGit && adapter instanceof import_obsidian10.FileSystemAdapter) {
+      const git = (await Promise.resolve().then(() => (init_git(), git_exports))).createGit(
         import_obsidian10.Platform,
         c.timeout,
         check
       );
       return { git, root: adapter.getBasePath() };
     }
-    throw Error("\u5DF2\u6709 Git \u5DE5\u4F5C\u533A\u8BF7\u4F7F\u7528\u684C\u9762 Git \u6784\u5EFA");
+    throw Error("\u8BF7\u5728 Obsidian \u684C\u9762\u7AEF\u6253\u5F00\u672C\u5730 Git \u5DE5\u4F5C\u533A");
   }
   renderSetting(setting) {
     const container = setting.settingEl.createDiv({ cls: "df-sync-controls" });
@@ -5986,7 +6228,7 @@ var SyncController = class {
       });
       safe = (path) => git.safePath(root, path);
     } else {
-      if (isGit) throw Error("\u68C0\u6D4B\u5230 Git \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u9009\u62E9\u7CFB\u7EDF Git");
+      if (isGit) throw Error("\u68C0\u6D4B\u5230 Git \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5728\u684C\u9762\u7AEF\u91CD\u65B0\u914D\u7F6E\u540C\u6B65\u4EE5\u4F7F\u7528\u7CFB\u7EDF Git");
       remote = this.github(c, check);
     }
     return { remote, safe };

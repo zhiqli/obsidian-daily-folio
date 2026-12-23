@@ -31,7 +31,6 @@ import { hasMarkers } from "./merge";
 import { SyncScreen } from "./screen";
 import { SyncUI } from "./ui";
 
-declare const COMMUNITY_BUILD: boolean;
 const configKey = "daily-folio-sync";
 type Keychain = {
   getSecret(id: string): string | null;
@@ -76,10 +75,7 @@ export class SyncController {
     return this.c.enabled && !!this.c.binding && !!this.c.confirmed;
   }
   get canGit() {
-    return (
-      (typeof COMMUNITY_BUILD === "undefined" || !COMMUNITY_BUILD) &&
-      Platform.isDesktopApp
-    );
+    return Platform.isDesktopApp;
   }
   get mobile() {
     return !!Platform.isMobile;
@@ -119,11 +115,7 @@ export class SyncController {
   }
   async desktop(c: Config, check: () => void) {
     const adapter = this.app.vault.adapter;
-    if (
-      (typeof COMMUNITY_BUILD === "undefined" || !COMMUNITY_BUILD) &&
-      Platform.isDesktopApp &&
-      adapter instanceof FileSystemAdapter
-    ) {
+    if (this.canGit && adapter instanceof FileSystemAdapter) {
       const git = (await import("../git")).createGit(
         Platform,
         c.timeout,
@@ -131,7 +123,7 @@ export class SyncController {
       );
       return { git, root: adapter.getBasePath() };
     }
-    throw Error("已有 Git 工作区请使用桌面 Git 构建");
+    throw Error("请在 Obsidian 桌面端打开本地 Git 工作区");
   }
   renderSetting(setting: Setting) {
     const container = setting.settingEl.createDiv({ cls: "df-sync-controls" });
@@ -165,7 +157,7 @@ export class SyncController {
       });
       safe = (path) => git.safePath(root, path);
     } else {
-      if (isGit) throw Error("检测到 Git 工作区，请选择系统 Git");
+      if (isGit) throw Error("检测到 Git 工作区，请在桌面端重新配置同步以使用系统 Git");
       remote = this.github(c, check);
     }
     return { remote, safe };

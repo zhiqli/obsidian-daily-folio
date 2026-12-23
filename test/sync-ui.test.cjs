@@ -11,8 +11,12 @@ for (const method of ["PAT", "device"])
     run.bind(null, method),
   );
 test(
-  "existing Git vault detects upstream automatically or explains the desktop requirement",
+  "desktop Git vault detects upstream automatically in the distributed bundle",
   run.bind(null, "git"),
+);
+test(
+  "mobile keeps Git worktrees intact without loading Node modules",
+  run.bind(null, "mobile-git"),
 );
 async function run(method, t) {
   const { window } = new JSDOM("<main></main>", { pretendToBeVisual: true });
@@ -193,7 +197,11 @@ async function run(method, t) {
     "module",
     "require",
     fs.readFileSync(process.env.FOLIO_BUNDLE || "main.js", "utf8"),
-  )(bundle, (k) => (k === "obsidian" ? fake : require(k)));
+  )(bundle, (k) => {
+    if (k === "obsidian") return fake;
+    assert.equal(method, "git", "unexpected desktop dependency: " + k);
+    return require(k);
+  });
   const p = new bundle.exports.default();
   p.app = {
     workspace: {
@@ -255,8 +263,23 @@ async function run(method, t) {
   toggle(true);
   assert.equal(requests.length, 0);
   assert(!commands.has("sync"));
-  if (method === "git") {
-    fake.Platform.isDesktopApp = true;
+  if (method === "git" || method === "mobile-git") {
+    fake.Platform.isDesktopApp = fake.Platform.isDesktop = method === "git";
+    fake.Platform.isMobile = method === "mobile-git";
+    assert.equal(p.sync.canGit, method === "git");
+    if (method === "git") {
+      fake.FileSystemAdapter = class {
+        getBasePath() {
+          return process.cwd();
+        }
+      };
+      Object.setPrototypeOf(
+        p.app.vault.adapter,
+        fake.FileSystemAdapter.prototype,
+      );
+      const { git, root } = await p.sync.desktop(p.sync.c, () => {});
+      assert.match(await git.git(root, "--version"), /^git version /);
+    }
     disk.set(".git", "gitdir: example");
     let attempts = 0;
     p.sync.desktop = async () => ({
@@ -287,7 +310,8 @@ async function run(method, t) {
       assert(doc.body.textContent.includes("origin/master"));
       assert.equal(attempts, 2);
     } else {
-      assert(doc.body.textContent.includes("桌面增强版"));
+      assert(doc.body.textContent.includes("移动端无法调用系统 Git"));
+      assert(!doc.body.textContent.includes("独立笔记库"));
       assert.equal(attempts, 0);
     }
     assert.equal(requests.length, 0);
