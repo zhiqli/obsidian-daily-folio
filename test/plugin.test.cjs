@@ -28,6 +28,9 @@ el.createSpan = function (o) {
 el.createDiv = function (o) {
   return this.createEl("div", o);
 };
+el.removeClass = function (s) {
+  this.classList.remove(s);
+};
 el.addClass = function (s) {
   this.classList.add(s);
 };
@@ -985,6 +988,10 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   v.searchModal.close();
   assert.equal(v.selected, "2024-12-19");
   assert.equal(reader.scrollTop, 840);
+  await t.test(
+    "search navigation and read-only return across edits and paging",
+    () => checkSearchNavigation(v.searchModal.constructor),
+  );
 
   const coverAlreadyInVault =
     '---\nfolio-cover: "[[photos/test.jpg]]"\n---\n\n';
@@ -1060,3 +1067,222 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert(!window.document.querySelector(".df-hover"));
   p.onunload();
 });
+
+async function checkSearchNavigation(Search) {
+  const doc = window.document;
+  const date = "2026-12-19",
+    path = date + ".md";
+  const file = new TFile(path);
+  let current = file,
+    opened = 0,
+    reads = 0,
+    returned = 0;
+  const paragraphs = Array.from(
+    { length: 25 },
+    (_, i) => "第" + (i + 1) + "行 **needle**",
+  );
+  let disk = "## 旧阅读\n" + paragraphs.join("\n\n");
+  let buffer, position, scroll, unfolded, leaf;
+  const home = {};
+  const vault = {
+    getAbstractFileByPath: (k) => (k === path ? current : null),
+    read: async () => {
+      reads++;
+      return disk;
+    },
+    cachedRead: async () => disk,
+    create: assert.fail,
+    process: assert.fail,
+    modify: assert.fail,
+  };
+  const workspace = {
+    on: () => ({}),
+    offref() {},
+    getLeavesOfType: () => (leaf ? [leaf] : []),
+    setActiveLeaf(l) {
+      assert.equal(l, home);
+      returned++;
+    },
+    getLeaf(mode) {
+      assert.equal(mode, "tab");
+      return {
+        async openFile(f, opts) {
+          assert.equal(f, file);
+          assert.equal(opts.state.mode, "source");
+          opened++;
+          position = scroll = undefined;
+          unfolded = false;
+          const view = new fake.MarkdownView();
+          view.file = file;
+          view.containerEl = doc.body.createDiv();
+          view.contentEl = view.containerEl.createDiv();
+          view.getMode = () => "source";
+          view.editor = {
+            getValue: () => buffer ?? disk,
+            exec(cmd) {
+              assert.equal(cmd, "unfoldAll");
+              unfolded = true;
+            },
+            setCursor(pos) {
+              assert(unfolded);
+              position = pos;
+            },
+            scrollIntoView(range, center) {
+              assert(center);
+              scroll = range.from;
+            },
+            focus() {},
+          };
+          this.view = view;
+          leaf = this;
+        },
+      };
+    },
+  };
+  const modal = new Search(
+    {
+      app: { workspace, vault },
+      opts: { sections: ["阅读"], aliases: [["阅读", "旧阅读"]] },
+      catalog: { paths: new Map([[date, path]]), revision: () => 0 },
+    },
+    date,
+    home,
+  );
+  modal.open();
+  const panel = modal.contentEl;
+  const get = (selector) => panel.querySelector(selector);
+  const all = (selector) => [...panel.querySelectorAll(selector)];
+  const locate = () => all(".df-search-locate");
+  const input = () => get("input[type=search]");
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const submit = async (keyword) => {
+    input().value = keyword;
+    get("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await tick();
+  };
+  const back = async () => {
+    const before = returned;
+    doc.querySelector(".df-search-return").click();
+    await tick();
+    assert.equal(returned, before + 1);
+    assert(panel.isConnected);
+  };
+  const next = () =>
+    all("button")
+      .find((b) => b.textContent === "下一页")
+      .click();
+  get("select").value = "阅读";
+  await submit("needle");
+  assert.equal(locate().length, 12);
+  assert.equal(all("article").length, 1);
+  next();
+  next();
+  assert.equal(locate().length, 1);
+  assert.equal(locate()[0].textContent, "定位此段");
+  Object.defineProperty(panel, "scrollHeight", { value: 1500 });
+  locate()[0].getBoundingClientRect = () => ({ top: 180 });
+  const detail = get("details");
+  detail.open = true;
+  input().value = "未提交";
+  get("select").value = "";
+  get("input[type=date]").value = "2026-01-02";
+  locate()[0].click();
+  assert(detail.open);
+  await tick();
+  assert.deepEqual(position, { line: 49, ch: 7 });
+  assert.deepEqual(scroll, position);
+  assert(leaf.view.containerEl.classList.contains("df-search-flash"));
+  const before = reads;
+  panel.scrollTop = 400;
+  await back();
+  // The restored button starts at y=0 in jsdom and was at y=180.
+  assert.equal(panel.scrollTop, 220);
+  assert.equal(reads, before);
+  assert.equal(input().value, "未提交");
+  assert.equal(get("select").value, "");
+  assert.equal(get("input[type=date]").value, "2026-01-02");
+  assert.equal(doc.activeElement, locate()[0]);
+  assert(get("details").open);
+  locate()[0].click();
+  await tick();
+  buffer = "## 旧阅读\n" + paragraphs.slice(0, 24).join("\n\n");
+  await back();
+  assert.match(panel.textContent, /2 \/ 2/);
+  assert.equal(doc.activeElement, locate()[11]);
+  assert.match(get(".df-search-results").textContent, /第24行/);
+  buffer = "## 旧阅读\nneedle new\n\n" + paragraphs.slice(0, 24).join("\n\n");
+  locate()[11].click();
+  await tick();
+  assert.deepEqual(position, { line: 49, ch: 7 });
+  await back();
+  assert.match(panel.textContent, /3 \/ 3/);
+  assert.equal(doc.activeElement, locate()[0]);
+  buffer = "## 旧阅读\nneedle\n\nneedle";
+  await submit("needle");
+  buffer = "## 旧阅读\nneedle";
+  locate()[0].click();
+  await tick();
+  assert.equal(position, undefined);
+  assert.equal(notices.at(-1), "内容已变化，无法定位，已打开当天原文");
+  buffer = "";
+  await back();
+  assert.match(panel.textContent, /暂无匹配记录/);
+  assert.equal(doc.activeElement, input());
+  await submit(date);
+  assert.equal(locate().length, 0);
+  get(".df-search-day-header button").click();
+  await tick();
+  assert.equal(position, undefined);
+  await back();
+  assert.equal(doc.activeElement, get(".df-search-day-header button"));
+  buffer = "## 旧阅读\n   正文";
+  await submit(date);
+  assert.equal(locate()[0].textContent, "定位此块");
+  locate()[0].click();
+  await tick();
+  assert.deepEqual(position, { line: 1, ch: 3 });
+  assert(!leaf.view.containerEl.classList.contains("df-search-flash"));
+  await back();
+  const total = opened;
+  for (const replacement of [null, new TFile(path), file]) {
+    current = replacement;
+    if (current === file) file.path = "renamed.md";
+    locate()[0].click();
+    await tick();
+    assert.equal(opened, total);
+    assert(panel.isConnected);
+    assert.match(notices.at(-1), /重新搜索/);
+  }
+  file.path = path;
+  buffer = undefined;
+  leaf = undefined;
+  disk = "## 旧阅读\nneedle\n\nneedle";
+  await submit("needle");
+  const collapsed = all("details")[1];
+  locate()[1].click();
+  assert.equal(collapsed.open, false);
+  await tick();
+  assert.deepEqual(position, { line: 3, ch: 0 });
+  await back();
+  disk = "## 旧阅读\nneedle";
+  locate()[1].click();
+  await tick();
+  assert.equal(position, undefined);
+  await back();
+  assert.equal(locate().length, 1);
+  leaf = undefined;
+  let release;
+  vault.cachedRead = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  await submit("old");
+  vault.cachedRead = async () => "new";
+  await submit("new");
+  input().focus();
+  release("old");
+  await tick();
+  assert.equal(get("mark").textContent, "new");
+  assert.equal(doc.activeElement, input());
+  modal.dispose();
+}

@@ -115,6 +115,9 @@ export class Catalog {
       /* Unreadable files stay accessible via the native editor. */
     }
   }
+  revision(date: string) {
+    return this.generation.get(date) ?? 0;
+  }
   change(path: string, removed = false) {
     const d = this.source.key(path);
     if (!d || this.closed) return;

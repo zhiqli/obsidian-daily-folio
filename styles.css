@@ -1834,3 +1834,19 @@ textarea.df-aliases {
   font-size: var(--font-ui-small);
   color: var(--text-muted);
 }
+
+.df-search-locate {
+  float: inline-end;
+  margin-inline-start: 8px;
+}
+.df-search-hit {
+  display: flow-root;
+}
+.df-search-return {
+  align-self: flex-start;
+  flex-shrink: 0;
+  margin: 4px 12px;
+}
+.df-search-flash .cm-line:is(.cm-activeLine, .cm-active) {
+  background-color: var(--text-highlight-bg);
+}

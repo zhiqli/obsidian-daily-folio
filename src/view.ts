@@ -162,7 +162,7 @@ export class Folio extends ItemView {
   }
   async onClose() {
     this.ready = false;
-    this.searchModal?.close();
+    this.searchModal?.dispose();
     this.calendarModal?.close();
     this.todoModal?.close();
     this.memory?.owner.unload();
@@ -283,9 +283,9 @@ export class Folio extends ItemView {
     return { x: r.right - 150, y: r.bottom };
   }
   private search() {
-    this.searchModal?.close();
+    this.searchModal?.dispose();
     this.closeHover();
-    const modal = new JournalSearch(this.p, this.selected);
+    const modal = new JournalSearch(this.p, this.selected, this.leaf);
     this.searchModal = modal;
     modal.open();
     modal.focusKeyword();

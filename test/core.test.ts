@@ -12,6 +12,7 @@ import {
   checkFolder,
   aliasesOf,
   journalMatcher,
+  locateMatch,
   historyDates,
 } from "../src/core";
 test("historical weeks are centered on earlier anniversaries across year and leap boundaries", () => {
@@ -353,4 +354,67 @@ test("pending tasks exclude metadata, comments, code, empty and completed items"
   assert.equal(completeTodo(raw, tasks[2]), raw.replace("2. [ ]", "2. [x]"));
   assert.throws(() => completeTodo(raw.replace("two", "new"), tasks[1]));
   assert.throws(() => completeTodo(completeTodo(raw, tasks[1]), tasks[1]));
+});
+
+test("search retains one-based Markdown positions across hidden lines and soft wraps", () => {
+  const raw = [
+    "---",
+    "name: hidden",
+    "---",
+    "## 旧阅读",
+    "今天是 dateformat 那年今日",
+    "```dataview",
+    "TABLE needle",
+    "```",
+    "> ```tasks",
+    "> needle",
+    "> ```",
+    "   起始   🪴",
+    "  **needle",
+    "  two** needle two",
+    "",
+    "2024 是字面日期",
+  ].join("\r\n");
+  const date = "2026-01-03";
+  const find = (word: string) =>
+    journalMatcher(["阅读"], [["阅读", "旧阅读"]], word, "阅读")(raw, date);
+  const hits = find("needle two");
+  assert.equal(hits.length, 1);
+  assert.deepEqual(hits[0].target?.start, { line: 12, column: 4 });
+  assert.deepEqual(hits[0].target?.first, { line: 13, column: 5 });
+  assert.equal(find("2024")[0].target?.first.line, 16);
+  for (const word of ["", "2026", "2026-01", date]) {
+    const [block] = find(word);
+    assert.equal(block.excerpt, undefined);
+    assert.deepEqual(block.target?.first, { line: 12, column: 4 });
+  }
+  assert.equal(journalMatcher([], [], date, "")("", date)[0].target, undefined);
+});
+
+test("rematching never infers which duplicate survived or follows text into another section", () => {
+  for (const word of ["needle", ""]) {
+    const find = (raw: string) =>
+      journalMatcher(["记录", "其他"], [], word, "")(raw, "2026-01-03");
+    const one = "## 记录\nneedle one";
+    const repeated = find(one + "\n\n" + one);
+    const only = find(one);
+    assert.equal(
+      locateMatch(repeated[1], repeated, true)?.target?.first.line,
+      5,
+    );
+    assert.equal(locateMatch(repeated[0], only, false), undefined);
+    assert.equal(locateMatch(only[0], repeated, false), undefined);
+    assert.equal(
+      locateMatch(only[0], find(one + " changed"), false),
+      undefined,
+    );
+    assert.equal(
+      locateMatch(only[0], find("## 其他\nneedle one"), false),
+      undefined,
+    );
+    assert.equal(
+      locateMatch(only[0], find("\n\n" + one), false)?.target?.first.line,
+      4,
+    );
+  }
 });

@@ -1129,14 +1129,46 @@ function metadataEnd(raw) {
 function readable(raw) {
   return readableBody(raw.slice(metadataEnd(raw)));
 }
-function readableBody(raw) {
-  return raw.replace(/^---[ \t]*\r?\n/, "").replace(
-    /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
-    ""
-  ).replace(
-    /^([ \t]*(?:>[ \t]*)+)(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\1\2[ \t]*\r?$/gim,
-    ""
-  ).replace(/^今天是.*dateformat.*那年今日.*$/gm, "").replace(/^##\s*(?:📸\s*)?历史上的今天\s*$/gm, "").replace(/^>\s*\[!warning\].*情绪稳定.*$/gm, "").trim();
+var hiddenBody = [
+  /^---[ \t]*\r?\n/,
+  /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
+  /^([ \t]*(?:>[ \t]*)+)(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\1\2[ \t]*\r?$/gim,
+  /^今天是.*dateformat.*那年今日.*$/gm,
+  /^##\s*(?:📸\s*)?历史上的今天\s*$/gm,
+  /^>\s*\[!warning\].*情绪稳定.*$/gm
+];
+function readableBody(raw, passes) {
+  for (const pattern of hiddenBody) {
+    if (!passes) {
+      raw = raw.replace(pattern, "");
+      continue;
+    }
+    const cuts = [];
+    let removed = 0;
+    raw = raw.replace(pattern, (text, ...args) => {
+      const at = Number(args[args.length - 2]) - removed;
+      removed += text.length;
+      cuts.push({ at, removed });
+      return "";
+    });
+    if (cuts.length) passes.push(cuts);
+  }
+  const leading = raw.length - raw.trimStart().length;
+  if (leading) passes?.push([{ at: 0, removed: leading }]);
+  return raw.trim();
+}
+function sourceOffset(passes, offset) {
+  for (let i = passes.length - 1; i >= 0; i--) {
+    const cuts = passes[i];
+    let lo = 0, hi = cuts.length;
+    while (lo < hi) {
+      const mid = lo + hi >>> 1;
+      if (cuts[mid].at <= offset) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo) offset += cuts[lo - 1].removed;
+  }
+  return offset;
 }
 function previewSections(raw, names = defaults) {
   const heads = scan(raw, names).lines.filter((l) => l.heading);
@@ -1160,22 +1192,51 @@ function journalMatcher(names, aliases, keyword, section) {
     const matchDate = /^\d{4}(?:-\d\d){0,2}$/.test(query) && date.startsWith(query);
     const headings = scan(raw).lines.filter((line) => line.heading);
     const matches2 = [];
+    const lines = [0];
+    for (const m of raw.matchAll(/\n/g)) lines.push(m.index + 1);
+    function point(offset) {
+      let lo = 0, hi = lines.length;
+      while (hi - lo > 1) {
+        const mid = lo + hi >>> 1;
+        if (lines[mid] <= offset) lo = mid;
+        else hi = mid;
+      }
+      return { line: lo + 1, column: offset - lines[lo] + 1 };
+    }
+    let headingText = "";
     let start = metadataEnd(raw);
     let title = "";
     let current;
     function collect(end) {
       if (section && current !== section) return;
-      const body = readableBody(raw.slice(start, end));
+      const passes = [];
+      const body = readableBody(raw.slice(start, end), passes);
+      const source = (at) => start + sourceOffset(passes, at);
+      function target(at, markdown, first = 0) {
+        return {
+          heading: headingText,
+          start: point(source(at)),
+          first: point(source(at + first)),
+          original: raw.slice(source(at), source(at + markdown.length - 1) + 1),
+          unique: true
+        };
+      }
       if (!body) return;
       const name = current || title || "\u6B63\u6587";
       if (!pattern || matchDate) {
-        matches2.push({ section: name, markdown: body });
+        matches2.push({
+          section: name,
+          markdown: body,
+          target: target(0, body)
+        });
         return;
       }
       const breaks = scan(body).lines.filter((line) => !line.text);
       let offset = 0;
       for (const stop of [...breaks.map((line) => line.end), body.length]) {
-        const markdown = body.slice(offset, stop).trim();
+        const part = body.slice(offset, stop);
+        const markdown = part.trim();
+        const at = offset + part.length - part.trimStart().length;
         offset = stop;
         const text = markdown.replace(/\s+/g, " ");
         const hit = pattern.exec(text);
@@ -1183,7 +1244,13 @@ function journalMatcher(names, aliases, keyword, section) {
         const left = Math.max(0, hit.index - 36);
         const right = hit.index + hit[0].length;
         const end2 = Math.min(text.length, right + 64);
+        let first = hit.index;
+        for (const gap of markdown.matchAll(/\s+/g)) {
+          if (gap.index >= first) break;
+          first += gap[0].length - 1;
+        }
         matches2.push({
+          target: target(at, markdown, first),
           section: name,
           markdown,
           excerpt: {
@@ -1196,6 +1263,7 @@ function journalMatcher(names, aliases, keyword, section) {
     }
     for (const heading of headings) {
       collect(heading.index);
+      headingText = heading.text;
       title = label(heading.text.replace(/^#{1,2}\s+/, ""));
       current = /^##\s/.test(heading.text) ? titles.get(title) : void 0;
       start = heading.end;
@@ -1203,8 +1271,23 @@ function journalMatcher(names, aliases, keyword, section) {
     collect(raw.length);
     if (matchDate && !section && !matches2.length)
       matches2.push({ section: "\u6B63\u6587", markdown: "" });
+    const seen = /* @__PURE__ */ new Map();
+    for (const { target } of matches2) {
+      if (!target) continue;
+      const key = JSON.stringify([target.heading, target.original]);
+      const previous = seen.get(key);
+      if (previous) previous.unique = target.unique = false;
+      seen.set(key, target);
+    }
     return matches2;
   };
+}
+function locateMatch(old, candidates, unchanged) {
+  const before = old.target;
+  if (!before) return candidates.find((hit) => !hit.target);
+  return candidates.find(
+    ({ target, section }) => target && old.section === section && target.heading === before.heading && target.original === before.original && (unchanged ? target.start.line === before.start.line && target.start.column === before.start.column : before.unique && target.unique)
+  );
 }
 function rowAt(offsets, pixel) {
   let lo = 0, hi = offsets.length - 1;
@@ -1338,6 +1421,9 @@ var Catalog = class {
       } else this.rows.set(d, row);
     } catch {
     }
+  }
+  revision(date) {
+    return this.generation.get(date) ?? 0;
   }
   change(path, removed = false) {
     const d = this.source.key(path);
@@ -1700,19 +1786,115 @@ function pendingTasks(dates, rows, today, firstDay) {
 
 // src/journal-search.ts
 var import_obsidian4 = require("obsidian");
+function follow(old, found) {
+  const same = found.filter(
+    (hit) => hit.file === old.file && hit.path === old.path && hit.date === old.date
+  );
+  return locateMatch(old, same, same[0]?.raw === old.raw);
+}
+function countLabel(found) {
+  const count = new Set(found.map(({ date }) => date)).size;
+  return count ? `${count} \u5929 \xB7 ${found.length} \u6761\u7ED3\u679C` : "\u6682\u65E0\u5339\u914D\u8BB0\u5F55";
+}
+function normalizeSearchText(raw) {
+  return raw.replace(/\r\n/g, "\n");
+}
 var pageSize = 12;
 var JournalSearch = class extends import_obsidian4.Modal {
-  constructor(plugin, selected) {
+  constructor(plugin, selected, home) {
     super(plugin.app);
     this.plugin = plugin;
     this.selected = selected;
+    this.home = home;
     this.run = 0;
+    this.opening = false;
+    this.snapshots = /* @__PURE__ */ new Map();
   }
   focusKeyword() {
     this.query?.focus();
   }
+  dispose() {
+    this.clearReturn?.();
+    this.resume = void 0;
+    this.close();
+  }
+  current(hit) {
+    return hit.file.path === hit.path && this.plugin.catalog.paths.get(hit.date) === hit.path && this.app.vault.getAbstractFileByPath(hit.path) === hit.file;
+  }
+  buffers(file) {
+    const values = /* @__PURE__ */ new Set();
+    for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
+      if (view instanceof import_obsidian4.MarkdownView && view.file === file && view.getMode() === "source")
+        values.add(normalizeSearchText(view.editor.getValue()));
+    }
+    return values;
+  }
+  async visit(hit, state, match, run) {
+    const { workspace, vault } = this.app;
+    const missing = "\u65E0\u6CD5\u786E\u8BA4\u539F\u6587\uFF0C\u8BF7\u91CD\u65B0\u641C\u7D22";
+    if (!this.current(hit)) throw new Error(missing);
+    const disk = normalizeSearchText(await vault.read(hit.file));
+    if (run !== this.run) return;
+    if (!this.current(hit)) throw new Error(missing);
+    const sources = this.buffers(hit.file);
+    if (disk !== hit.raw || sources.size > 1) state.snapshots.delete(hit.date);
+    const leaf = workspace.getLeaf("tab");
+    await leaf.openFile(hit.file, { active: true, state: { mode: "source" } });
+    if (run !== this.run) return;
+    const view = leaf.view;
+    if (!this.current(hit) || !(view instanceof import_obsidian4.MarkdownView) || view.file !== hit.file || view.getMode() !== "source")
+      throw new Error(missing);
+    const editor = view.editor;
+    const raw = normalizeSearchText(editor.getValue());
+    const confirmed = state.locate && sources.size <= 1 && (sources.size ? sources.has(raw) : disk === raw) && this.buffers(hit.file).size <= 1;
+    let target = confirmed ? hit.target : void 0;
+    if (target && raw !== hit.raw)
+      target = locateMatch(hit, match(raw, hit.date), false)?.target;
+    this.shouldRestoreSelection = false;
+    this.resume = state;
+    this.close();
+    const back = view.containerEl.createEl("button", {
+      cls: "df-search-return",
+      text: "\u8FD4\u56DE\u641C\u7D22\u7ED3\u679C"
+    });
+    view.contentEl.before(back);
+    const watch = workspace.on("layout-change", () => {
+      if (leaf.view !== view || view.file !== hit.file || !workspace.getLeavesOfType("markdown").includes(leaf)) {
+        this.clearReturn?.();
+        this.resume = void 0;
+      }
+    });
+    this.clearReturn = () => {
+      workspace.offref(watch);
+      back.remove();
+      view.containerEl.removeClass("df-search-flash");
+      this.clearReturn = void 0;
+    };
+    back.onclick = () => {
+      this.clearReturn?.();
+      workspace.setActiveLeaf(this.home, { focus: true });
+      this.shouldRestoreSelection = true;
+      this.open();
+    };
+    if (target) {
+      const pos = { line: target.first.line - 1, ch: target.first.column - 1 };
+      editor.exec("unfoldAll");
+      editor.setCursor(pos);
+      editor.scrollIntoView({ from: pos, to: pos }, true);
+      if (hit.excerpt) {
+        view.containerEl.addClass("df-search-flash");
+        window.setTimeout(
+          () => view.containerEl.removeClass("df-search-flash"),
+          1600
+        );
+      }
+    } else if (state.locate) new import_obsidian4.Notice("\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u65E0\u6CD5\u5B9A\u4F4D\uFF0C\u5DF2\u6253\u5F00\u5F53\u5929\u539F\u6587");
+    editor.focus();
+  }
   onClose() {
     this.run++;
+    this.snapshots = /* @__PURE__ */ new Map();
+    this.stopTracking?.();
     this.owner?.unload();
     this.owner = void 0;
     this.query = void 0;
@@ -1763,14 +1945,30 @@ var JournalSearch = class extends import_obsidian4.Modal {
     const results = panel.createDiv({ cls: "df-search-results" });
     const pages = panel.createDiv({ cls: "df-search-actions" });
     const resetPage = () => {
+      this.stopTracking?.();
       this.owner?.unload();
       this.owner = void 0;
       results.empty();
       pages.empty();
     };
+    const readFilters = () => ({
+      keyword: query.value,
+      section: column.value,
+      start: from.value,
+      end: to.value
+    });
+    const launch = (submitted, resume2) => {
+      const run = this.run;
+      this.snapshots.clear();
+      status.textContent = "\u6B63\u5728\u641C\u7D22\u65E5\u8BB0\u2026";
+      void search(run, submitted, resume2).catch(() => {
+        if (run === this.run) status.textContent = "\u641C\u7D22\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+      });
+    };
     form.onsubmit = (event) => {
       event.preventDefault();
-      const run = ++this.run;
+      this.run++;
+      resetPage();
       const start = from.value, end = to.value;
       if (start && !valid(start) || end && !valid(end) || start && end && start > end) {
         status.textContent = "\u8BF7\u9009\u62E9\u6709\u6548\u65E5\u671F\uFF0C\u7ED3\u675F\u65E5\u671F\u4E0D\u80FD\u65E9\u4E8E\u5F00\u59CB\u65E5\u671F\u3002";
@@ -1781,13 +1979,10 @@ var JournalSearch = class extends import_obsidian4.Modal {
         status.textContent = "\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u6216\u9009\u62E9\u680F\u76EE\u548C\u65E5\u671F\u8303\u56F4\u3002";
         return;
       }
-      resetPage();
-      status.textContent = "\u6B63\u5728\u641C\u7D22\u65E5\u8BB0\u2026";
-      void search(run, keyword, section, start, end).catch(() => {
-        if (run === this.run) status.textContent = "\u641C\u7D22\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
-      });
+      launch({ ...readFilters(), keyword });
     };
-    const search = async (run, keyword, section, start, end) => {
+    const search = async (run, submitted, resume2) => {
+      const { keyword, section, start, end } = submitted;
       const { catalog, opts } = this.plugin;
       const match = journalMatcher(
         opts.sections,
@@ -1797,6 +1992,39 @@ var JournalSearch = class extends import_obsidian4.Modal {
       );
       const dates = Array.from(catalog.paths.keys()).sort().reverse().filter((date) => (!start || date >= start) && (!end || date <= end));
       const found = [];
+      const snapshots = /* @__PURE__ */ new Map();
+      const rules = JSON.stringify([opts.sections, opts.aliases]);
+      const stamp = (date, file) => [
+        catalog.revision(date),
+        file.stat.mtime,
+        file.stat.ctime,
+        file.stat.size,
+        rules
+      ].join(":");
+      const current = (date) => {
+        const prior = resume2?.snapshots.get(date);
+        if (!prior || catalog.paths.get(date) !== prior.path || this.app.vault.getAbstractFileByPath(prior.path) !== prior.file || stamp(date, prior.file) !== prior.stamp)
+          return false;
+        const buffers = this.buffers(prior.file);
+        if (!buffers.size) return prior.buffer === void 0;
+        return buffers.size === 1 && buffers.has(prior.buffer ?? prior.matchedText ?? "");
+      };
+      if (resume2 && resume2.snapshots.size === dates.length && dates.every(current)) {
+        this.snapshots = resume2.snapshots;
+        const { found: found2, index: index2 } = resume2;
+        status.textContent = countLabel(found2);
+        renderPage(
+          found2,
+          Math.floor(index2 / pageSize),
+          submitted,
+          match,
+          run,
+          resume2,
+          index2,
+          true
+        );
+        return;
+      }
       let unavailable = 0;
       for (let i = 0; i < dates.length && run === this.run; i += 16) {
         const batch = await Promise.all(
@@ -1806,8 +2034,28 @@ var JournalSearch = class extends import_obsidian4.Modal {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (!(file instanceof import_obsidian4.TFile)) return [];
             try {
-              const raw = await this.app.vault.cachedRead(file);
-              return run === this.run && catalog.paths.get(date) === path ? match(raw, date).map((hit) => ({ ...hit, date, path })) : [];
+              const version = stamp(date, file);
+              const disk = resume2 ? await this.app.vault.read(file) : await this.app.vault.cachedRead(file);
+              const buffers = this.buffers(file);
+              const raw = buffers.size === 1 ? [...buffers][0] : normalizeSearchText(disk);
+              if (run !== this.run || catalog.paths.get(date) !== path)
+                return [];
+              const hits = match(raw, date).map((hit) => ({
+                ...hit,
+                date,
+                path,
+                file,
+                raw
+              }));
+              if (buffers.size <= 1)
+                snapshots.set(date, {
+                  file,
+                  path,
+                  stamp: version,
+                  buffer: buffers.size ? raw : void 0,
+                  matchedText: hits[0]?.raw
+                });
+              return hits;
             } catch {
               unavailable++;
               return [];
@@ -1819,14 +2067,49 @@ var JournalSearch = class extends import_obsidian4.Modal {
           await new Promise((resolve) => window.setTimeout(resolve, 0));
       }
       if (run !== this.run) return;
-      const count = new Set(found.map(({ date }) => date)).size;
-      status.textContent = (count ? `${count} \u5929 \xB7 ${found.length} \u6761\u7ED3\u679C` : "\u6682\u65E0\u5339\u914D\u8BB0\u5F55") + (unavailable ? `\uFF08${unavailable} \u7BC7\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\uFF09` : "");
-      if (found.length) renderPage(found, 0);
+      this.snapshots = snapshots;
+      status.textContent = countLabel(found) + (unavailable ? `\uFF08${unavailable} \u7BC7\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\uFF09` : "");
+      if (!found.length) {
+        if (resume2) query.focus();
+        return;
+      }
+      const original = resume2 && follow(resume2.found[resume2.index], found);
+      const index = original ? found.indexOf(original) : Math.min(resume2?.index ?? 0, found.length - 1);
+      const page = Math.floor(index / pageSize);
+      renderPage(found, page, submitted, match, run, resume2, index, !!original);
     };
-    const renderPage = (found, page) => {
+    const renderPage = (found, page, submitted, match, run, resume2, index = 0, retained = false) => {
       resetPage();
       const owner = this.owner = new import_obsidian4.Component();
       owner.load();
+      const expanded = new Set(
+        resume2?.expanded.map((hit) => follow(hit, found))
+      );
+      const details = /* @__PURE__ */ new Map();
+      let focus;
+      const bind = (button3, hit, locate) => {
+        if (resume2 && (found[index] === hit || !locate && !resume2.locate && found[index].date === hit.date) && (locate === resume2.locate || !hit.target || !retained))
+          focus = button3;
+        button3.onclick = () => {
+          if (this.opening) return;
+          this.opening = true;
+          const state = {
+            snapshots: this.snapshots,
+            draft: readFilters(),
+            submitted,
+            found,
+            index: found.indexOf(hit),
+            locate,
+            top: button3.getBoundingClientRect().top,
+            expanded: [...details].filter(([, detail]) => detail.open).map(([item]) => item)
+          };
+          void this.visit(hit, state, match, run).catch(() => {
+            if (run === this.run) new import_obsidian4.Notice("\u65E0\u6CD5\u786E\u8BA4\u539F\u6587\uFF0C\u8BF7\u91CD\u65B0\u641C\u7D22");
+          }).finally(() => {
+            this.opening = false;
+          });
+        };
+      };
       let date = "";
       let article = results;
       for (const hit of found.slice(page * pageSize, (page + 1) * pageSize)) {
@@ -1835,20 +2118,23 @@ var JournalSearch = class extends import_obsidian4.Modal {
           article = results.createEl("article", { cls: "df-search-day" });
           const header = article.createDiv({ cls: "df-search-day-header" });
           header.createEl("h3", { text: date });
-          header.createEl("button", {
-            type: "button",
-            text: "\u6253\u5F00\u539F\u6587"
-          }).onclick = () => {
-            const file = this.app.vault.getAbstractFileByPath(hit.path);
-            if (!(file instanceof import_obsidian4.TFile)) {
-              new import_obsidian4.Notice("\u627E\u4E0D\u5230\u539F\u6587\uFF0C\u8BF7\u91CD\u65B0\u641C\u7D22");
-              return;
-            }
-            this.close();
-            void this.app.workspace.getLeaf("tab").openFile(file);
-          };
+          bind(
+            header.createEl("button", { type: "button", text: "\u6253\u5F00\u539F\u6587" }),
+            hit,
+            false
+          );
         }
         const entry = article.createDiv({ cls: "df-search-hit" });
+        if (hit.target)
+          bind(
+            entry.createEl("button", {
+              type: "button",
+              cls: "df-search-locate",
+              text: hit.excerpt ? "\u5B9A\u4F4D\u6B64\u6BB5" : "\u5B9A\u4F4D\u6B64\u5757"
+            }),
+            hit,
+            true
+          );
         const preview = (host) => {
           const body = host.createDiv({
             cls: "df-search-body markdown-rendered"
@@ -1873,6 +2159,11 @@ var JournalSearch = class extends import_obsidian4.Modal {
           snippet.createSpan({ text: hit.excerpt.before });
           snippet.createEl("mark", { text: hit.excerpt.match });
           snippet.createSpan({ text: hit.excerpt.after });
+          details.set(hit, detail);
+          if (expanded.has(hit)) {
+            detail.open = true;
+            preview(detail);
+          }
           detail.ontoggle = () => {
             if (detail.open && !detail.querySelector(".df-search-body"))
               preview(detail);
@@ -1882,10 +2173,15 @@ var JournalSearch = class extends import_obsidian4.Modal {
           preview(entry);
         }
       }
+      if (resume2) {
+        const button3 = focus ?? results.querySelector("button");
+        if (button3)
+          this.restore(button3, results, retained ? resume2.top : void 0);
+      }
       const total = Math.ceil(found.length / pageSize);
       if (total < 2) return;
       const move = (target) => {
-        renderPage(found, target);
+        renderPage(found, target, submitted, match, run);
         results.tabIndex = -1;
         results.focus();
         results.scrollIntoView({ block: "start" });
@@ -1898,6 +2194,48 @@ var JournalSearch = class extends import_obsidian4.Modal {
       next.disabled = page + 1 === total;
       next.onclick = () => move(page + 1);
     };
+    const resume = this.resume;
+    this.resume = void 0;
+    if (resume) {
+      query.value = resume.draft.keyword;
+      column.value = resume.draft.section;
+      from.value = resume.draft.start;
+      to.value = resume.draft.end;
+      this.run++;
+      launch(resume.submitted, resume);
+    }
+  }
+  restore(button3, results, top) {
+    button3.focus({ preventScroll: true });
+    button3.scrollIntoView({ block: "nearest" });
+    const panel = this.contentEl;
+    const adjust = () => {
+      if (!button3.isConnected || !button3.matches(":focus") || top === void 0)
+        return;
+      let scroll = panel;
+      while (scroll.scrollHeight <= scroll.clientHeight && scroll !== this.modalEl && scroll.parentElement)
+        scroll = scroll.parentElement;
+      scroll.scrollTop += button3.getBoundingClientRect().top - top;
+    };
+    const observer = new ResizeObserver(adjust);
+    observer.observe(results);
+    adjust();
+    const frame = window.requestAnimationFrame(() => {
+      if (this.stopTracking !== stop || !button3.isConnected) return;
+      button3.focus({ preventScroll: true });
+      button3.scrollIntoView({ block: "nearest" });
+      adjust();
+    });
+    const stop = () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      for (const event of ["wheel", "touchstart", "keydown", "pointerdown"])
+        panel.removeEventListener(event, stop);
+      this.stopTracking = void 0;
+    };
+    this.stopTracking = stop;
+    for (const event of ["wheel", "touchstart", "keydown", "pointerdown"])
+      panel.addEventListener(event, stop);
   }
 };
 
@@ -2565,7 +2903,7 @@ var Folio = class extends import_obsidian7.ItemView {
   }
   async onClose() {
     this.ready = false;
-    this.searchModal?.close();
+    this.searchModal?.dispose();
     this.calendarModal?.close();
     this.todoModal?.close();
     this.memory?.owner.unload();
@@ -2674,9 +3012,9 @@ var Folio = class extends import_obsidian7.ItemView {
     return { x: r.right - 150, y: r.bottom };
   }
   search() {
-    this.searchModal?.close();
+    this.searchModal?.dispose();
     this.closeHover();
-    const modal = new JournalSearch(this.p, this.selected);
+    const modal = new JournalSearch(this.p, this.selected, this.leaf);
     this.searchModal = modal;
     modal.open();
     modal.focusKeyword();

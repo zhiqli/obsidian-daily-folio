@@ -333,22 +333,54 @@ function metadataEnd(raw: string) {
 export function readable(raw: string) {
   return readableBody(raw.slice(metadataEnd(raw)));
 }
-function readableBody(raw: string) {
-  return raw
-    .replace(/^---[ \t]*\r?\n/, "")
-    .replace(
-      /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
-      "",
-    )
-    .replace(
-      /^([ \t]*(?:>[ \t]*)+)(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\1\2[ \t]*\r?$/gim,
-      "",
-    )
-    .replace(/^今天是.*dateformat.*那年今日.*$/gm, "")
-    .replace(/^##\s*(?:📸\s*)?历史上的今天\s*$/gm, "")
-    .replace(/^>\s*\[!warning\].*情绪稳定.*$/gm, "")
-    .trim();
+const hiddenBody = [
+  /^---[ \t]*\r?\n/,
+  /^[ \t]*(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\s*\1[ \t]*\r?$/gim,
+  /^([ \t]*(?:>[ \t]*)+)(`{3,}|~{3,})(?:dataview(?:js)?|tasks)\b[^\n]*\n[\s\S]*?^\1\2[ \t]*\r?$/gim,
+  /^今天是.*dateformat.*那年今日.*$/gm,
+  /^##\s*(?:📸\s*)?历史上的今天\s*$/gm,
+  /^>\s*\[!warning\].*情绪稳定.*$/gm,
+];
+
+// Store only the cuts in each filtering pass. A long note with few hidden
+// lines needs no per-character offset table. Undo passes in reverse order.
+type Cut = { at: number; removed: number };
+function readableBody(raw: string, passes?: Cut[][]) {
+  for (const pattern of hiddenBody) {
+    if (!passes) {
+      raw = raw.replace(pattern, "");
+      continue;
+    }
+    const cuts: Cut[] = [];
+    let removed = 0;
+    raw = raw.replace(pattern, (text: string, ...args: unknown[]) => {
+      const at = Number(args[args.length - 2]) - removed;
+      removed += text.length;
+      cuts.push({ at, removed });
+      return "";
+    });
+    if (cuts.length) passes.push(cuts);
+  }
+  const leading = raw.length - raw.trimStart().length;
+  if (leading) passes?.push([{ at: 0, removed: leading }]);
+  return raw.trim();
 }
+
+function sourceOffset(passes: Cut[][], offset: number) {
+  for (let i = passes.length - 1; i >= 0; i--) {
+    const cuts = passes[i];
+    let lo = 0,
+      hi = cuts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cuts[mid].at <= offset) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo) offset += cuts[lo - 1].removed;
+  }
+  return offset;
+}
+
 export function previewSections(raw: string, names = defaults) {
   const heads = scan(raw, names).lines.filter((l) => l.heading);
   const parts: string[] = Array<string>(names.length + 1).fill("");
@@ -363,7 +395,16 @@ export function previewSections(raw: string, names = defaults) {
   return parts.map(readable);
 }
 
+// One-based source coordinates. Obsidian uses zero-based UTF-16 positions.
+type SourcePoint = { line: number; column: number };
 export type JournalMatch = {
+  target?: {
+    heading: string;
+    start: SourcePoint;
+    first: SourcePoint;
+    original: string;
+    unique: boolean;
+  };
   section: string;
   markdown: string;
   excerpt?: { before: string; match: string; after: string };
@@ -386,22 +427,52 @@ export function journalMatcher(
       /^\d{4}(?:-\d\d){0,2}$/.test(query) && date.startsWith(query);
     const headings = scan(raw).lines.filter((line) => line.heading);
     const matches: JournalMatch[] = [];
+    const lines = [0];
+    for (const m of raw.matchAll(/\n/g)) lines.push(m.index + 1);
+    function point(offset: number) {
+      let lo = 0,
+        hi = lines.length;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >>> 1;
+        if (lines[mid] <= offset) lo = mid;
+        else hi = mid;
+      }
+      return { line: lo + 1, column: offset - lines[lo] + 1 };
+    }
+    let headingText = "";
     let start = metadataEnd(raw);
     let title = "";
     let current: string | undefined;
     function collect(end: number) {
       if (section && current !== section) return;
-      const body = readableBody(raw.slice(start, end));
+      const passes: Cut[][] = [];
+      const body = readableBody(raw.slice(start, end), passes);
+      const source = (at: number) => start + sourceOffset(passes, at);
+      function target(at: number, markdown: string, first = 0) {
+        return {
+          heading: headingText,
+          start: point(source(at)),
+          first: point(source(at + first)),
+          original: raw.slice(source(at), source(at + markdown.length - 1) + 1),
+          unique: true,
+        };
+      }
       if (!body) return;
       const name = current || title || "正文";
       if (!pattern || matchDate) {
-        matches.push({ section: name, markdown: body });
+        matches.push({
+          section: name,
+          markdown: body,
+          target: target(0, body),
+        });
         return;
       }
       const breaks = scan(body).lines.filter((line) => !line.text);
       let offset = 0;
       for (const stop of [...breaks.map((line) => line.end), body.length]) {
-        const markdown = body.slice(offset, stop).trim();
+        const part = body.slice(offset, stop);
+        const markdown = part.trim();
+        const at = offset + part.length - part.trimStart().length;
         offset = stop;
         const text = markdown.replace(/\s+/g, " ");
         const hit = pattern.exec(text);
@@ -409,7 +480,14 @@ export function journalMatcher(
         const left = Math.max(0, hit.index - 36);
         const right = hit.index + hit[0].length;
         const end = Math.min(text.length, right + 64);
+        // Undo whitespace collapsing only up to the first matched character.
+        let first = hit.index;
+        for (const gap of markdown.matchAll(/\s+/g)) {
+          if (gap.index >= first) break;
+          first += gap[0].length - 1;
+        }
         matches.push({
+          target: target(at, markdown, first),
           section: name,
           markdown,
           excerpt: {
@@ -422,6 +500,7 @@ export function journalMatcher(
     }
     for (const heading of headings) {
       collect(heading.index);
+      headingText = heading.text;
       title = label(heading.text.replace(/^#{1,2}\s+/, ""));
       current = /^##\s/.test(heading.text) ? titles.get(title) : undefined;
       start = heading.end;
@@ -429,8 +508,38 @@ export function journalMatcher(
     collect(raw.length);
     if (matchDate && !section && !matches.length)
       matches.push({ section: "正文", markdown: "" });
+    const seen = new Map<string, NonNullable<JournalMatch["target"]>>();
+    for (const { target } of matches) {
+      if (!target) continue;
+      const key = JSON.stringify([target.heading, target.original]);
+      const previous = seen.get(key);
+      if (previous) previous.unique = target.unique = false;
+      seen.set(key, target);
+    }
     return matches;
   };
+}
+
+// An unchanged snapshot disambiguates identical paragraphs. Once edited,
+// neither the old nor the new side may have multiple possible identities.
+export function locateMatch<T extends JournalMatch>(
+  old: JournalMatch,
+  candidates: T[],
+  unchanged: boolean,
+) {
+  const before = old.target;
+  if (!before) return candidates.find((hit) => !hit.target);
+  return candidates.find(
+    ({ target, section }) =>
+      target &&
+      old.section === section &&
+      target.heading === before.heading &&
+      target.original === before.original &&
+      (unchanged
+        ? target.start.line === before.start.line &&
+          target.start.column === before.start.column
+        : before.unique && target.unique),
+  );
 }
 
 // Prefix sums include the trailing edge. Clamp elastic overscroll at both ends.
