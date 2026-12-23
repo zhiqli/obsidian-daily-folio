@@ -6,14 +6,14 @@
 
 每天依然是库里的一篇 Markdown。打开今天、翻月或搜索都不会建档。第一次保存有内容的记录时，拾日才创建当天的文件。
 
-<a href="https://raw.githubusercontent.com/zhiqli/obsidian-daily-folio/main/docs/daily-folio-landing.mp4">
+<a href="https://cdn.jsdelivr.net/gh/zhiqli/obsidian-daily-folio@main/docs/daily-folio-landing.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/daily-folio-cover.jpg">
-    <img src="docs/daily-folio-preview.gif" alt="拾日 0.8.0 演示。从电脑上写日记、回顾往年记录，到 iPhone 续写并通过 GitHub 同步。" width="100%">
+    <img src="docs/daily-folio-preview.gif" alt="拾日演示。从电脑上写日记、回顾往年记录，到 iPhone 续写并通过 GitHub 同步。" width="100%">
   </picture>
 </a>
 
-[观看有声演示 · 50 秒 · 1080p](https://raw.githubusercontent.com/zhiqli/obsidian-daily-folio/main/docs/daily-folio-landing.mp4)
+[观看有声演示 · 50 秒 · 1080p](https://cdn.jsdelivr.net/gh/zhiqli/obsidian-daily-folio@main/docs/daily-folio-landing.mp4) · [下载 MP4](https://raw.githubusercontent.com/zhiqli/obsidian-daily-folio/main/docs/daily-folio-landing.mp4)
 
 ## 安装
 

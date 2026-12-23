@@ -6,14 +6,14 @@ Daily Folio gives your Obsidian daily notes a continuous reading view. Scroll th
 
 Each day is still a Markdown file in your vault. You can open today, browse the calendar, and search your journal before writing a word. Daily Folio creates the note on the first save with content.
 
-<a href="https://raw.githubusercontent.com/zhiqli/obsidian-daily-folio/main/docs/daily-folio-landing.mp4">
+<a href="https://cdn.jsdelivr.net/gh/zhiqli/obsidian-daily-folio@main/docs/daily-folio-landing.mp4">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/daily-folio-cover.jpg">
-    <img src="docs/daily-folio-preview.gif" alt="Daily Folio 0.8.0 demo in Chinese. Write a daily note, revisit past entries, continue on iPhone and sync with GitHub." width="100%">
+    <img src="docs/daily-folio-preview.gif" alt="Daily Folio demo in Chinese. Write a daily note, revisit past entries, continue on iPhone and sync with GitHub." width="100%">
   </picture>
 </a>
 
-[Watch the demo with sound · 50 seconds · 1080p](https://raw.githubusercontent.com/zhiqli/obsidian-daily-folio/main/docs/daily-folio-landing.mp4)
+[Watch the demo with sound · 50 seconds · 1080p](https://cdn.jsdelivr.net/gh/zhiqli/obsidian-daily-folio@main/docs/daily-folio-landing.mp4) · [Download MP4](https://raw.githubusercontent.com/zhiqli/obsidian-daily-folio/main/docs/daily-folio-landing.mp4)
 
 ## Install
 
