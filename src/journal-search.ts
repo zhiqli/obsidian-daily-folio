@@ -95,17 +95,19 @@ export class JournalSearch extends Modal {
     );
   }
 
-  private buffers(file: TFile) {
-    const values = new Set<string>();
-    for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
-      if (
-        view instanceof MarkdownView &&
+  private sources(file: TFile) {
+    return this.app.workspace.getLeavesOfType("markdown").flatMap((leaf) => {
+      const { view } = leaf;
+      return view instanceof MarkdownView &&
         view.file === file &&
         view.getMode() === "source"
-      )
-        values.add(normalizeSearchText(view.editor.getValue()));
-    }
-    return values;
+        ? [{ leaf, raw: normalizeSearchText(view.editor.getValue()) }]
+        : [];
+    });
+  }
+
+  private buffers(file: TFile) {
+    return new Set(this.sources(file).map((source) => source.raw));
   }
 
   private async visit(
@@ -117,14 +119,32 @@ export class JournalSearch extends Modal {
     const { workspace, vault } = this.app;
     const missing = "无法确认原文，请重新搜索";
     if (!this.current(hit)) throw new Error(missing);
-    // Never reopen by name or reuse the user's editing leaf.
+
     const disk = normalizeSearchText(await vault.read(hit.file));
     if (run !== this.run) return;
     if (!this.current(hit)) throw new Error(missing);
-    const sources = this.buffers(hit.file);
+    const editors = this.sources(hit.file);
+    const sources = new Set(editors.map((source) => source.raw));
     if (disk !== hit.raw || sources.size > 1) state.snapshots.delete(hit.date);
-    const leaf = workspace.getLeaf("tab");
-    await leaf.openFile(hit.file, { active: true, state: { mode: "source" } });
+    // Opening another tab can load stale disk text before autosave. Only
+    // navigate a sole dirty source when its paragraph still matches uniquely.
+    const [draft] = sources;
+    const reuse =
+      state.locate &&
+      editors.length === 1 &&
+      draft !== undefined &&
+      draft !== disk &&
+      (draft === hit.raw || !!locateMatch(hit, match(draft, hit.date), false));
+    const leaf = reuse ? editors[0].leaf : workspace.getLeaf("tab");
+    if (reuse) {
+      await workspace.revealLeaf(leaf);
+      if (run !== this.run) return;
+      workspace.setActiveLeaf(leaf, { focus: true });
+    } else
+      await leaf.openFile(hit.file, {
+        active: true,
+        state: { mode: "source" },
+      });
     if (run !== this.run) return;
     const view = leaf.view;
     if (
@@ -177,7 +197,30 @@ export class JournalSearch extends Modal {
     };
     if (target) {
       const pos = { line: target.first.line - 1, ch: target.first.column - 1 };
-      editor.exec("unfoldAll");
+      // Selection reveals only enclosing folds. A queued fold callback
+      // would later snapshot that temporary reveal. Discard the one from
+      // tab initialization, or let an existing user fold operation finish
+      // against its original folds first. This is separate from note saves.
+      const mode = view.currentMode as {
+        requestSaveFolds?: { cancel?: () => void; run?: () => void };
+      };
+      if (reuse) mode?.requestSaveFolds?.run?.();
+      else mode?.requestSaveFolds?.cancel?.();
+      editor.focus();
+      // Live Preview remaps a cursor at a hidden opening delimiter back
+      // to its start asynchronously. Reveal the inline span from inside
+      // first, without leaving a selection or splitting a surrogate pair.
+      if (hit.excerpt) {
+        const line = editor.getLine(pos.line);
+        const next =
+          pos.ch + ((line.codePointAt(pos.ch) ?? 0) > 0xffff ? 2 : 1);
+        if (
+          pos.ch > 0 &&
+          "*_~=`[".includes(line[pos.ch - 1]) &&
+          next < line.length
+        )
+          editor.setCursor({ line: pos.line, ch: next });
+      }
       editor.setCursor(pos);
       editor.scrollIntoView({ from: pos, to: pos }, true);
       if (hit.excerpt) {
@@ -187,8 +230,10 @@ export class JournalSearch extends Modal {
           1600,
         );
       }
-    } else if (state.locate) new Notice("内容已变化，无法定位，已打开当天原文");
-    editor.focus();
+    } else {
+      if (state.locate) new Notice("内容已变化，无法定位，已打开当天原文");
+      editor.focus();
+    }
   }
 
   onClose() {
@@ -461,7 +506,9 @@ export class JournalSearch extends Modal {
             found,
             index: found.indexOf(hit),
             locate,
-            top: button.getBoundingClientRect().top,
+            top:
+              button.getBoundingClientRect().top -
+              this.viewport(results).getBoundingClientRect().top,
             expanded: [...details]
               .filter(([, detail]) => detail.open)
               .map(([item]) => item),
@@ -538,26 +585,33 @@ export class JournalSearch extends Modal {
           preview(entry);
         }
       }
+      const total = Math.ceil(found.length / pageSize);
+      if (total >= 2) {
+        const move = (target: number) => {
+          renderPage(found, target, submitted, match, run);
+          results.tabIndex = -1;
+          results.focus();
+          results.scrollIntoView({ block: "start" });
+        };
+        const back = pages.createEl("button", {
+          type: "button",
+          text: "上一页",
+        });
+        back.disabled = page === 0;
+        back.onclick = () => move(page - 1);
+        pages.createSpan({ text: `${page + 1} / ${total}` });
+        const next = pages.createEl("button", {
+          type: "button",
+          text: "下一页",
+        });
+        next.disabled = page + 1 === total;
+        next.onclick = () => move(page + 1);
+      }
       if (resume) {
         const button = focus ?? results.querySelector("button");
         if (button)
           this.restore(button, results, retained ? resume.top : undefined);
       }
-      const total = Math.ceil(found.length / pageSize);
-      if (total < 2) return;
-      const move = (target: number) => {
-        renderPage(found, target, submitted, match, run);
-        results.tabIndex = -1;
-        results.focus();
-        results.scrollIntoView({ block: "start" });
-      };
-      const back = pages.createEl("button", { type: "button", text: "上一页" });
-      back.disabled = page === 0;
-      back.onclick = () => move(page - 1);
-      pages.createSpan({ text: `${page + 1} / ${total}` });
-      const next = pages.createEl("button", { type: "button", text: "下一页" });
-      next.disabled = page + 1 === total;
-      next.onclick = () => move(page + 1);
     };
 
     const resume = this.resume;
@@ -572,6 +626,19 @@ export class JournalSearch extends Modal {
     }
   }
 
+  private viewport(results: HTMLElement) {
+    let node = results;
+    while (node !== this.modalEl && node.parentElement) {
+      if (
+        node.scrollHeight > node.clientHeight &&
+        /auto|scroll/.test(window.getComputedStyle(node).overflowY)
+      )
+        return node;
+      node = node.parentElement;
+    }
+    return this.modalEl;
+  }
+
   private restore(
     button: HTMLButtonElement,
     results: HTMLElement,
@@ -583,17 +650,27 @@ export class JournalSearch extends Modal {
     const adjust = () => {
       if (!button.isConnected || !button.matches(":focus") || top === undefined)
         return;
-      let scroll = panel;
-      while (
-        scroll.scrollHeight <= scroll.clientHeight &&
-        scroll !== this.modalEl &&
-        scroll.parentElement
-      )
-        scroll = scroll.parentElement;
-      scroll.scrollTop += button.getBoundingClientRect().top - top;
+      const scroll = this.viewport(results);
+      const rect = button.getBoundingClientRect();
+      const offset = rect.top - scroll.getBoundingClientRect().top;
+      const desired = Math.max(
+        0,
+        Math.min(top, scroll.clientHeight - rect.height),
+      );
+      scroll.scrollTop = Math.max(
+        0,
+        Math.min(
+          scroll.scrollHeight - scroll.clientHeight,
+          scroll.scrollTop + offset - desired,
+        ),
+      );
     };
     const observer = new ResizeObserver(adjust);
     observer.observe(results);
+    observer.observe(panel);
+    observer.observe(this.modalEl);
+    for (const entry of Array.from(results.querySelectorAll(".df-search-hit")))
+      observer.observe(entry);
     adjust();
     // The host can focus its first field after onOpen. Reassert the anchor
     // once layout settles, unless a new search or user input took over.

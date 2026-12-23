@@ -1082,7 +1082,14 @@ async function checkSearchNavigation(Search) {
     (_, i) => "第" + (i + 1) + "行 **needle**",
   );
   let disk = "## 旧阅读\n" + paragraphs.join("\n\n");
-  let buffer, position, scroll, unfolded, leaf;
+  let buffer,
+    position,
+    scroll,
+    leaf,
+    staleTab = false;
+  const moves = [];
+  let cancelled = 0,
+    completed = 0;
   const home = {};
   const vault = {
     getAbstractFileByPath: (k) => (k === path ? current : null),
@@ -1099,7 +1106,11 @@ async function checkSearchNavigation(Search) {
     on: () => ({}),
     offref() {},
     getLeavesOfType: () => (leaf ? [leaf] : []),
+    async revealLeaf(l) {
+      assert.equal(l, leaf);
+    },
     setActiveLeaf(l) {
+      if (l === leaf) return;
       assert.equal(l, home);
       returned++;
     },
@@ -1111,20 +1122,27 @@ async function checkSearchNavigation(Search) {
           assert.equal(opts.state.mode, "source");
           opened++;
           position = scroll = undefined;
-          unfolded = false;
+          const initial = staleTab ? disk : undefined;
           const view = new fake.MarkdownView();
           view.file = file;
           view.containerEl = doc.body.createDiv();
           view.contentEl = view.containerEl.createDiv();
+          view.currentMode = {
+            requestSaveFolds: {
+              cancel: () => cancelled++,
+              run: () => completed++,
+            },
+          };
           view.getMode = () => "source";
           view.editor = {
-            getValue: () => buffer ?? disk,
-            exec(cmd) {
-              assert.equal(cmd, "unfoldAll");
-              unfolded = true;
+            getValue: () => initial ?? buffer ?? disk,
+            getLine(n) {
+              return this.getValue().split(/\r?\n/)[n];
             },
+            exec: assert.fail,
+            setValue: assert.fail,
             setCursor(pos) {
-              assert(unfolded);
+              moves.push(pos);
               position = pos;
             },
             scrollIntoView(range, center) {
@@ -1148,6 +1166,7 @@ async function checkSearchNavigation(Search) {
     date,
     home,
   );
+  modal.modalEl = modal.contentEl;
   modal.open();
   const panel = modal.contentEl;
   const get = (selector) => panel.querySelector(selector);
@@ -1180,6 +1199,8 @@ async function checkSearchNavigation(Search) {
   assert.equal(locate().length, 1);
   assert.equal(locate()[0].textContent, "定位此段");
   Object.defineProperty(panel, "scrollHeight", { value: 1500 });
+  Object.defineProperty(panel, "clientHeight", { value: 500 });
+  panel.style.overflowY = "auto";
   locate()[0].getBoundingClientRect = () => ({ top: 180 });
   const detail = get("details");
   detail.open = true;
@@ -1270,6 +1291,92 @@ async function checkSearchNavigation(Search) {
   assert.equal(position, undefined);
   await back();
   assert.equal(locate().length, 1);
+  // Inserting a result moves #12 to the start of the next page.
+  // Its old offset is unreachable. A later reflow makes it reachable.
+  leaf = undefined;
+  disk = "## 旧阅读\n" + paragraphs.join("\n\n");
+  await submit("needle");
+  let panelTop = 60;
+  panel.getBoundingClientRect = () => ({ top: panelTop });
+  locate()[11].getBoundingClientRect = () => ({
+    top: panelTop + 420,
+    height: 30,
+  });
+  locate()[11].click();
+  await tick();
+  buffer = "## 旧阅读\nadded needle\n\n" + paragraphs.join("\n\n");
+  panelTop = 120;
+  panel.scrollTop = 80;
+  const oldObserver = global.ResizeObserver;
+  let resize;
+  global.ResizeObserver = class extends oldObserver {
+    constructor(callback) {
+      super();
+      resize = callback;
+    }
+  };
+  await back();
+  global.ResizeObserver = oldObserver;
+  assert.equal(doc.activeElement, locate()[0]);
+  assert.match(locate()[0].parentElement.textContent, /第12行/);
+  assert.match(panel.textContent, /2 \/ 3/);
+  let natural = 260;
+  const button = locate()[0];
+  button.getBoundingClientRect = () => ({
+    top: panelTop + natural - panel.scrollTop,
+    height: 30,
+  });
+  for (natural of [260, 700, 1600]) {
+    resize();
+    const expected = Math.max(natural - 1000, Math.min(420, natural));
+    assert(
+      Math.abs(button.getBoundingClientRect().top - panelTop - expected) <= 4,
+    );
+  }
+  buffer = undefined;
+  for (const newline of ["\n", "\r\n"]) {
+    leaf = undefined;
+    disk = [
+      "## 旧阅读",
+      ...Array(9).fill(""),
+      "😀 **key** key",
+      "",
+      "",
+      "  soft",
+      "wrap",
+    ].join(newline);
+    await submit("key");
+    moves.length = 0;
+    locate()[0].click();
+    await tick();
+    assert.deepEqual(moves, [
+      { line: 10, ch: 6 },
+      { line: 10, ch: 5 },
+    ]);
+    assert.deepEqual(scroll, position);
+    await back();
+
+    await submit("soft wrap");
+    const original = leaf;
+    const previous = cancelled,
+      priorFolds = completed;
+    assert(previous > 0);
+    const priorDisk = disk;
+    const draft = (buffer = "前文" + newline.repeat(2) + disk);
+    staleTab = true;
+    locate()[0].click();
+    await tick();
+    assert.equal(leaf, original);
+    assert.equal(cancelled, previous);
+    assert.equal(completed, priorFolds + 1);
+    assert.deepEqual(position, { line: 15, ch: 2 });
+    assert.deepEqual(scroll, position);
+    assert.equal(buffer, draft);
+    assert.equal(disk, priorDisk);
+    await back();
+    staleTab = false;
+    buffer = undefined;
+  }
   leaf = undefined;
   let release;
   vault.cachedRead = () =>

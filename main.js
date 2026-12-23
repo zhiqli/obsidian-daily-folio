@@ -1821,13 +1821,14 @@ var JournalSearch = class extends import_obsidian4.Modal {
   current(hit) {
     return hit.file.path === hit.path && this.plugin.catalog.paths.get(hit.date) === hit.path && this.app.vault.getAbstractFileByPath(hit.path) === hit.file;
   }
+  sources(file) {
+    return this.app.workspace.getLeavesOfType("markdown").flatMap((leaf) => {
+      const { view } = leaf;
+      return view instanceof import_obsidian4.MarkdownView && view.file === file && view.getMode() === "source" ? [{ leaf, raw: normalizeSearchText(view.editor.getValue()) }] : [];
+    });
+  }
   buffers(file) {
-    const values = /* @__PURE__ */ new Set();
-    for (const { view } of this.app.workspace.getLeavesOfType("markdown")) {
-      if (view instanceof import_obsidian4.MarkdownView && view.file === file && view.getMode() === "source")
-        values.add(normalizeSearchText(view.editor.getValue()));
-    }
-    return values;
+    return new Set(this.sources(file).map((source) => source.raw));
   }
   async visit(hit, state, match, run) {
     const { workspace, vault } = this.app;
@@ -1836,10 +1837,21 @@ var JournalSearch = class extends import_obsidian4.Modal {
     const disk = normalizeSearchText(await vault.read(hit.file));
     if (run !== this.run) return;
     if (!this.current(hit)) throw new Error(missing);
-    const sources = this.buffers(hit.file);
+    const editors = this.sources(hit.file);
+    const sources = new Set(editors.map((source) => source.raw));
     if (disk !== hit.raw || sources.size > 1) state.snapshots.delete(hit.date);
-    const leaf = workspace.getLeaf("tab");
-    await leaf.openFile(hit.file, { active: true, state: { mode: "source" } });
+    const [draft] = sources;
+    const reuse = state.locate && editors.length === 1 && draft !== void 0 && draft !== disk && (draft === hit.raw || !!locateMatch(hit, match(draft, hit.date), false));
+    const leaf = reuse ? editors[0].leaf : workspace.getLeaf("tab");
+    if (reuse) {
+      await workspace.revealLeaf(leaf);
+      if (run !== this.run) return;
+      workspace.setActiveLeaf(leaf, { focus: true });
+    } else
+      await leaf.openFile(hit.file, {
+        active: true,
+        state: { mode: "source" }
+      });
     if (run !== this.run) return;
     const view = leaf.view;
     if (!this.current(hit) || !(view instanceof import_obsidian4.MarkdownView) || view.file !== hit.file || view.getMode() !== "source")
@@ -1878,7 +1890,16 @@ var JournalSearch = class extends import_obsidian4.Modal {
     };
     if (target) {
       const pos = { line: target.first.line - 1, ch: target.first.column - 1 };
-      editor.exec("unfoldAll");
+      const mode = view.currentMode;
+      if (reuse) mode?.requestSaveFolds?.run?.();
+      else mode?.requestSaveFolds?.cancel?.();
+      editor.focus();
+      if (hit.excerpt) {
+        const line = editor.getLine(pos.line);
+        const next = pos.ch + ((line.codePointAt(pos.ch) ?? 0) > 65535 ? 2 : 1);
+        if (pos.ch > 0 && "*_~=`[".includes(line[pos.ch - 1]) && next < line.length)
+          editor.setCursor({ line: pos.line, ch: next });
+      }
       editor.setCursor(pos);
       editor.scrollIntoView({ from: pos, to: pos }, true);
       if (hit.excerpt) {
@@ -1888,8 +1909,10 @@ var JournalSearch = class extends import_obsidian4.Modal {
           1600
         );
       }
-    } else if (state.locate) new import_obsidian4.Notice("\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u65E0\u6CD5\u5B9A\u4F4D\uFF0C\u5DF2\u6253\u5F00\u5F53\u5929\u539F\u6587");
-    editor.focus();
+    } else {
+      if (state.locate) new import_obsidian4.Notice("\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u65E0\u6CD5\u5B9A\u4F4D\uFF0C\u5DF2\u6253\u5F00\u5F53\u5929\u539F\u6587");
+      editor.focus();
+    }
   }
   onClose() {
     this.run++;
@@ -2100,7 +2123,7 @@ var JournalSearch = class extends import_obsidian4.Modal {
             found,
             index: found.indexOf(hit),
             locate,
-            top: button3.getBoundingClientRect().top,
+            top: button3.getBoundingClientRect().top - this.viewport(results).getBoundingClientRect().top,
             expanded: [...details].filter(([, detail]) => detail.open).map(([item]) => item)
           };
           void this.visit(hit, state, match, run).catch(() => {
@@ -2173,26 +2196,33 @@ var JournalSearch = class extends import_obsidian4.Modal {
           preview(entry);
         }
       }
+      const total = Math.ceil(found.length / pageSize);
+      if (total >= 2) {
+        const move = (target) => {
+          renderPage(found, target, submitted, match, run);
+          results.tabIndex = -1;
+          results.focus();
+          results.scrollIntoView({ block: "start" });
+        };
+        const back = pages.createEl("button", {
+          type: "button",
+          text: "\u4E0A\u4E00\u9875"
+        });
+        back.disabled = page === 0;
+        back.onclick = () => move(page - 1);
+        pages.createSpan({ text: `${page + 1} / ${total}` });
+        const next = pages.createEl("button", {
+          type: "button",
+          text: "\u4E0B\u4E00\u9875"
+        });
+        next.disabled = page + 1 === total;
+        next.onclick = () => move(page + 1);
+      }
       if (resume2) {
         const button3 = focus ?? results.querySelector("button");
         if (button3)
           this.restore(button3, results, retained ? resume2.top : void 0);
       }
-      const total = Math.ceil(found.length / pageSize);
-      if (total < 2) return;
-      const move = (target) => {
-        renderPage(found, target, submitted, match, run);
-        results.tabIndex = -1;
-        results.focus();
-        results.scrollIntoView({ block: "start" });
-      };
-      const back = pages.createEl("button", { type: "button", text: "\u4E0A\u4E00\u9875" });
-      back.disabled = page === 0;
-      back.onclick = () => move(page - 1);
-      pages.createSpan({ text: `${page + 1} / ${total}` });
-      const next = pages.createEl("button", { type: "button", text: "\u4E0B\u4E00\u9875" });
-      next.disabled = page + 1 === total;
-      next.onclick = () => move(page + 1);
     };
     const resume = this.resume;
     this.resume = void 0;
@@ -2205,6 +2235,15 @@ var JournalSearch = class extends import_obsidian4.Modal {
       launch(resume.submitted, resume);
     }
   }
+  viewport(results) {
+    let node = results;
+    while (node !== this.modalEl && node.parentElement) {
+      if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(window.getComputedStyle(node).overflowY))
+        return node;
+      node = node.parentElement;
+    }
+    return this.modalEl;
+  }
   restore(button3, results, top) {
     button3.focus({ preventScroll: true });
     button3.scrollIntoView({ block: "nearest" });
@@ -2212,13 +2251,27 @@ var JournalSearch = class extends import_obsidian4.Modal {
     const adjust = () => {
       if (!button3.isConnected || !button3.matches(":focus") || top === void 0)
         return;
-      let scroll = panel;
-      while (scroll.scrollHeight <= scroll.clientHeight && scroll !== this.modalEl && scroll.parentElement)
-        scroll = scroll.parentElement;
-      scroll.scrollTop += button3.getBoundingClientRect().top - top;
+      const scroll = this.viewport(results);
+      const rect = button3.getBoundingClientRect();
+      const offset = rect.top - scroll.getBoundingClientRect().top;
+      const desired = Math.max(
+        0,
+        Math.min(top, scroll.clientHeight - rect.height)
+      );
+      scroll.scrollTop = Math.max(
+        0,
+        Math.min(
+          scroll.scrollHeight - scroll.clientHeight,
+          scroll.scrollTop + offset - desired
+        )
+      );
     };
     const observer = new ResizeObserver(adjust);
     observer.observe(results);
+    observer.observe(panel);
+    observer.observe(this.modalEl);
+    for (const entry of Array.from(results.querySelectorAll(".df-search-hit")))
+      observer.observe(entry);
     adjust();
     const frame = window.requestAnimationFrame(() => {
       if (this.stopTracking !== stop || !button3.isConnected) return;
