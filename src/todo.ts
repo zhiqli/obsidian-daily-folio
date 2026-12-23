@@ -77,9 +77,11 @@ export function openTodoComposer(
     basics,
     "section",
     "写入栏目",
-    sections.map((name, index) => [String(index), label(name)]),
+    sections.length
+      ? sections.map((name, index) => [String(index), label(name)])
+      : [["0", "正文"]],
   );
-  section.value = String(sections.length - 1);
+  section.value = String(Math.max(0, sections.length - 1));
   const status = choose(basics, "status", "状态", [
     [" ", "待办"],
     ["/", "进行中"],

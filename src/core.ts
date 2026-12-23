@@ -68,7 +68,7 @@ export function checkFolder(f: string) {
       )
   );
 }
-export const defaults = ["记录", "随想"];
+const defaults: string[] = [];
 export function label(s: string) {
   return s
     .trim()
@@ -84,7 +84,6 @@ export function sectionsOf(input: string) {
     .filter(Boolean);
   const names = list.map(label);
   if (
-    !list.length ||
     names.some((s) => !s || /^#|^历史上的今天$|<%|\{\{/.test(s)) ||
     new Set(names).size !== list.length
   )
@@ -115,19 +114,8 @@ export function aliasesOf(input: string, names: string[]): SectionAlias[] {
   }
   return aliases;
 }
-export function inferSections(samples: string[][]) {
-  if (samples.length < 2) return defaults;
-  const common = samples[0].filter(
-    (h) =>
-      samples.every((list) => list.includes(h)) && label(h) !== "历史上的今天",
-  );
-  try {
-    return sectionsOf(common.join("\n"));
-  } catch {
-    return defaults;
-  }
-}
 export function builtinFor(names: string[]) {
+  if (!names.length) return "";
   return [
     "---",
     "type: 日记",
@@ -139,11 +127,9 @@ export function builtinFor(names: string[]) {
     "",
   ].join("\n");
 }
-export const builtin = builtinFor(defaults);
 export function template(raw: string, d: string) {
   if (
     !valid(d) ||
-    !raw.trim() ||
     raw.includes("<%") ||
     raw.replaceAll("{{date}}", "").includes("{{")
   )
@@ -201,7 +187,8 @@ export function append(
   names = defaults,
 ) {
   const headings = names.map((s) => "## " + s);
-  if (!input.trim() || !headings[section]) throw Error("请输入内容");
+  const body = !names.length && section === 0;
+  if (!input.trim() || (!body && !headings[section])) throw Error("请输入内容");
   const { lines, unsafe } = scan(raw, names);
   const targets = lines.filter((l) => l.heading && l.section === section);
   if (unsafe || targets.length > 1)
@@ -214,11 +201,10 @@ export function append(
   return (
     before +
     (before && !before.endsWith("\n") ? nl : "") +
-    (!targets.length ? nl + headings[section] + nl : "") +
-    nl +
+    (!body && !targets.length ? nl + headings[section] + nl : "") +
+    (before ? nl : "") +
     input.replace(/^\n+|\n+$/g, "").replace(/\r?\n/g, nl) +
-    nl +
-    nl +
+    (body ? nl : nl + nl) +
     raw.slice(stop ?? raw.length)
   );
 }
@@ -461,7 +447,11 @@ export function rowAt(offsets: number[], pixel: number) {
 
 // Month rows show the first meaningful line of each populated section.
 // Keep inline Markdown intact and never render a template heading as the excerpt.
-export function monthExcerpt(raw: string, names = defaults): string[] {
+export function monthExcerpt(
+  raw: string,
+  names = defaults,
+  markdown = false,
+): string[] {
   const found = new Map<number, string[]>();
   let attachment = false;
   let code = false;
@@ -469,14 +459,16 @@ export function monthExcerpt(raw: string, names = defaults): string[] {
   for (const { text, section } of scan(source, names).lines) {
     if (!text || /^#{1,6}(?:\s|$)|^(?:-{3,}|_{3,}|\*{3,})$/.test(text))
       continue;
-    const value = text
-      .replace(/^(?:>\s*)+/, "")
-      .replace(/^\[![^\]]+\][+-]?\s*/, "")
-      .replace(/^(?:[-+*]|\d+[.)])(?:\s+\[[ xX-]\])?(?:\s+|$)/, "")
+    const content = text
       .replace(/!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)/g, () => {
         attachment = true;
         return "";
       })
+      .trim();
+    const value = content
+      .replace(/^(?:>\s*)+/, "")
+      .replace(/^\[![^\]]+\][+-]?\s*/, "")
+      .replace(/^(?:[-+*]|\d+[.)])(?:\s+\[[ xX-]\])?(?:\s+|$)/, "")
       .trim();
     if (
       !value ||
@@ -484,7 +476,7 @@ export function monthExcerpt(raw: string, names = defaults): string[] {
     )
       continue;
     const lines = found.get(section) || [];
-    if (lines.length < 3) lines.push(value);
+    if (lines.length < 3) lines.push(markdown ? content : value);
     found.set(section, lines);
   }
   if (!found.size) {

@@ -1,0 +1,662 @@
+import {
+  FileSystemAdapter,
+  Notice,
+  Platform,
+  requestUrl,
+  setIcon,
+  type Setting,
+} from "obsidian";
+import type DailyFolio from "../main";
+import { GitHub, type Credential, type Secrets } from "./github";
+import { DeviceStore, localVault, readVault } from "./local";
+import {
+  blobId,
+  decode,
+  encode,
+  AuthError,
+  Paused,
+  RetryAfter,
+  Timeout,
+  defaults,
+  emptyState,
+  protectedPath,
+  type Config,
+  type State,
+  type Remote,
+  type Strategy,
+} from "./model";
+import { Policy, wifiAllowed, type Trigger } from "./policy";
+import { matches, scan, synchronize, type Review } from "./run";
+import { hasMarkers } from "./merge";
+import { SyncScreen } from "./screen";
+import { SyncUI } from "./ui";
+
+declare const COMMUNITY_BUILD: boolean;
+const configKey = "daily-folio-sync";
+type Keychain = {
+  getSecret(id: string): string | null;
+  setSecret(id: string, value: string): void;
+};
+export class SyncController {
+  c: Config;
+  state: State = emptyState();
+  policy = new Policy();
+  busy = false;
+  status = "待同步";
+  last = "";
+  log: string[] = [];
+  counts = "";
+  readonly screen = new SyncScreen();
+  progress = "";
+  private session = 0;
+  private stopped = false;
+  private cleanup: (() => void)[] = [];
+  private timer?: number;
+  private changed = new Set<string>();
+  private lastError = "";
+  private store?: DeviceStore;
+  private bar?: HTMLElement;
+  private running?: Promise<void>;
+  private currentUI?: SyncUI;
+  private seenNetworkLoss = false;
+  private lastStart = 0;
+  constructor(readonly plugin: DailyFolio) {
+    this.c = {
+      ...defaults(this.app.vault.configDir),
+      ...(this.app.loadLocalStorage(configKey) as Partial<Config> | null),
+    };
+  }
+  get app() {
+    return this.plugin.app;
+  }
+  get ui() {
+    return (this.currentUI ??= new SyncUI(this));
+  }
+  get active() {
+    return this.c.enabled && !!this.c.binding && !!this.c.confirmed;
+  }
+  get canGit() {
+    return (
+      (typeof COMMUNITY_BUILD === "undefined" || !COMMUNITY_BUILD) &&
+      Platform.isDesktopApp
+    );
+  }
+  get mobile() {
+    return !!Platform.isMobile;
+  }
+  get label() {
+    return this.busy
+      ? "同步中"
+      : this.policy.offline
+        ? "离线使用"
+        : this.state.conflicts.size
+          ? "存在冲突"
+          : this.status;
+  }
+  get network() {
+    const nav = window.navigator as Navigator & {
+      connection?: { type?: string };
+    };
+    return wifiAllowed(this.mobile, this.c.mobileData, nav.connection?.type);
+  }
+  credentials(c: Config): Secrets {
+    const app = this.app as unknown as { secretStorage?: Keychain };
+    const storage = app.secretStorage;
+    if (!storage)
+      throw Error("GitHub 登录需要支持密钥存储的 Obsidian 版本，请升级");
+    return {
+      read: () => {
+        const value = storage.getSecret(c.secret);
+        return value ? (JSON.parse(value) as Credential) : null;
+      },
+      write: (t) => storage.setSecret(c.secret, JSON.stringify(t)),
+    };
+  }
+  github(c: Config, check: () => void) {
+    return new GitHub(c, requestUrl, this.credentials(c), check, (message) => {
+      if (c === this.c) this.record(message);
+    });
+  }
+  async desktop(c: Config, check: () => void) {
+    const adapter = this.app.vault.adapter;
+    if (
+      (typeof COMMUNITY_BUILD === "undefined" || !COMMUNITY_BUILD) &&
+      Platform.isDesktopApp &&
+      adapter instanceof FileSystemAdapter
+    ) {
+      const git = (await import("../git")).createGit(
+        Platform,
+        c.timeout,
+        check,
+      );
+      return { git, root: adapter.getBasePath() };
+    }
+    throw Error("已有 Git 工作区请使用桌面 Git 构建");
+  }
+  renderSetting(setting: Setting) {
+    const container = setting.settingEl.createDiv({ cls: "df-sync-controls" });
+    const render = () => {
+      container.empty();
+      if (!this.c.enabled) return;
+      this.ui.controls(container, render);
+    };
+    setting.settingEl.addClass("df-sync-setting");
+    setting.addToggle((toggle) =>
+      toggle.setValue(this.c.enabled).onChange((value) => {
+        this.configure({ ...this.c, enabled: value });
+        render();
+      }),
+    );
+    render();
+  }
+  persist() {
+    this.app.saveLocalStorage(configKey, this.c);
+  }
+  private async connection(c: Config, check: () => void) {
+    let remote: Remote;
+    let safe: (path: string) => Promise<void> = async () => {};
+    const isGit = await this.app.vault.adapter.exists(".git");
+    if (c.engine === "git") {
+      const { git, root } = await this.desktop(c, check);
+      remote = git.repository(root, {
+        branch: c.branch,
+        remote: c.remote!,
+        url: c.url!,
+      });
+      safe = (path) => git.safePath(root, path);
+    } else {
+      if (isGit) throw Error("检测到 Git 工作区，请选择系统 Git");
+      remote = this.github(c, check);
+    }
+    return { remote, safe };
+  }
+  async preview(c: Config, check: () => void): Promise<Review> {
+    const { remote, safe } = await this.connection(c, check);
+    const plan = await scan({
+      state: emptyState(),
+      remote,
+      local: readVault(this.app, check, safe),
+      rules: c.rules,
+      check,
+    });
+    if (!plan) throw Error("无法获取同步预览");
+    const { head, here, report } = plan;
+    return { head, here, report };
+  }
+  private approval?: { review: Review; strategy: Strategy };
+  configure(
+    next: Config,
+    preview = false,
+    once = false,
+    approval?: { review: Review; strategy: Strategy },
+  ) {
+    this.approval = approval;
+    if (next.binding !== this.c.binding) next.confirmed = false;
+    this.stop();
+    this.c = next;
+    this.persist();
+    this.policy = new Policy();
+    this.state = emptyState();
+    this.counts = "";
+    this.lastError = "";
+    this.status = "待同步";
+    this.changed.clear();
+    this.last = "";
+    this.progress = "";
+    if (this.active || preview) this.start(preview, once);
+    this.plugin.refresh();
+  }
+  start(preview = false, once = false) {
+    if ((!this.active && !preview) || this.stopped || this.store) return;
+    const id = this.session;
+    const sessionKey = "daily-folio-queue-" + this.c.binding;
+    this.changed = new Set(
+      this.app.loadLocalStorage(sessionKey) as string[] | null,
+    );
+    this.policy.manual = !!this.app.loadLocalStorage(
+      "daily-folio-offline-" + this.c.binding,
+    );
+    this.log =
+      (this.app.loadLocalStorage("daily-folio-log-" + this.c.binding) as
+        string[] | null) ?? [];
+    const store = (this.store = new DeviceStore(this.c.binding));
+    void (async () => {
+      await this.running;
+      if (id !== this.session) return;
+      this.state = await store.load();
+      if (id !== this.session) return;
+      this.ready = true;
+      if (this.active) this.watch();
+      if (this.policy.manual && !preview) this.paint();
+      else this.trigger(preview ? "manual" : "start", once);
+    })().catch(() => {
+      if (id === this.session) this.warn("无法读取本机同步记录");
+    });
+  }
+  private watch() {
+    const sessionKey = "daily-folio-queue-" + this.c.binding;
+    const vault = this.app.vault;
+    const change = (path: string) => {
+      if (protectedPath(path)) return;
+      this.changed.add(path);
+      if (this.changed.size === 1) this.app.saveLocalStorage(sessionKey, ["*"]);
+      this.state.stamps.delete(path);
+      this.status = "待同步";
+      if (!this.busy) {
+        this.paint();
+        this.schedule();
+      }
+    };
+    for (const event of ["create", "modify", "delete"] as const) {
+      const ref = vault.on(event as "create", (f) => change(f.path));
+      this.cleanup.push(() => vault.offref(ref));
+    }
+    const rename = vault.on("rename", (f, old) => {
+      change(old);
+      change(f.path);
+    });
+    this.cleanup.push(() => vault.offref(rename));
+    const listen = (target: EventTarget, event: string, fn: () => void) => {
+      target.addEventListener(event, fn);
+      this.cleanup.push(() => target.removeEventListener(event, fn));
+    };
+    const doc = this.app.workspace.containerEl.ownerDocument;
+    listen(doc, "visibilitychange", () =>
+      this.trigger(doc.hidden ? "hide" : "focus"),
+    );
+    listen(window, "focus", () => this.trigger("focus"));
+    listen(window, "offline", () => {
+      this.seenNetworkLoss = true;
+      this.status = "离线使用";
+      this.paint();
+    });
+    listen(window, "online", () => {
+      if (this.seenNetworkLoss) {
+        this.seenNetworkLoss = false;
+        this.trigger("online");
+      }
+    });
+    const interval = window.setInterval(() => {
+      if (!doc.hidden) this.trigger("timer");
+    }, this.c.minutes * 60000);
+    this.cleanup.push(() => window.clearInterval(interval));
+    if (!this.mobile) {
+      this.bar = this.plugin.addStatusBarItem();
+      this.bar.addClass("df-sync-icon");
+      this.bar.onclick = () => this.ui.panel();
+    }
+    const commands: [string, string, () => void][] = [
+      ["sync", "立即同步", () => this.trigger("manual")],
+      ["sync-status", "查看同步状态", () => this.ui.panel()],
+      ["sync-offline", "切换离线模式", () => this.toggleOffline()],
+      [
+        "sync-resolve",
+        "解决同步冲突",
+        () => {
+          const [path] = this.state.conflicts.keys();
+          if (
+            path &&
+            this.state.conflicts.size === 1 &&
+            this.state.conflicts.get(path)?.kind === "markers"
+          )
+            void this.ui
+              .resolveText(path)
+              .catch(
+                (e: unknown) =>
+                  new Notice(e instanceof Error ? e.message : "无法读取冲突"),
+              );
+          else this.ui.panel();
+        },
+      ],
+    ];
+    for (const [key, name, callback] of commands) {
+      this.plugin.addCommand({ id: key, name, callback });
+      this.cleanup.push(() => this.plugin.removeCommand(key));
+    }
+    this.paint();
+  }
+  private schedule() {
+    window.clearTimeout(this.timer);
+    if (!this.policy.offline)
+      this.timer = window.setTimeout(
+        () => this.trigger("change"),
+        this.mobile ? 3000 : 30000,
+      );
+  }
+  private ready = false;
+  private awaitingUser = false;
+  stop() {
+    this.screen.stop();
+    this.session++;
+    this.ready = false;
+    this.awaitingUser = false;
+    this.busy = false;
+    this.currentUI?.stop();
+    for (const release of this.cleanup.splice(0)) release();
+    window.clearTimeout(this.timer);
+    this.bar?.remove();
+    this.bar = undefined;
+    const old = this.store;
+    this.store = undefined;
+    if (old)
+      void (this.running ?? Promise.resolve())
+        .finally(() => old.close())
+        .catch(() => {});
+  }
+  unload() {
+    this.stopped = true;
+    this.stop();
+  }
+  private async conflictFile(path: string) {
+    if (!this.store || this.busy) throw Error("请等待同步结束");
+    const item = this.state.conflicts.get(path);
+    if (!item) throw Error("冲突已处理，请刷新");
+    const id = this.session;
+    const check = () => {
+      if (id !== this.session || this.state.conflicts.get(path) !== item)
+        throw Error("冲突已变化，请重新打开");
+      if (this.busy) throw Error("请等待同步结束");
+    };
+    const store = this.store;
+    const desktop =
+      this.c.engine === "git" ? await this.desktop(this.c, check) : null;
+    const local = localVault(
+      this.app,
+      store,
+      check,
+      desktop
+        ? (path) => desktop.git.safePath(desktop.root, path)
+        : async () => {},
+    );
+    const current = await local.read(path);
+    if (!current) throw Error("请先恢复待确认的文件");
+    return { current, item, store, local, check };
+  }
+  async textConflict(path: string) {
+    const { current, item, store, local, check } =
+      await this.conflictFile(path);
+    if (item.kind !== "markers") throw Error("请重新打开同步状态");
+    const text = decode(current);
+    const expected = await blobId(current);
+    return {
+      text,
+      save: async (result: string) => {
+        if (hasMarkers(result)) throw Error("请清除剩余的冲突标记");
+        check();
+        await store.backup(path, current);
+        const next = text.includes("\r\n")
+          ? result.replaceAll("\n", "\r\n")
+          : result;
+        await local.replace(path, expected, encode(next));
+        check();
+        this.state.stamps.delete(path);
+        await this.finishConflict(path);
+      },
+    };
+  }
+  async resolve(path: string, remove: boolean) {
+    const { current, item, store, local, check } =
+      await this.conflictFile(path);
+    if (item.kind === "markers") return;
+    if (item.copy && !(await local.read(item.copy)))
+      throw Error("请先恢复远端副本，再确认保留两份");
+    if (remove) {
+      if ((await blobId(current)) !== item.local)
+        throw Error("原文已有新修改，请先保留并检查");
+      await store.backup(path, current);
+      await local.replace(path, item.local, null);
+    }
+    check();
+    await this.finishConflict(path);
+  }
+  private async finishConflict(path: string) {
+    const item = this.state.conflicts.get(path);
+    if (!item || !this.store) return;
+    if (item.remote) this.state.base.set(path, item.remote);
+    else this.state.base.delete(path);
+    this.state.head = undefined;
+    this.state.conflicts.delete(path);
+    await this.store.save(this.state);
+    this.status = "待同步";
+    this.paint();
+    if (!this.policy.offline) this.trigger("manual");
+  }
+  toggleOffline() {
+    this.policy.manual = !this.policy.offline;
+    this.app.saveLocalStorage(
+      "daily-folio-offline-" + this.c.binding,
+      this.policy.manual,
+    );
+    if (this.policy.manual) this.currentUI?.cancel();
+    else this.trigger("manual");
+    this.paint();
+  }
+  icon(el: HTMLElement) {
+    const name = this.label;
+    const icon = this.busy
+      ? "refresh-cw"
+      : name === "离线使用"
+        ? "cloud-off"
+        : this.state.conflicts.size
+          ? "cloud-alert"
+          : name === "已同步"
+            ? "cloud-check"
+            : "cloud-upload";
+    el.empty();
+    setIcon(el, icon);
+    el.setAttribute("aria-label", name);
+    el.title = [name, this.last, this.lastError].filter(Boolean).join(" · ");
+    el.toggleClass("is-syncing", this.busy);
+    el.toggleClass("has-conflicts", !!this.state.conflicts.size);
+  }
+  paint() {
+    if (this.bar) this.icon(this.bar);
+    for (const leaf of this.app.workspace.getLeavesOfType("daily-folio")) {
+      const el =
+        leaf.view.containerEl.querySelector<HTMLElement>(".df-sync-icon");
+      if (el) this.icon(el);
+    }
+    this.currentUI?.refresh();
+  }
+  private record(message: string) {
+    this.log.unshift(new Date().toLocaleString() + " · " + message);
+    this.log.length = Math.min(this.log.length, 30);
+    this.app.saveLocalStorage("daily-folio-log-" + this.c.binding, this.log);
+  }
+  private warn(message: string) {
+    this.status = "待同步";
+    if (this.lastError !== message) {
+      new Notice(message, 7000);
+      this.record(message);
+    }
+    this.lastError = message;
+    this.paint();
+  }
+  trigger(why: Trigger, once = false) {
+    if (why === "manual" && !this.store && this.c.enabled && this.c.binding) {
+      this.start(true);
+      return;
+    }
+    if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
+    if (why !== "manual" && (!this.active || this.awaitingUser)) return;
+    this.awaitingUser = false;
+    if (!this.policy.allow(why)) {
+      if (why === "manual")
+        new Notice(
+          this.policy.auth ? "请重新连接 GitHub" : "GitHub 限流中，稍后重试",
+        );
+      return;
+    }
+    if (why === "focus" && Date.now() - this.lastStart < 2000) return;
+    if (!this.network && !once) {
+      this.status = "等待 Wi-Fi";
+      this.paint();
+      if (why === "manual") this.ui.allowNetwork();
+      return;
+    }
+    if (why === "manual") {
+      this.policy.manual = false;
+      this.app.saveLocalStorage("daily-folio-offline-" + this.c.binding, false);
+    }
+    if (window.navigator.onLine === false) {
+      this.seenNetworkLoss = true;
+      this.status = "离线使用";
+      this.paint();
+      return;
+    }
+    const id = this.session;
+    this.lastStart = Date.now();
+    this.busy = true;
+    this.progress = "检查远端更新";
+    this.paint();
+    const previous = this.running;
+    this.running = (async () => {
+      await previous;
+      if (this.session === id) await this.run(id, why, once);
+    })();
+  }
+  private async run(id: number, why: Trigger, once: boolean) {
+    const { c, state, policy, approval } = this;
+    this.approval = undefined;
+    const store = this.store!;
+    const ui = this.ui;
+    const check = () => {
+      if (id !== this.session || policy.manual || ui.cancelled)
+        throw new Paused("已暂停");
+      if (!once && !this.network) throw new Paused("等待 Wi-Fi");
+    };
+    ui.cancelled = false;
+    const keepAwake = () => {
+      if (this.mobile)
+        this.screen.start(this.app.workspace.containerEl.ownerDocument);
+    };
+    let waiting = ["manual", "start", "focus"].includes(why)
+      ? window.setTimeout(() => ui.waiting(), 5000)
+      : undefined;
+    const dirty = this.changed;
+    this.changed = new Set();
+    if (dirty.has("*")) state.stamps.clear();
+    else for (const p of dirty) state.stamps.delete(p);
+    try {
+      keepAwake();
+      const { remote, safe } = await this.connection(c, check);
+      const local = localVault(this.app, store, check, safe);
+      const before = state.conflicts.size;
+      const result = await synchronize({
+        state,
+        quick: why === "focus" && !dirty.size,
+        local,
+        remote,
+        check,
+        device: Platform.isIosApp
+          ? "iPhone"
+          : Platform.isMacOS
+            ? "MacBook"
+            : this.mobile
+              ? "Mobile"
+              : "Desktop",
+        rules: c.rules,
+        branch: c.branch,
+        daily: (path) => !!this.plugin.catalog.source.key(path),
+        save: () => store.save(state),
+        confirm: async (report, first, current) => {
+          window.clearTimeout(waiting);
+          let strategy: Strategy;
+          if (first && approval && matches(approval.review, current)) {
+            strategy = approval.strategy;
+          } else {
+            this.screen.stop();
+            strategy = await ui.confirm(report, first, !!approval);
+            check();
+            keepAwake();
+          }
+          check();
+          if (!c.confirmed) {
+            c.confirmed = true;
+            this.persist();
+            this.watch();
+            ui.connected();
+            this.plugin.refresh();
+          }
+          waiting = window.setTimeout(() => ui.waiting(), 5000);
+          return strategy;
+        },
+        checking: (checked, total) => {
+          this.progress = "核对本地文件 " + checked + " / " + total;
+          ui.refresh();
+        },
+        progress: (done, total, up, down, path, skipped = 0) => {
+          this.progress =
+            (skipped ? "已跳过 " + skipped + " 个相同文件 · " : "") +
+            "剩余 " +
+            (total - done) +
+            " 个文件" +
+            (path ? " · " + path : "");
+          this.counts = "↑ " + up + "   ↓ " + down;
+          if (done % 10 === 0 || done === total) ui.refresh();
+        },
+      });
+      check();
+      policy.success();
+      this.lastError = "";
+      this.last = new Date().toLocaleString();
+      for (const path of this.changed) {
+        check();
+        if ((await this.app.vault.adapter.stat(path))?.type === "folder") {
+          this.changed.delete(path);
+          continue;
+        }
+        const content = await local.read(path);
+        if (
+          (content ? await blobId(content) : undefined) === state.base.get(path)
+        )
+          this.changed.delete(path);
+      }
+      this.status = this.changed.size ? "待同步" : "已同步";
+      if (this.changed.size) this.schedule();
+      if (result.changed || why === "manual")
+        this.record(
+          "检查 " +
+            result.changed +
+            " 项，上传 " +
+            result.uploaded +
+            " 项，冲突 " +
+            result.conflicts +
+            " 项",
+        );
+      if (state.conflicts.size > before)
+        new Notice("有文件需要处理，请查看同步状态");
+    } catch (error) {
+      if (id !== this.session) return;
+      for (const p of dirty) this.changed.add(p);
+      if (error instanceof Paused) {
+        this.awaitingUser = error.message === "等待确认";
+        this.status = error.message;
+        return;
+      }
+      if (error instanceof Timeout) policy.timeout();
+      else if (!policy.offline) policy.failures = 0;
+      if (error instanceof AuthError) policy.auth = true;
+      if (error instanceof RetryAfter) policy.retryAt = error.until;
+      this.warn(
+        policy.offline
+          ? "连续两次超时，已离线使用" +
+              (error instanceof Timeout ? " · " + error.message : "")
+          : error instanceof Error
+            ? error.message
+            : "同步失败",
+      );
+    } finally {
+      this.screen.stop();
+      window.clearTimeout(waiting);
+      if (id === this.session) {
+        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, [
+          ...this.changed,
+        ]);
+        this.busy = false;
+        ui.endWait();
+        this.paint();
+      }
+    }
+  }
+}

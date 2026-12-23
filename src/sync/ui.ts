@@ -1,0 +1,829 @@
+import { Modal, Notice, Setting } from "obsidian";
+import type { Review } from "./run";
+import type { SyncController } from "./controller";
+import { splitConflict, type Choice } from "./merge";
+import { repoName } from "./github";
+import { Paused, type Config, type Report, type Strategy } from "./model";
+
+// Supply the public GitHub App client ID when packaging. No client secret.
+declare const GITHUB_CLIENT_ID: string;
+declare const GITHUB_APP_SLUG: string;
+const slug = typeof GITHUB_APP_SLUG === "undefined" ? "" : GITHUB_APP_SLUG;
+const clientId =
+  typeof GITHUB_CLIENT_ID === "undefined" ? "" : GITHUB_CLIENT_ID;
+function button(
+  el: HTMLElement,
+  label: string,
+  action: () => void | Promise<void>,
+  primary = false,
+) {
+  const b = el.createEl("button", {
+    text: label,
+    cls: primary ? "mod-cta" : "",
+  });
+  b.onclick = () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    void Promise.resolve()
+      .then(action)
+      .catch((e: unknown) => {
+        if (!(e instanceof Paused))
+          new Notice(e instanceof Error ? e.message : "同步失败");
+      })
+      .finally(() => {
+        b.disabled = false;
+      });
+  };
+  return b;
+}
+function field(el: HTMLElement, name: string, value: string, placeholder = "") {
+  const row = el.createEl("label", { text: name });
+  return row.createEl("input", {
+    type: "text",
+    value,
+    placeholder,
+    attr: { spellcheck: "false", autocomplete: "off" },
+  });
+}
+function link(el: HTMLElement, title: string, href: string) {
+  el.createEl("a", {
+    text: title,
+    href,
+    attr: { target: "_blank", rel: "noopener noreferrer" },
+  });
+}
+export class SyncUI {
+  private wait?: Modal;
+  private dialog?: Modal;
+  private draw?: () => void;
+  private setting?: HTMLElement;
+  private manual?: HTMLButtonElement;
+  private render?: () => void;
+  cancelled = false;
+  constructor(private s: SyncController) {}
+  private modal(title: string) {
+    this.dialog?.close();
+    const m = (this.dialog = new Modal(this.s.app));
+    m.setTitle(title);
+    m.modalEl.addClass("df-sync-modal");
+    m.contentEl.addClass("df-sync-sheet");
+    m.onClose = () => {
+      this.draw = undefined;
+      this.dialog = undefined;
+    };
+    m.open();
+    return m;
+  }
+  stop() {
+    this.cancel();
+    this.dialog?.close();
+  }
+  cancel() {
+    this.cancelled = true;
+    this.s.screen.stop();
+    this.endWait();
+  }
+  endWait() {
+    this.wait?.close();
+    this.wait = undefined;
+  }
+  refresh() {
+    if (this.setting?.isConnected)
+      this.setting.setText(this.s.busy ? this.s.c.branch : this.s.label);
+    if (this.manual?.isConnected) this.updateManual(this.manual);
+    this.draw?.();
+  }
+  connected() {
+    this.render?.();
+  }
+  controls(el: HTMLElement, render: () => void) {
+    const s = this.s,
+      c = s.c;
+    this.render = render;
+    if (!c.binding) {
+      if (s.app.loadLocalStorage("daily-folio-repo"))
+        el.createEl("small", {
+          text: "旧版仅同步日记。确认全库范围后才会启动新版同步。",
+        });
+      button(el, "开始配置", () => this.setup(), true);
+      return;
+    }
+    const status = button(el, "", () => this.panel());
+    status.addClass("df-sync-summary-link");
+    status.setAttribute(
+      "aria-label",
+      "同步状态 · " + c.repo + " · " + c.branch,
+    );
+    status.createSpan({ text: c.repo });
+    this.setting = status.createEl("small", {
+      text: s.busy ? c.branch : s.label,
+    });
+    this.manual = this.manualButton(el);
+  }
+  private manualButton(el: HTMLElement, close?: () => void) {
+    const action = el.createEl("button", { cls: "df-sync-manual" });
+    action.onclick = () => {
+      if (this.s.busy) return;
+      close?.();
+      this.s.trigger("manual");
+    };
+    this.updateManual(action);
+    return action;
+  }
+  private updateManual(action: HTMLButtonElement) {
+    const s = this.s;
+    action.disabled = s.busy;
+    action.toggleClass("mod-cta", !s.busy);
+    action.setText(
+      s.busy
+        ? "同步中…"
+        : !s.c.confirmed
+          ? "继续同步设置"
+          : s.policy.offline
+            ? "重新连接"
+            : "立即同步",
+    );
+  }
+  async setup(reuse = false) {
+    const s = this.s;
+    const c: Config = {
+      ...s.c,
+      binding: crypto.randomUUID(),
+      secret: "daily-folio-" + crypto.randomUUID(),
+    };
+    const hasGit = await s.app.vault.adapter.exists(".git");
+    if (!s.c.enabled) return;
+    const m = this.modal("连接 GitHub");
+    const el = m.contentEl;
+    let once = false;
+    let live = true,
+      keep = false,
+      stored = false;
+    const check = () => {
+      if (!live || !s.c.enabled) throw new Paused("已取消");
+      if (!once && !s.network) throw Error("等待 Wi-Fi，未发送请求");
+    };
+    m.onClose = () => {
+      live = false;
+      this.dialog = undefined;
+      if (!keep && stored && c.secret !== s.c.secret)
+        s.credentials(c).write({ access_token: "" });
+    };
+    const bind = (approval?: { review: Review; strategy: Strategy }) => {
+      check();
+      const same =
+        s.c.engine === c.engine &&
+        s.c.repo === c.repo &&
+        s.c.branch === c.branch;
+      if (same && s.c.binding) c.binding = s.c.binding;
+      const previous = s.c;
+      keep = true;
+      m.close();
+      s.configure(c, true, once, approval);
+      if (previous.secret && previous.secret !== c.secret)
+        s.credentials(previous).write({ access_token: "" });
+      this.render?.();
+    };
+    el.createEl("p", {
+      text: "确认后将同步整个笔记库，并开启自动同步。",
+    });
+    let revision = 0;
+    const review = async (target: HTMLElement, guard: () => void) => {
+      target.empty();
+      if (
+        s.active &&
+        s.c.engine === c.engine &&
+        s.c.repo === c.repo &&
+        s.c.branch === c.branch
+      ) {
+        target.createEl("small", {
+          text: "已连接此分支，将保留本机同步记录。",
+        });
+        button(
+          target,
+          "确认同步",
+          () => {
+            guard();
+            bind();
+          },
+          true,
+        );
+        return;
+      }
+      target.createEl("small", { text: "正在核对本地和远端文件…" });
+      const snapshot = await s.preview({ ...c }, guard);
+      guard();
+      target.empty();
+      this.reviewControls(target, snapshot.report, true, (strategy) => {
+        guard();
+        bind({ review: snapshot, strategy });
+      });
+    };
+    const body = el.createDiv({ cls: "df-connect" });
+    c.engine = hasGit ? "git" : "api";
+    if (hasGit) {
+      m.setTitle("系统 Git · 确认仓库");
+      if (!s.canGit) {
+        body.createEl("p", {
+          text: "此笔记库已有 Git 工作区，需要拾日桌面增强版。要使用 GitHub API，请打开不含 .git 的独立笔记库。",
+        });
+        return;
+      }
+      const detect = async () => {
+        body.empty();
+        body.createEl("small", { text: "正在读取本机上游分支…" });
+        try {
+          const { git, root } = await s.desktop(c, check);
+          const info = await git.identity(root);
+          check();
+          const match =
+            /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+)$/.exec(
+              info.url,
+            );
+          if (!match) throw Error("仅支持 GitHub 上游，请检查远端地址");
+          Object.assign(c, info, { repo: repoName(match[1]), secret: "" });
+          body.empty();
+          body.createEl("strong", { text: c.repo });
+          body.createEl("small", {
+            text: "上游分支 · " + info.remote + "/" + c.branch,
+          });
+          body.createEl("p", {
+            text: "已识别当前工作区，使用本机 Git 凭据。请确认仓库的可见范围。",
+          });
+          await review(body.createDiv(), check);
+        } catch (error) {
+          if (!live) return;
+          body.empty();
+          body.createEl("p", {
+            text: error instanceof Error ? error.message : "读取上游失败",
+          });
+          button(body, "重新检测", detect);
+        }
+      };
+      await detect();
+      return;
+    }
+    m.setTitle("GitHub API · 连接仓库");
+    const show = () => {
+      body.empty();
+      if (!once && !s.network) {
+        body.createEl("p", { text: "未确认 Wi-Fi，默认不使用移动网络。" });
+        button(body, "仅允许本次配置和首次同步", () => {
+          once = true;
+          show();
+        });
+        button(body, "允许移动网络同步并继续", () => {
+          s.c.mobileData = c.mobileData = true;
+          s.persist();
+          show();
+        });
+        return;
+      }
+      const choose = async () => {
+        stored = true;
+        body.empty();
+        const dropdown = (title: string) =>
+          body
+            .createEl("label", { text: title })
+            .createEl("select", { attr: { "aria-label": title } });
+        const repo = dropdown("仓库");
+        const branch = dropdown("分支");
+        const visibility = body.createEl("small");
+        const preview = body.createDiv();
+        const help = body.createEl("details");
+        help.createEl("summary", { text: "找不到仓库？" });
+        link(
+          help,
+          "管理仓库授权 ↗",
+          c.client && slug
+            ? "https://github.com/apps/" +
+                encodeURIComponent(slug) +
+                "/installations/new"
+            : c.client
+              ? "https://github.com/settings/installations"
+              : "https://github.com/settings/personal-access-tokens",
+        );
+        link(help, "新建私有仓库 ↗", "https://github.com/new");
+        help.createEl("p", {
+          text: "创建仓库后，请先授权拾日访问，再刷新列表。",
+        });
+        const load = async (task: (guard: () => void) => Promise<void>) => {
+          const id = ++revision;
+          const guard = () => {
+            check();
+            if (id !== revision) throw new Paused("选择已变更");
+          };
+          preview.empty();
+          try {
+            await task(guard);
+          } catch (error) {
+            if (!live || revision !== id) return;
+            preview.empty();
+            preview.createEl("small", {
+              text: error instanceof Error ? error.message : "加载失败",
+            });
+            button(preview, "重试", () => load(task));
+          }
+        };
+        const inspect = async (guard: () => void) => {
+          c.repo = repoName(repo.value);
+          c.branch = branch.value;
+          await review(preview, guard);
+        };
+        const selectRepo = async (guard: () => void) => {
+          branch.empty();
+          branch.disabled = true;
+          visibility.setText("");
+          if (!repo.value) return;
+          preview.createEl("small", { text: "正在验证仓库并读取分支…" });
+          const selection = { ...c, repo: repoName(repo.value), branch: "" };
+          const gh = s.github(selection, guard);
+          const info = await gh.verify();
+          const names = await gh.branches();
+          guard();
+          visibility.setText(
+            info.private ? "私有仓库" : "公开仓库 · 同步的笔记将对所有人可见",
+          );
+          if (!names.length) names.push(info.default_branch);
+          for (const name of names)
+            branch.createEl("option", {
+              text: name + (name === info.default_branch ? "（默认）" : ""),
+              value: name,
+            });
+          branch.value =
+            s.c.repo === repo.value && names.includes(s.c.branch)
+              ? s.c.branch
+              : names.includes(info.default_branch)
+                ? info.default_branch
+                : names[0];
+          branch.disabled = false;
+          await load(inspect);
+        };
+        const list = async (guard: () => void) => {
+          help.open = false;
+          repo.disabled = branch.disabled = true;
+          repo.empty();
+          branch.empty();
+          visibility.setText("");
+          preview.createEl("small", { text: "正在读取已授权仓库…" });
+          const entries = await s.github(c, guard).repositories();
+          guard();
+          preview.empty();
+          if (!entries.length) {
+            preview.createEl("small", {
+              text: "没有可用仓库，请先授权后刷新。",
+            });
+            help.open = true;
+            return;
+          }
+          repo.createEl("option", {
+            text: "选择已授权仓库",
+            value: "",
+          }).disabled = true;
+          for (const entry of entries)
+            repo.createEl("option", {
+              text: entry.full_name,
+              value: entry.full_name,
+            });
+          repo.disabled = false;
+          repo.value =
+            entries.length === 1
+              ? entries[0].full_name
+              : entries.some((r) => r.full_name === s.c.repo)
+                ? s.c.repo
+                : "";
+          if (repo.value) await load(selectRepo);
+        };
+        repo.onchange = () => void load(selectRepo);
+        branch.onchange = () => void load(inspect);
+        if (c.secret === s.c.secret)
+          button(help, "重新登录 GitHub", () => this.setup());
+        button(help, "刷新仓库列表", () => load(list));
+        await load(list);
+      };
+      if (reuse && s.c.engine === "api" && s.c.secret && s.c.binding) {
+        c.secret = s.c.secret;
+        void choose();
+        return;
+      }
+      const client = field(
+        body,
+        "GitHub App Client ID",
+        clientId || c.client,
+        "联调时填写公开 Client ID",
+      );
+      if (clientId) client.parentElement!.hidden = true;
+      const code = body.createDiv();
+      button(
+        body,
+        "使用 GitHub 登录",
+        async () => {
+          c.client = client.value.trim();
+          if (!c.client)
+            throw Error("尚未配置 GitHub App Client ID，可使用下方个人令牌");
+          const gh = s.github(c, check);
+          useToken.disabled = true;
+          try {
+            await gh.authorize((value) => {
+              code.empty();
+              code.createEl("strong", { text: value });
+              link(
+                code,
+                "在 GitHub 输入设备码 ↗",
+                "https://github.com/login/device",
+              );
+              button(code, "复制设备码", () =>
+                window.navigator.clipboard.writeText(value),
+              );
+            });
+            await choose();
+          } finally {
+            if (!stored) {
+              useToken.disabled = false;
+            }
+          }
+        },
+        true,
+      );
+      link(
+        body,
+        "为所选仓库安装或配置 GitHub App ↗",
+        slug
+          ? "https://github.com/apps/" +
+              encodeURIComponent(slug) +
+              "/installations/new"
+          : "https://github.com/settings/installations",
+      );
+      const token = field(
+        body,
+        "或使用细粒度个人令牌",
+        "",
+        "仅保存在 Obsidian 密钥存储",
+      );
+      token.type = "password";
+      link(
+        body,
+        "创建令牌 ↗",
+        "https://github.com/settings/personal-access-tokens/new?name=Daily+Folio&contents=write",
+      );
+      body.createEl("small", {
+        text: "选择 Only select repositories，指定笔记仓库并授予 Contents 读写权限。密钥存储可由其他插件访问，请仅使用可信插件。",
+      });
+      const useToken = button(body, "使用令牌", async () => {
+        if (!token.value.trim()) throw Error("请输入令牌");
+        c.client = "";
+        s.credentials(c).write({ access_token: token.value.trim() });
+        token.value = "";
+        await choose();
+      });
+    };
+    show();
+  }
+  private advanced() {
+    const s = this.s,
+      c = s.c;
+    const m = this.modal("同步设置"),
+      el = m.contentEl;
+    if (s.mobile)
+      new Setting(el).setName("允许移动网络同步").addToggle((t) =>
+        t.setValue(c.mobileData).onChange((value) => {
+          c.mobileData = value;
+          s.persist();
+          if (value) s.trigger("focus");
+        }),
+      );
+    button(
+      el,
+      "重新连接 · " + (c.engine === "git" ? "系统 Git" : "GitHub API"),
+      () => this.setup(),
+    );
+    const minutes = field(el, "自动拉取间隔（分钟）", String(c.minutes));
+    const timeout = field(el, "网络超时（秒）", String(c.timeout));
+    const exclusions = el.createEl("details", { cls: "df-sync-exclusions" });
+    exclusions.createEl("summary", { text: "排除规则" });
+    const label = exclusions.createEl("label", {
+      text: "每行一条，仅在本机生效",
+    });
+    const rules = label.createEl("textarea");
+    rules.value = c.rules;
+    exclusions.createEl("small", {
+      text: "保留已有 .gitignore。删除默认排除项可能同步插件和设备配置。",
+    });
+    const logs = el.createEl("details");
+    logs.createEl("summary", { text: "本机同步日志" });
+    logs.createEl("pre", { text: s.log.join("\n") || "暂无记录" });
+    button(
+      el,
+      "保存",
+      () => {
+        const n = Number(minutes.value),
+          t = Number(timeout.value);
+        if (![n, t].every((v) => Number.isInteger(v) && v > 0 && v <= 1440))
+          throw Error("请输入 1 到 1440 之间的整数");
+        m.close();
+        s.configure(
+          {
+            ...c,
+            minutes: n,
+            timeout: t,
+            rules: rules.value,
+            binding: rules.value === c.rules ? c.binding : crypto.randomUUID(),
+          },
+          rules.value !== c.rules,
+        );
+        this.render?.();
+      },
+      true,
+    );
+    button(el, "断开连接", () => {
+      const m = this.modal("断开此设备的连接？");
+      m.contentEl.createEl("p", {
+        text: "保留本地笔记和远端文件。重新绑定时需要再次确认差异。",
+      });
+      button(
+        m.contentEl,
+        "断开连接",
+        () => {
+          m.close();
+          s.configure({
+            ...c,
+            binding: "",
+            secret: "",
+            url: undefined,
+            remote: undefined,
+          });
+          this.render?.();
+          if (c.secret) s.credentials(c).write({ access_token: "" });
+        },
+        true,
+      );
+    });
+  }
+  allowNetwork() {
+    const m = this.modal("未确认 Wi-Fi");
+    m.contentEl.createEl("p", {
+      text: "本次同步可能使用移动流量，之后仍仅在 Wi-Fi 下自动同步。",
+    });
+    button(
+      m.contentEl,
+      "仅本次允许",
+      () => {
+        m.close();
+        this.s.trigger("manual", true);
+      },
+      true,
+    );
+  }
+  async resolveText(path: string) {
+    const draft = await this.s.textConflict(path);
+    const parsed = splitConflict(draft.text);
+    const m = this.modal("解决冲突");
+    m.modalEl.addClass("df-merge-modal");
+    const el = m.contentEl;
+    el.createEl("small", { text: path });
+    const choices: Choice[] = [];
+    const compare = el.createDiv({ cls: "df-merge-compare" });
+    const result = el.createDiv({ cls: "df-merge-result" });
+    const label = result.createEl("label", { text: "合并结果 · 可直接编辑" });
+    const editor = label.createEl("textarea", {
+      attr: { "aria-label": "合并结果", spellcheck: "false" },
+    });
+    const actions = result.createDiv({ cls: "df-merge-actions" });
+    const showEditor = (text: string) => {
+      compare.hidden = true;
+      result.hidden = false;
+      editor.value = text;
+      editor.focus();
+    };
+    if (parsed) {
+      result.hidden = true;
+      const { blocks } = parsed;
+      const info = compare.createEl("small");
+      for (const [i, block] of blocks.entries()) {
+        const section = compare.createEl("section");
+        if (blocks.length > 1)
+          section.createEl("strong", {
+            text: "冲突 " + (i + 1) + " / " + blocks.length,
+          });
+        const grid = section.createDiv({ cls: "df-merge-grid" });
+        const select = (choice: Choice) => {
+          choices[i] = choice;
+          for (const [key, b] of options)
+            b.setAttribute("aria-pressed", String(choice === key));
+          refresh();
+        };
+        const options = new Map<Choice, HTMLButtonElement>();
+        for (const side of ["local", "remote"] as const) {
+          const col = grid.createDiv();
+          const name = side === "local" ? "本地" : "远端";
+          col.createEl("strong", { text: name });
+          col.createEl("pre", {
+            text: block[side].length
+              ? block[side].join("\n")
+              : "（这段已删除）",
+          });
+          options.set(
+            side,
+            button(col, "保留" + name, () => select(side)),
+          );
+        }
+        options.set(
+          "both",
+          button(section, "保留两边（本地在前）", () => select("both")),
+        );
+      }
+      const footer = compare.createDiv({ cls: "df-merge-actions" });
+      button(footer, "取消", () => m.close());
+      const edit = button(
+        footer,
+        "编辑合并结果",
+        () => showEditor(parsed.compose(choices)),
+        true,
+      );
+      const refresh = () => {
+        const left = blocks.length - choices.filter(Boolean).length;
+        info.setText(
+          left
+            ? "还有 " + left + " 处需要选择。下一步可编辑全文。"
+            : "已选完，请核对合并结果。",
+        );
+        edit.disabled = left > 0;
+      };
+      refresh();
+      button(actions, "重新选择", () => {
+        if (discard.hidden && editor.value !== parsed.compose(choices)) {
+          discard.hidden = false;
+          return;
+        }
+        discard.hidden = true;
+        result.hidden = true;
+        compare.hidden = false;
+      });
+      const discard = result.createEl("small", {
+        text: "重新选择会放弃手动编辑。再次点击「重新选择」确认。",
+      });
+      discard.hidden = true;
+      editor.oninput = () => {
+        discard.hidden = true;
+      };
+    } else {
+      showEditor(draft.text);
+      label.createEl("small", { text: "请核对全文，清除所有冲突标记后保存。" });
+    }
+    button(actions, "取消", () => m.close());
+    button(
+      actions,
+      this.s.policy.offline ? "保存到本地" : "保存并同步",
+      async () => {
+        await draft.save(editor.value);
+        m.close();
+        new Notice("已保存合并结果");
+      },
+      true,
+    );
+  }
+  panel() {
+    const s = this.s;
+    const m = this.modal("同步状态");
+    const el = m.contentEl;
+    const label = el.createEl("strong");
+    button(el, s.c.repo + " · " + s.c.branch, () => this.setup(true));
+    const message = el.createEl("small");
+    const paths = el.createDiv();
+    const manual = this.manualButton(el, () => m.close());
+    button(el, "同步设置", () => this.advanced());
+    this.draw = () => {
+      label.setText(s.busy ? "同步进度" : s.label);
+      const count = s.state.conflicts.size;
+      message.setText(
+        s.busy
+          ? s.progress
+          : count
+            ? count + " 个文件需要处理"
+            : s.last
+              ? "上次同步 " + s.last
+              : "",
+      );
+      this.updateManual(manual);
+      paths.empty();
+      for (const [p, item] of s.state.conflicts) {
+        const row = paths.createDiv({ cls: "df-conflict-row" });
+        if (item.kind === "markers")
+          button(row, "解决冲突", () => this.resolveText(p), true);
+        button(row, p, async () => {
+          const file = s.app.vault.getFileByPath(p);
+          if (file) {
+            m.close();
+            await s.app.workspace.getLeaf("tab").openFile(file);
+          } else new Notice("请在文件管理器中检查 " + p);
+        });
+        if (item.kind !== "markers") {
+          paths.createEl("small", {
+            text: item.copy ? "远端副本 · " + item.copy : "另一端已删除此文件",
+          });
+          button(paths, item.copy ? "确认保留两份" : "保留修改", () =>
+            s.resolve(p, false),
+          );
+          if (!item.copy) button(paths, "确认删除", () => s.resolve(p, true));
+        }
+      }
+    };
+    this.draw();
+  }
+  waiting() {
+    if (this.dialog || this.wait) return;
+    const m = (this.wait = new Modal(this.s.app));
+    m.setTitle("正在同步笔记库");
+    const progress = m.contentEl.createEl("p", { text: this.s.progress });
+    this.draw = () => progress.setText(this.s.progress);
+    button(m.contentEl, "稍后同步", () => this.cancel());
+    m.onClose = () => {
+      this.wait = undefined;
+      this.draw = undefined;
+    };
+    m.open();
+  }
+  private reviewControls(
+    el: HTMLElement,
+    report: Report,
+    first: boolean,
+    submit: (strategy: Strategy) => void,
+  ) {
+    const summary = el.createEl("details", { cls: "df-sync-summary" });
+    summary.createEl("summary", {
+      text: [
+        ...(report.equal.length
+          ? ["已跳过相同文件 " + report.equal.length]
+          : []),
+        "本地变更 " + report.local.length,
+        "远端变更 " + report.remote.length,
+        "双方不同 " + report.both.length,
+        ...(report.removed.length ? ["涉及删除 " + report.removed.length] : []),
+      ].join(" · "),
+    });
+    for (const [key, label] of [
+      ["equal", "相同"],
+      ["local", "本地变更"],
+      ["remote", "远端变更"],
+      ["both", "双方不同"],
+      ["removed", "涉及删除"],
+      ["excluded", "已排除"],
+    ] as const) {
+      if (!report[key].length) continue;
+      const list = summary.createEl("details");
+      list.createEl("summary", { text: label + " · " + report[key].length });
+      list.ontoggle = () => {
+        if (list.open && !list.querySelector("pre"))
+          list.createEl("pre", { text: report[key].join("\n") });
+      };
+    }
+    const select = el
+      .createEl("label", { text: "同步方式" })
+      .createEl("select", {
+        attr: { "aria-label": "同步策略" },
+      });
+    select.createEl("option", { value: "merge", text: "合并，保留双方修改" });
+    if (first) {
+      select.createEl("option", {
+        value: "local",
+        text: "以本地为准，删除远端独有文件",
+      });
+      select.createEl("option", {
+        value: "remote",
+        text: "以远端为准，删除本地独有文件",
+      });
+    }
+    const confirm = button(
+      el,
+      "确认同步",
+      () => {
+        if (select.value !== "merge" && !select.disabled) {
+          select.disabled = true;
+          confirm.setText("已核对覆盖与删除范围，继续");
+          return;
+        }
+        submit(select.value as Strategy);
+      },
+      true,
+    );
+  }
+  confirm(report: Report, first: boolean, changed = false) {
+    this.endWait();
+    const m = this.modal(first ? "首次同步确认" : "确认批量变更"),
+      el = m.contentEl;
+    el.createEl("p", { text: this.s.c.repo + " · " + this.s.c.branch });
+    if (changed)
+      el.createEl("small", { text: "文件在预览后发生变化，请重新核对。" });
+    return new Promise<Strategy>((resolve, reject) => {
+      const close = m.onClose.bind(m);
+      m.onClose = () => {
+        close.call(m);
+        reject(new Paused("等待确认"));
+      };
+      this.reviewControls(el, report, first, (strategy) => {
+        resolve(strategy);
+        m.close();
+      });
+    });
+  }
+}

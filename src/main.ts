@@ -1,9 +1,7 @@
 import {
   App,
-  FileSystemAdapter,
   Modal,
   Notice,
-  Platform,
   Plugin,
   PluginSettingTab,
   Setting,
@@ -17,11 +15,9 @@ import {
   completeTodo,
   type Todo,
   builtinFor,
-  defaults as basic,
   sectionsOf,
   aliasesOf,
   type SectionAlias,
-  inferSections,
   day,
   template,
   replacePart,
@@ -31,13 +27,12 @@ import { Folio, TYPE, themes } from "./view";
 import { tasksApi } from "./todo";
 import { defaultDateFormat, JournalSource } from "./journal-source";
 import { openSourcePreview } from "./source-preview";
-import type { Repo } from "./git";
-
-// The community bundle excludes the desktop Git implementation entirely.
-declare const COMMUNITY_BUILD: boolean;
-let desktopGit: ReturnType<typeof import("./git").createGit> | undefined;
+import { SyncController } from "./sync/controller";
+import { Weather, weatherSlot, type City } from "./weather";
+import { weatherRequest, weatherSettings } from "./weather-ui";
 const defaults = {
-  sections: basic,
+  city: null as City | null,
+  sections: [] as string[],
   aliases: [] as SectionAlias[],
   folder: "daily",
   dateFormat: defaultDateFormat,
@@ -51,22 +46,15 @@ const defaults = {
 };
 export default class DailyFolio extends Plugin {
   opts = { ...defaults };
+  weather = new Weather(weatherRequest);
   catalog!: Catalog;
-  status = "";
+  sync!: SyncController;
   private redraw?: number;
-  private schedule?: number;
-  private repo?: Repo;
-  private pending = new Map<string, string>();
-  private busy = false;
   private stopped = false;
   private writing = new Set<string>();
   private sourceModal?: Modal;
   async onload() {
-    if (
-      (typeof COMMUNITY_BUILD === "undefined" || !COMMUNITY_BUILD) &&
-      Platform.isDesktopApp
-    )
-      desktopGit = (await import("./git")).createGit(Platform);
+    this.sync = new SyncController(this);
     const saved = this.app.loadLocalStorage("daily-folio-settings") as Partial<
       typeof defaults
     > | null;
@@ -115,24 +103,7 @@ export default class DailyFolio extends Plugin {
     const vault = this.app.vault;
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return;
-      if (!saved?.sections) {
-        const recent = vault
-          .getMarkdownFiles()
-          .map((f) => ({ f, date: source.key(f.path) }))
-          .filter(({ date }) => date)
-          .sort((a, b) => b.date.localeCompare(a.date))
-          .slice(0, 3);
-        const samples = recent.map(
-          ({ f }) =>
-            this.app.metadataCache
-              ?.getFileCache?.(f)
-              ?.headings?.filter((h) => h.level === 2)
-              .map((h) => h.heading) || [],
-        );
-        this.opts.sections = inferSections(samples);
-        this.save();
-        this.reset();
-      } else void this.catalog.start();
+      void this.catalog.start();
       for (const event of ["create", "modify", "delete"] as const) {
         const callback = (f: { path: string }) =>
           this.catalog.change(f.path, event === "delete");
@@ -148,22 +119,21 @@ export default class DailyFolio extends Plugin {
           this.catalog.change(f.path);
         }),
       );
+      this.sync.start();
       if (this.opts.startup) void this.open();
     });
-    let today = day();
+    let today = day(),
+      lastWeatherSlot = weatherSlot();
     this.registerInterval(
       window.setInterval(() => {
-        if (today !== day()) {
+        const slot = weatherSlot();
+        if (today !== day() || (this.opts.city && slot !== lastWeatherSlot)) {
+          lastWeatherSlot = slot;
           today = day();
           this.refresh();
         }
       }, 60000),
     );
-    if (desktopGit && Platform.isDesktopApp)
-      this.repo =
-        (this.app.loadLocalStorage("daily-folio-repo") as Repo | null) ??
-        undefined;
-    if (this.repo) this.status = "Git 已启用";
   }
   reset() {
     this.catalog?.close();
@@ -192,7 +162,6 @@ export default class DailyFolio extends Plugin {
     const changed =
       source.folder !== this.opts.folder ||
       source.format !== this.opts.dateFormat;
-    if (changed && this.repo) this.setRepo();
     this.opts.folder = source.folder;
     this.opts.dateFormat = source.format;
     this.opts.template = templatePath;
@@ -204,7 +173,7 @@ export default class DailyFolio extends Plugin {
     const m = new Modal(this.app);
     m.setTitle("日记模板");
     m.contentEl.createEl("p", {
-      text: "每行一个二级标题，支持普通文字、表情和 [[双链]]。可增删或调整顺序。仅影响识别和新日记，不批量改写旧文件。",
+      text: "留空直接编辑正文。每行一个二级标题，支持普通文字、表情和 [[双链]]。可增删或调整顺序。仅影响识别和新日记，不批量改写旧文件。",
     });
     const input = m.contentEl.createEl("textarea", { cls: "df-config" });
     input.setAttribute("aria-label", "日记栏目");
@@ -227,7 +196,10 @@ export default class DailyFolio extends Plugin {
       .createEl("input", {
         type: "text",
         value: this.opts.template,
-        attr: { placeholder: "留空使用内置模板", "aria-label": "模板文件" },
+        attr: {
+          placeholder: "留空仅使用已配置的栏目",
+          "aria-label": "模板文件",
+        },
       });
     const save = m.contentEl.createEl("button", {
       text: "保存模板",
@@ -269,14 +241,6 @@ export default class DailyFolio extends Plugin {
     await w.revealLeaf(leaf);
     if (leaf.view instanceof Folio) return leaf.view;
   }
-  private saved(path: string, written: string) {
-    this.catalog.change(path);
-    if (this.repo) {
-      this.pending.set(path, written);
-      this.status = "本地已存 · 待同步";
-      this.defer();
-    }
-  }
   async finishTodo(d: string, todo: Todo) {
     const path = this.catalog.paths.get(d);
     const row = this.catalog.rows.get(d);
@@ -287,7 +251,7 @@ export default class DailyFolio extends Plugin {
     if (this.writing.has(path)) throw Error("正在保存");
     this.writing.add(path);
     try {
-      const written = await vault.process(file, (raw) => {
+      await vault.process(file, (raw) => {
         if (row !== this.catalog.rows.get(d) || file.path !== path)
           throw Error("日记已变化，请刷新后重试");
         const api = tasksApi(this.app);
@@ -301,7 +265,7 @@ export default class DailyFolio extends Plugin {
           throw Error("请启用 Tasks 插件来处理重复规则或完成后操作");
         return completeTodo(raw, todo);
       });
-      this.saved(path, written);
+      this.catalog.change(path);
     } finally {
       this.writing.delete(path);
     }
@@ -341,12 +305,12 @@ export default class DailyFolio extends Plugin {
       }
       if (!(file instanceof TFile) || base === null)
         throw Error("文件状态已变化，请重新选择");
-      const written = await v.process(file, (raw) => {
+      await v.process(file, (raw) => {
         if (this.path(d) !== path || raw !== base)
           throw Error("日记已变化，请重新选择封面");
         return withCover(raw, image);
       });
-      this.saved(path, written);
+      this.catalog.change(path);
     } finally {
       this.writing.delete(path);
     }
@@ -418,55 +382,9 @@ export default class DailyFolio extends Plugin {
         await v.create(path, written);
         if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
-      this.saved(path, written);
+      this.catalog.change(path);
     } finally {
       this.writing.delete(path);
-    }
-  }
-  get root() {
-    const a = this.app.vault.adapter;
-    return a instanceof FileSystemAdapter ? a.getBasePath() : "";
-  }
-  get managed() {
-    return !!this.repo;
-  }
-  setRepo(r?: Repo) {
-    this.repo = r;
-    this.pending.clear();
-    window.clearTimeout(this.schedule);
-    this.app.saveLocalStorage("daily-folio-repo", r || null);
-    this.status = r ? "Git 已启用" : "";
-    this.refresh();
-  }
-  private defer() {
-    window.clearTimeout(this.schedule);
-    this.schedule = window.setTimeout(() => void this.flush(), 60000);
-  }
-  async flush() {
-    if (!desktopGit || this.busy || !this.repo || this.stopped) return;
-    this.busy = true;
-    const r = this.repo,
-      files = new Map(this.pending);
-    try {
-      this.status = "检查 Git…";
-      this.refresh();
-      await desktopGit.sync(
-        this.root,
-        r,
-        files,
-        () => this.repo === r && !this.stopped,
-      );
-      if (r !== this.repo) return;
-      for (const [path, raw] of files)
-        if (this.pending.get(path) === raw) this.pending.delete(path);
-      this.status = this.pending.size ? "待同步" : "Git 已检查";
-      if (this.pending.size) this.defer();
-    } catch (e) {
-      this.status = "同步暂停";
-      new Notice(String(e), 9000);
-    } finally {
-      this.busy = false;
-      this.refresh();
     }
   }
   onunload() {
@@ -474,7 +392,7 @@ export default class DailyFolio extends Plugin {
     this.sourceModal?.close();
     this.catalog.close();
     window.clearTimeout(this.redraw);
-    window.clearTimeout(this.schedule);
+    this.sync.unload();
   }
 }
 class Settings extends PluginSettingTab {
@@ -499,6 +417,7 @@ class Settings extends PluginSettingTab {
   }
   getSettingDefinitions() {
     const p = this.p;
+    const mobile = p.sync.mobile;
     type Row = {
       name: string;
       desc?: string;
@@ -510,7 +429,7 @@ class Settings extends PluginSettingTab {
     ];
     journal.push({
       name: "启动时打开拾日",
-      desc: "只打开视图，不创建文件",
+      desc: mobile ? "" : "只打开视图，不创建文件",
       render: (setting) => {
         setting.addToggle((t) =>
           t.setValue(p.opts.startup).onChange((v) => {
@@ -522,7 +441,9 @@ class Settings extends PluginSettingTab {
     });
     journal.push({
       name: "使用原生编辑器",
-      desc: "点已有日记的栏目时，在 Obsidian 编辑器中打开原文。未创建的日记、缺少的栏目和本机草稿仍在拾日内编辑。",
+      desc: mobile
+        ? "在 Obsidian 中编辑已有日记"
+        : "点已有日记的栏目时，在 Obsidian 编辑器中打开原文。未创建的日记、缺少的栏目和本机草稿仍在拾日内编辑。",
       render: (setting) => {
         setting.addToggle((t) =>
           t.setValue(p.opts.nativeEditor).onChange((v) => {
@@ -549,41 +470,47 @@ class Settings extends PluginSettingTab {
     });
     journal.push({
       name: "日记模板",
-      desc: "管理标题、顺序与新日记模板",
+      desc: mobile ? "" : "管理标题、顺序与新日记模板",
       render: (setting) => {
         setting.addButton((b) =>
-          b.setButtonText("编辑模板").onClick(() => p.configureSections()),
+          b
+            .setButtonText(mobile ? "编辑" : "编辑模板")
+            .onClick(() => p.configureSections()),
         );
       },
     });
     journal.push({
       name: "日记来源",
-      desc: "预览匹配的日记，设置目录和日期格式",
+      desc: mobile ? "" : "预览匹配的日记，设置目录和日期格式",
       render: (setting) => {
         setting.addButton((b) =>
-          b.setButtonText("预览与设置").onClick(() => p.configureSource()),
+          b
+            .setButtonText(mobile ? "设置" : "预览与设置")
+            .onClick(() => p.configureSource()),
         );
       },
     });
-    journal.push({
-      name: "模板文件",
-      desc: "留空使用内置模板。支持静态 Markdown 和 {{date}}，不执行 Templater 脚本。",
-      render: (setting) => {
-        setting.addText((t) =>
-          t
-            .setPlaceholder("templates/journal.md")
-            .setValue(p.opts.template)
-            .onChange((v) => {
-              p.opts.template = v.trim();
-              p.save();
-            }),
-        );
-      },
-    });
+    if (!mobile)
+      journal.push({
+        name: "模板文件",
+        desc: "未设置模板和栏目时只写入正文。支持静态 Markdown 和 {{date}}，不执行 Templater 脚本。",
+        render: (setting) => {
+          setting.addText((t) =>
+            t
+              .setPlaceholder("templates/journal.md")
+              .setValue(p.opts.template)
+              .onChange((v) => {
+                p.opts.template = v.trim();
+                p.save();
+              }),
+          );
+        },
+      });
     journal.push({
       name: "写作提示",
-      desc: "仅在写作时显示",
+      desc: mobile ? "" : "仅在写作时显示",
       render: (setting) => {
+        setting.settingEl.addClass("df-prompt-setting");
         setting.addText((t) =>
           t.setValue(p.opts.prompt).onChange((v) => {
             p.opts.prompt = v;
@@ -592,83 +519,33 @@ class Settings extends PluginSettingTab {
         );
       },
     });
-    if (!desktopGit || !Platform.isDesktopApp || !p.root) return groups;
-    const { git, identity } = desktopGit;
-    const repo: Row[] = [];
-    groups.push({ type: "group", heading: "Git · 当前设备", items: repo });
-    repo.push({
-      name: "检查本地状态",
-      desc: "不联网，不修改仓库",
+    journal.push({
+      name: "天气",
+      desc: mobile
+        ? ""
+        : "日记中已有的 weather 会直接显示。选择城市后可查看实时天气。",
       render: (setting) => {
-        setting.addButton((b) =>
-          b.setButtonText("检查").onClick(async () => {
-            try {
-              new Notice(
-                (await git(p.root, "status", "--short", "--branch")).slice(
-                  0,
-                  400,
-                ),
-                8000,
-              );
-            } catch (e) {
-              new Notice(String(e));
-            }
-          }),
-        );
-      },
-    });
-    repo.push({
-      name: "自动提交和推送",
-      desc: "仅用于已配置上游的私有日记库。确认远端访问权限，并关闭其他自动同步工具。保存 60 秒后尝试推送，退出应用会取消待执行任务。",
-      render: (setting) => {
-        const status = setting.descEl.createDiv();
-        const retry = setting.controlEl.createEl("button", {
-          text: "立即检查并重试",
-        });
         setting.addButton((b) => {
-          const refresh = () => {
-            b.setButtonText(p.managed ? "关闭" : "检查上游");
-            status.setText(p.managed ? p.status : "");
-            retry.hidden = !p.managed;
-          };
-          refresh();
-          retry.onclick = () => {
-            void p.flush().finally(refresh);
-          };
-          b.onClick(async () => {
-            if (p.managed) {
-              p.setRepo();
-              refresh();
-              return;
-            }
-            try {
-              const repo = await identity(p.root);
-              if (
-                repo.url.includes("://") &&
-                repo.url.split("://")[1].split("/")[0].includes("@")
-              )
-                throw Error("请使用不含凭据的仓库地址");
-              const m = new Modal(this.app);
-              m.setTitle("允许将日记推送至此远端？");
-              m.contentEl.createEl("p", {
-                text: repo.url + " · " + repo.branch,
-              });
-              m.contentEl.createEl("p", {
-                text: "仅推送拾日写入的日期文件，包含完整正文。不会自动拉取或合并。",
-              });
-              m.contentEl.createEl("button", { text: "允许自动推送" }).onclick =
-                () => {
-                  p.setRepo(repo);
-                  m.close();
-                  refresh();
-                };
-              m.open();
-            } catch (e) {
-              new Notice(String(e));
-            }
+          const update = () => b.setButtonText(p.opts.city?.name || "选择城市");
+          update();
+          b.onClick(() => {
+            weatherSettings(p, update);
           });
         });
       },
+    });
+    groups.push({
+      type: "group",
+      heading: "GitHub 同步",
+      items: [
+        {
+          name: "启用 GitHub 同步",
+          desc: mobile
+            ? "确认配置后同步整个笔记库"
+            : "使用自己的仓库同步整个笔记库，完成配置并确认后生效",
+          render: (setting) => p.sync.renderSetting(setting),
+        },
+      ],
     });
     return groups;
   }

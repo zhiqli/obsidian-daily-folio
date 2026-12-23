@@ -1,8 +1,79 @@
+/*!
+# Third-party notices
+
+## ignore
+
+Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors
+http://kael.me/
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## node-diff3
+
+### The MIT License (MIT)
+
+diff function extracted from Project Synchrotron.
+
+For more detail please visit:
+- https://leastfixedpoint.com/tonyg/kcbbs/projects/synchrotron.html
+- https://github.com/tonyg/synchrotron
+
+Copyright (c) 2006, 2008 Tony Garnock-Jones &lt;tonyg@lshift.net&gt;<br/>
+Copyright (c) 2006, 2008 LShift Ltd. &lt;query@lshift.net&gt;<br/>
+Copyright (c) 2019-2026 Bryan Housel &lt;bhousel@gmail.com&gt;<br/>
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
 "use strict";
+var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __commonJS = (cb, mod) => function __require() {
+  try {
+    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  } catch (e) {
+    throw mod = 0, e;
+  }
+};
 var __export = (target, all) => {
   for (var name in all)
     __defProp(target, name, { get: all[name], enumerable: true });
@@ -15,7 +86,402 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// node_modules/ignore/index.js
+var require_ignore = __commonJS({
+  "node_modules/ignore/index.js"(exports, module2) {
+    function makeArray(subject) {
+      return Array.isArray(subject) ? subject : [subject];
+    }
+    var EMPTY = "";
+    var SPACE = " ";
+    var ESCAPE = "\\";
+    var REGEX_TEST_BLANK_LINE = /^\s+$/;
+    var REGEX_INVALID_TRAILING_BACKSLASH = /(?:[^\\]|^)\\$/;
+    var REGEX_REPLACE_LEADING_EXCAPED_EXCLAMATION = /^\\!/;
+    var REGEX_REPLACE_LEADING_EXCAPED_HASH = /^\\#/;
+    var REGEX_SPLITALL_CRLF = /\r?\n/g;
+    var REGEX_TEST_INVALID_PATH = /^\.*\/|^\.+$/;
+    var SLASH = "/";
+    var TMP_KEY_IGNORE = "node-ignore";
+    if (typeof Symbol !== "undefined") {
+      TMP_KEY_IGNORE = /* @__PURE__ */ Symbol.for("node-ignore");
+    }
+    var KEY_IGNORE = TMP_KEY_IGNORE;
+    var define = (object, key, value) => Object.defineProperty(object, key, { value });
+    var REGEX_REGEXP_RANGE = /([0-z])-([0-z])/g;
+    var RETURN_FALSE = () => false;
+    var sanitizeRange = (range) => range.replace(
+      REGEX_REGEXP_RANGE,
+      (match, from, to) => from.charCodeAt(0) <= to.charCodeAt(0) ? match : EMPTY
+    );
+    var cleanRangeBackSlash = (slashes) => {
+      const { length } = slashes;
+      return slashes.slice(0, length - length % 2);
+    };
+    var REPLACERS = [
+      [
+        // remove BOM
+        // TODO:
+        // Other similar zero-width characters?
+        /^\uFEFF/,
+        () => EMPTY
+      ],
+      // > Trailing spaces are ignored unless they are quoted with backslash ("\")
+      [
+        // (a\ ) -> (a )
+        // (a  ) -> (a)
+        // (a ) -> (a)
+        // (a \ ) -> (a  )
+        /((?:\\\\)*?)(\\?\s+)$/,
+        (_, m1, m2) => m1 + (m2.indexOf("\\") === 0 ? SPACE : EMPTY)
+      ],
+      // replace (\ ) with ' '
+      // (\ ) -> ' '
+      // (\\ ) -> '\\ '
+      // (\\\ ) -> '\\ '
+      [
+        /(\\+?)\s/g,
+        (_, m1) => {
+          const { length } = m1;
+          return m1.slice(0, length - length % 2) + SPACE;
+        }
+      ],
+      // Escape metacharacters
+      // which is written down by users but means special for regular expressions.
+      // > There are 12 characters with special meanings:
+      // > - the backslash \,
+      // > - the caret ^,
+      // > - the dollar sign $,
+      // > - the period or dot .,
+      // > - the vertical bar or pipe symbol |,
+      // > - the question mark ?,
+      // > - the asterisk or star *,
+      // > - the plus sign +,
+      // > - the opening parenthesis (,
+      // > - the closing parenthesis ),
+      // > - and the opening square bracket [,
+      // > - the opening curly brace {,
+      // > These special characters are often called "metacharacters".
+      [
+        /[\\$.|*+(){^]/g,
+        (match) => `\\${match}`
+      ],
+      [
+        // > a question mark (?) matches a single character
+        /(?!\\)\?/g,
+        () => "[^/]"
+      ],
+      // leading slash
+      [
+        // > A leading slash matches the beginning of the pathname.
+        // > For example, "/*.c" matches "cat-file.c" but not "mozilla-sha1/sha1.c".
+        // A leading slash matches the beginning of the pathname
+        /^\//,
+        () => "^"
+      ],
+      // replace special metacharacter slash after the leading slash
+      [
+        /\//g,
+        () => "\\/"
+      ],
+      [
+        // > A leading "**" followed by a slash means match in all directories.
+        // > For example, "**/foo" matches file or directory "foo" anywhere,
+        // > the same as pattern "foo".
+        // > "**/foo/bar" matches file or directory "bar" anywhere that is directly
+        // >   under directory "foo".
+        // Notice that the '*'s have been replaced as '\\*'
+        /^\^*\\\*\\\*\\\//,
+        // '**/foo' <-> 'foo'
+        () => "^(?:.*\\/)?"
+      ],
+      // starting
+      [
+        // there will be no leading '/'
+        //   (which has been replaced by section "leading slash")
+        // If starts with '**', adding a '^' to the regular expression also works
+        /^(?=[^^])/,
+        function startingReplacer() {
+          return !/\/(?!$)/.test(this) ? "(?:^|\\/)" : "^";
+        }
+      ],
+      // two globstars
+      [
+        // Use lookahead assertions so that we could match more than one `'/**'`
+        /\\\/\\\*\\\*(?=\\\/|$)/g,
+        // Zero, one or several directories
+        // should not use '*', or it will be replaced by the next replacer
+        // Check if it is not the last `'/**'`
+        (_, index, str) => index + 6 < str.length ? "(?:\\/[^\\/]+)*" : "\\/.+"
+      ],
+      // normal intermediate wildcards
+      [
+        // Never replace escaped '*'
+        // ignore rule '\*' will match the path '*'
+        // 'abc.*/' -> go
+        // 'abc.*'  -> skip this rule,
+        //    coz trailing single wildcard will be handed by [trailing wildcard]
+        /(^|[^\\]+)(\\\*)+(?=.+)/g,
+        // '*.js' matches '.js'
+        // '*.js' doesn't match 'abc'
+        (_, p1, p2) => {
+          const unescaped = p2.replace(/\\\*/g, "[^\\/]*");
+          return p1 + unescaped;
+        }
+      ],
+      [
+        // unescape, revert step 3 except for back slash
+        // For example, if a user escape a '\\*',
+        // after step 3, the result will be '\\\\\\*'
+        /\\\\\\(?=[$.|*+(){^])/g,
+        () => ESCAPE
+      ],
+      [
+        // '\\\\' -> '\\'
+        /\\\\/g,
+        () => ESCAPE
+      ],
+      [
+        // > The range notation, e.g. [a-zA-Z],
+        // > can be used to match one of the characters in a range.
+        // `\` is escaped by step 3
+        /(\\)?\[([^\]/]*?)(\\*)($|\])/g,
+        (match, leadEscape, range, endEscape, close) => leadEscape === ESCAPE ? `\\[${range}${cleanRangeBackSlash(endEscape)}${close}` : close === "]" ? endEscape.length % 2 === 0 ? `[${sanitizeRange(range)}${endEscape}]` : "[]" : "[]"
+      ],
+      // ending
+      [
+        // 'js' will not match 'js.'
+        // 'ab' will not match 'abc'
+        /(?:[^*])$/,
+        // WTF!
+        // https://git-scm.com/docs/gitignore
+        // changes in [2.22.1](https://git-scm.com/docs/gitignore/2.22.1)
+        // which re-fixes #24, #38
+        // > If there is a separator at the end of the pattern then the pattern
+        // > will only match directories, otherwise the pattern can match both
+        // > files and directories.
+        // 'js*' will not match 'a.js'
+        // 'js/' will not match 'a.js'
+        // 'js' will match 'a.js' and 'a.js/'
+        (match) => /\/$/.test(match) ? `${match}$` : `${match}(?=$|\\/$)`
+      ],
+      // trailing wildcard
+      [
+        /(\^|\\\/)?\\\*$/,
+        (_, p1) => {
+          const prefix = p1 ? `${p1}[^/]+` : "[^/]*";
+          return `${prefix}(?=$|\\/$)`;
+        }
+      ]
+    ];
+    var regexCache = /* @__PURE__ */ Object.create(null);
+    var makeRegex = (pattern, ignoreCase) => {
+      let source = regexCache[pattern];
+      if (!source) {
+        source = REPLACERS.reduce(
+          (prev, [matcher, replacer]) => prev.replace(matcher, replacer.bind(pattern)),
+          pattern
+        );
+        regexCache[pattern] = source;
+      }
+      return ignoreCase ? new RegExp(source, "i") : new RegExp(source);
+    };
+    var isString = (subject) => typeof subject === "string";
+    var checkPattern = (pattern) => pattern && isString(pattern) && !REGEX_TEST_BLANK_LINE.test(pattern) && !REGEX_INVALID_TRAILING_BACKSLASH.test(pattern) && pattern.indexOf("#") !== 0;
+    var splitPattern = (pattern) => pattern.split(REGEX_SPLITALL_CRLF);
+    var IgnoreRule = class {
+      constructor(origin, pattern, negative, regex) {
+        this.origin = origin;
+        this.pattern = pattern;
+        this.negative = negative;
+        this.regex = regex;
+      }
+    };
+    var createRule = (pattern, ignoreCase) => {
+      const origin = pattern;
+      let negative = false;
+      if (pattern.indexOf("!") === 0) {
+        negative = true;
+        pattern = pattern.substr(1);
+      }
+      pattern = pattern.replace(REGEX_REPLACE_LEADING_EXCAPED_EXCLAMATION, "!").replace(REGEX_REPLACE_LEADING_EXCAPED_HASH, "#");
+      const regex = makeRegex(pattern, ignoreCase);
+      return new IgnoreRule(
+        origin,
+        pattern,
+        negative,
+        regex
+      );
+    };
+    var throwError = (message, Ctor) => {
+      throw new Ctor(message);
+    };
+    var checkPath = (path, originalPath, doThrow) => {
+      if (!isString(path)) {
+        return doThrow(
+          `path must be a string, but got \`${originalPath}\``,
+          TypeError
+        );
+      }
+      if (!path) {
+        return doThrow(`path must not be empty`, TypeError);
+      }
+      if (checkPath.isNotRelative(path)) {
+        const r = "`path.relative()`d";
+        return doThrow(
+          `path should be a ${r} string, but got "${originalPath}"`,
+          RangeError
+        );
+      }
+      return true;
+    };
+    var isNotRelative = (path) => REGEX_TEST_INVALID_PATH.test(path);
+    checkPath.isNotRelative = isNotRelative;
+    checkPath.convert = (p) => p;
+    var Ignore = class {
+      constructor({
+        ignorecase = true,
+        ignoreCase = ignorecase,
+        allowRelativePaths = false
+      } = {}) {
+        define(this, KEY_IGNORE, true);
+        this._rules = [];
+        this._ignoreCase = ignoreCase;
+        this._allowRelativePaths = allowRelativePaths;
+        this._initCache();
+      }
+      _initCache() {
+        this._ignoreCache = /* @__PURE__ */ Object.create(null);
+        this._testCache = /* @__PURE__ */ Object.create(null);
+      }
+      _addPattern(pattern) {
+        if (pattern && pattern[KEY_IGNORE]) {
+          this._rules = this._rules.concat(pattern._rules);
+          this._added = true;
+          return;
+        }
+        if (checkPattern(pattern)) {
+          const rule = createRule(pattern, this._ignoreCase);
+          this._added = true;
+          this._rules.push(rule);
+        }
+      }
+      // @param {Array<string> | string | Ignore} pattern
+      add(pattern) {
+        this._added = false;
+        makeArray(
+          isString(pattern) ? splitPattern(pattern) : pattern
+        ).forEach(this._addPattern, this);
+        if (this._added) {
+          this._initCache();
+        }
+        return this;
+      }
+      // legacy
+      addPattern(pattern) {
+        return this.add(pattern);
+      }
+      //          |           ignored : unignored
+      // negative |   0:0   |   0:1   |   1:0   |   1:1
+      // -------- | ------- | ------- | ------- | --------
+      //     0    |  TEST   |  TEST   |  SKIP   |    X
+      //     1    |  TESTIF |  SKIP   |  TEST   |    X
+      // - SKIP: always skip
+      // - TEST: always test
+      // - TESTIF: only test if checkUnignored
+      // - X: that never happen
+      // @param {boolean} whether should check if the path is unignored,
+      //   setting `checkUnignored` to `false` could reduce additional
+      //   path matching.
+      // @returns {TestResult} true if a file is ignored
+      _testOne(path, checkUnignored) {
+        let ignored = false;
+        let unignored = false;
+        this._rules.forEach((rule) => {
+          const { negative } = rule;
+          if (unignored === negative && ignored !== unignored || negative && !ignored && !unignored && !checkUnignored) {
+            return;
+          }
+          const matched = rule.regex.test(path);
+          if (matched) {
+            ignored = !negative;
+            unignored = negative;
+          }
+        });
+        return {
+          ignored,
+          unignored
+        };
+      }
+      // @returns {TestResult}
+      _test(originalPath, cache, checkUnignored, slices) {
+        const path = originalPath && checkPath.convert(originalPath);
+        checkPath(
+          path,
+          originalPath,
+          this._allowRelativePaths ? RETURN_FALSE : throwError
+        );
+        return this._t(path, cache, checkUnignored, slices);
+      }
+      _t(path, cache, checkUnignored, slices) {
+        if (path in cache) {
+          return cache[path];
+        }
+        if (!slices) {
+          slices = path.split(SLASH);
+        }
+        slices.pop();
+        if (!slices.length) {
+          return cache[path] = this._testOne(path, checkUnignored);
+        }
+        const parent = this._t(
+          slices.join(SLASH) + SLASH,
+          cache,
+          checkUnignored,
+          slices
+        );
+        return cache[path] = parent.ignored ? parent : this._testOne(path, checkUnignored);
+      }
+      ignores(path) {
+        return this._test(path, this._ignoreCache, false).ignored;
+      }
+      createFilter() {
+        return (path) => !this.ignores(path);
+      }
+      filter(paths) {
+        return makeArray(paths).filter(this.createFilter());
+      }
+      // @returns {TestResult}
+      test(path) {
+        return this._test(path, this._testCache, true);
+      }
+    };
+    var factory = (options) => new Ignore(options);
+    var isPathValid = (path) => checkPath(path && checkPath.convert(path), path, RETURN_FALSE);
+    factory.isPathValid = isPathValid;
+    factory.default = factory;
+    module2.exports = factory;
+    if (
+      // Detect `process` so that it can run in browsers.
+      typeof process !== "undefined" && (process.env && process.env.IGNORE_TEST_WIN32 || process.platform === "win32")
+    ) {
+      const makePosix = (str) => /^\\\\\?\\/.test(str) || /["<>|\u0000-\u001F]+/u.test(str) ? str : str.replace(/\\/g, "/");
+      checkPath.convert = makePosix;
+      const REGIX_IS_WINDOWS_PATH_ABSOLUTE = /^[a-z]:\//i;
+      checkPath.isNotRelative = (path) => REGIX_IS_WINDOWS_PATH_ABSOLUTE.test(path) || isNotRelative(path);
+    }
+  }
+});
 
 // src/main.ts
 var main_exports = {};
@@ -23,7 +489,7 @@ __export(main_exports, {
   default: () => DailyFolio
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian8 = require("obsidian");
+var import_obsidian11 = require("obsidian");
 
 // src/covers.ts
 function imagePath(path) {
@@ -60,12 +526,12 @@ function withCover(raw, path) {
   const nl = raw.includes("\r\n") ? "\r\n" : "\n";
   const line = path ? "folio-cover: " + JSON.stringify("[[" + path + "]]") + nl : "";
   if (!meta) return line ? "---" + nl + line + "---" + nl + raw : raw;
-  const matches = fields(meta);
-  const field = matches[0];
-  if (matches.length > 1 || field && (/^\s/.test(field[0]) || !link(field[0])))
+  const matches2 = fields(meta);
+  const field2 = matches2[0];
+  if (matches2.length > 1 || field2 && (/^\s/.test(field2[0]) || !link(field2[0])))
     throw Error("\u65E0\u6CD5\u5B89\u5168\u4FEE\u6539 folio-cover\uFF0C\u8BF7\u5728\u539F\u6587\u68C0\u67E5\u8BE5\u5C5E\u6027");
-  const start = field?.index ?? meta.indexOf("\n") + 1;
-  const end = start + (field?.[0].length || 0);
+  const start = field2?.index ?? meta.indexOf("\n") + 1;
+  const end = start + (field2?.[0].length || 0);
   return raw.slice(0, start) + line + raw.slice(end);
 }
 
@@ -121,14 +587,14 @@ function checkFolder(f) {
     (x) => x.trim() === x && !!x && !x.startsWith(".") && !/[\\:*?"<>|]/.test(x) && !Array.from(x).some((c) => c.charCodeAt(0) < 32)
   );
 }
-var defaults = ["\u8BB0\u5F55", "\u968F\u60F3"];
+var defaults = [];
 function label(s) {
   return s.trim().replace(/^##\s+/, "").replace(/^(?:\p{Extended_Pictographic}\uFE0F?\s*)+/u, "").replace(/^\[\[([^|\]]+)(?:\|[^\]]+)?\]\]$/, "$1").trim();
 }
 function sectionsOf(input) {
   const list = input.split(/\r?\n/).map((s) => s.trim().replace(/^##\s+/, "")).filter(Boolean);
   const names = list.map(label);
-  if (!list.length || names.some((s) => !s || /^#|^历史上的今天$|<%|\{\{/.test(s)) || new Set(names).size !== list.length)
+  if (names.some((s) => !s || /^#|^历史上的今天$|<%|\{\{/.test(s)) || new Set(names).size !== list.length)
     throw Error("\u8BF7\u586B\u5199\u4E0D\u91CD\u590D\u7684\u4E8C\u7EA7\u6807\u9898\uFF0C\u6BCF\u884C\u4E00\u4E2A\uFF0C\u4E0D\u542B\u811A\u672C\u6216\u5386\u53F2\u4E0A\u7684\u4ECA\u5929");
   return list;
 }
@@ -154,18 +620,8 @@ function aliasesOf(input, names) {
   }
   return aliases;
 }
-function inferSections(samples) {
-  if (samples.length < 2) return defaults;
-  const common = samples[0].filter(
-    (h) => samples.every((list) => list.includes(h)) && label(h) !== "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929"
-  );
-  try {
-    return sectionsOf(common.join("\n"));
-  } catch {
-    return defaults;
-  }
-}
 function builtinFor(names) {
+  if (!names.length) return "";
   return [
     "---",
     "type: \u65E5\u8BB0",
@@ -177,9 +633,8 @@ function builtinFor(names) {
     ""
   ].join("\n");
 }
-var builtin = builtinFor(defaults);
 function template(raw, d) {
-  if (!valid(d) || !raw.trim() || raw.includes("<%") || raw.replaceAll("{{date}}", "").includes("{{"))
+  if (!valid(d) || raw.includes("<%") || raw.replaceAll("{{date}}", "").includes("{{"))
     throw Error("\u4EC5\u652F\u6301\u9759\u6001 Markdown \u548C {{date}}\u3002\u8BF7\u4F7F\u7528\u5185\u7F6E\u6A21\u677F\u6216\u79FB\u9664\u811A\u672C\u3002");
   return raw.replaceAll("{{date}}", d);
 }
@@ -216,7 +671,8 @@ function scan(raw, names = defaults) {
 }
 function append(raw, section, input, names = defaults) {
   const headings = names.map((s) => "## " + s);
-  if (!input.trim() || !headings[section]) throw Error("\u8BF7\u8F93\u5165\u5185\u5BB9");
+  const body = !names.length && section === 0;
+  if (!input.trim() || !body && !headings[section]) throw Error("\u8BF7\u8F93\u5165\u5185\u5BB9");
   const { lines, unsafe } = scan(raw, names);
   const targets = lines.filter((l) => l.heading && l.section === section);
   if (unsafe || targets.length > 1)
@@ -224,7 +680,7 @@ function append(raw, section, input, names = defaults) {
   const nl = raw.includes("\r\n") ? "\r\n" : "\n";
   const stop = targets.length ? lines.find((l) => l.heading && l.index > targets[0].index)?.index : void 0;
   const before = raw.slice(0, stop ?? raw.length);
-  return before + (before && !before.endsWith("\n") ? nl : "") + (!targets.length ? nl + headings[section] + nl : "") + nl + input.replace(/^\n+|\n+$/g, "").replace(/\r?\n/g, nl) + nl + nl + raw.slice(stop ?? raw.length);
+  return before + (before && !before.endsWith("\n") ? nl : "") + (!body && !targets.length ? nl + headings[section] + nl : "") + (before ? nl : "") + input.replace(/^\n+|\n+$/g, "").replace(/\r?\n/g, nl) + (body ? nl : nl + nl) + raw.slice(stop ?? raw.length);
 }
 function completeTodo(raw, todo, toggle) {
   const current = summarize(raw).todos.find((t) => t.offset === todo.offset);
@@ -335,7 +791,7 @@ function journalMatcher(names, aliases, keyword, section) {
   return (raw, date) => {
     const matchDate = /^\d{4}(?:-\d\d){0,2}$/.test(query) && date.startsWith(query);
     const headings = scan(raw).lines.filter((line) => line.heading);
-    const matches = [];
+    const matches2 = [];
     let start = metadataEnd(raw);
     let title = "";
     let current;
@@ -345,7 +801,7 @@ function journalMatcher(names, aliases, keyword, section) {
       if (!body) return;
       const name = current || title || "\u6B63\u6587";
       if (!pattern || matchDate) {
-        matches.push({ section: name, markdown: body });
+        matches2.push({ section: name, markdown: body });
         return;
       }
       const breaks = scan(body).lines.filter((line) => !line.text);
@@ -359,7 +815,7 @@ function journalMatcher(names, aliases, keyword, section) {
         const left = Math.max(0, hit.index - 36);
         const right = hit.index + hit[0].length;
         const end2 = Math.min(text.length, right + 64);
-        matches.push({
+        matches2.push({
           section: name,
           markdown,
           excerpt: {
@@ -377,9 +833,9 @@ function journalMatcher(names, aliases, keyword, section) {
       start = heading.end;
     }
     collect(raw.length);
-    if (matchDate && !section && !matches.length)
-      matches.push({ section: "\u6B63\u6587", markdown: "" });
-    return matches;
+    if (matchDate && !section && !matches2.length)
+      matches2.push({ section: "\u6B63\u6587", markdown: "" });
+    return matches2;
   };
 }
 function rowAt(offsets, pixel) {
@@ -391,7 +847,7 @@ function rowAt(offsets, pixel) {
   }
   return lo;
 }
-function monthExcerpt(raw, names = defaults) {
+function monthExcerpt(raw, names = defaults, markdown = false) {
   const found = /* @__PURE__ */ new Map();
   let attachment = false;
   let code = false;
@@ -399,14 +855,15 @@ function monthExcerpt(raw, names = defaults) {
   for (const { text, section } of scan(source, names).lines) {
     if (!text || /^#{1,6}(?:\s|$)|^(?:-{3,}|_{3,}|\*{3,})$/.test(text))
       continue;
-    const value = text.replace(/^(?:>\s*)+/, "").replace(/^\[![^\]]+\][+-]?\s*/, "").replace(/^(?:[-+*]|\d+[.)])(?:\s+\[[ xX-]\])?(?:\s+|$)/, "").replace(/!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)/g, () => {
+    const content = text.replace(/!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)/g, () => {
       attachment = true;
       return "";
     }).trim();
+    const value = content.replace(/^(?:>\s*)+/, "").replace(/^\[![^\]]+\][+-]?\s*/, "").replace(/^(?:[-+*]|\d+[.)])(?:\s+\[[ xX-]\])?(?:\s+|$)/, "").trim();
     if (!value || /^#{1,6}(?:\s|$)|^(?:[-+*]|\|?[-:| ]+\|?|%%|\^\w+)$/.test(value))
       continue;
     const lines = found.get(section) || [];
-    if (lines.length < 3) lines.push(value);
+    if (lines.length < 3) lines.push(markdown ? content : value);
     found.set(section, lines);
   }
   if (!found.size) {
@@ -537,7 +994,7 @@ var Catalog = class {
 };
 
 // src/view.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 
 // src/images.ts
 var formats = {
@@ -623,6 +1080,205 @@ async function copyImage(app, doc, file) {
   ]);
 }
 
+// src/weather.ts
+var weatherSlot = () => Math.floor(Date.now() / 18e5);
+function savedWeather(raw) {
+  const value = (metadata(raw) || "").match(/^weather:[ \t]*([^\r\n]*)/m)?.[1].trim();
+  if (!value || /^(?:#|[|>]|null$|~$)/i.test(value)) return "";
+  return value.replace(/^(['"])(.*)\1$/, "$2").trim();
+}
+function conditions(code, night) {
+  if (code === 0) return { label: "\u6674", icon: night ? "moon" : "sun" };
+  if (code === 1 || code === 2)
+    return {
+      label: code === 1 ? "\u6674\u95F4\u591A\u4E91" : "\u591A\u4E91",
+      icon: night ? "cloud-moon" : "cloud-sun"
+    };
+  if (code === 3) return { label: "\u9634", icon: "cloud" };
+  if ([45, 48].includes(code)) return { label: "\u96FE", icon: "cloud-fog" };
+  if ([51, 53, 55].includes(code))
+    return { label: "\u6BDB\u6BDB\u96E8", icon: "cloud-drizzle" };
+  if ([56, 57, 66, 67].includes(code))
+    return { label: "\u51BB\u96E8", icon: "cloud-hail" };
+  if ([71, 73, 75, 77, 85, 86].includes(code))
+    return { label: "\u96EA", icon: "cloud-snow" };
+  if ([95, 96, 99].includes(code))
+    return { label: "\u96F7\u66B4", icon: "cloud-lightning" };
+  if ([61, 63, 65, 80, 81, 82].includes(code))
+    return {
+      label: code >= 80 ? "\u9635\u96E8" : code === 61 ? "\u5C0F\u96E8" : code === 63 ? "\u4E2D\u96E8" : "\u5927\u96E8",
+      icon: "cloud-rain"
+    };
+  return { label: "", icon: "thermometer" };
+}
+async function cities(query, get) {
+  const data = await get(
+    "https://geocoding-api.open-meteo.com/v1/search?language=zh&count=6&name=" + encodeURIComponent(query.trim())
+  );
+  return (data.results ?? []).filter(
+    (c) => c.name && Number.isFinite(c.latitude) && Number.isFinite(c.longitude)
+  ).map((c) => ({
+    name: c.name,
+    region: [c.admin1, c.country].filter(Boolean).join(" \xB7 "),
+    latitude: c.latitude,
+    longitude: c.longitude
+  }));
+}
+var Weather = class {
+  constructor(get) {
+    this.get = get;
+  }
+  current(city) {
+    const key = city.latitude + "," + city.longitude;
+    if (this.cache?.key === key && Date.now() < this.cache.until)
+      return this.cache.value;
+    const value = this.load(city);
+    const entry = this.cache = {
+      key,
+      until: (weatherSlot() + 1) * 18e5,
+      value
+    };
+    void value.catch(() => {
+      entry.until = Date.now() + 6e4;
+    });
+    return value;
+  }
+  clear() {
+    this.cache = void 0;
+  }
+  async load(city) {
+    const data = await this.get(
+      "https://api.open-meteo.com/v1/forecast?latitude=" + city.latitude + "&longitude=" + city.longitude + "&current=temperature_2m,weather_code,is_day"
+    );
+    const now = data.current;
+    if (!now || !Number.isFinite(now.temperature_2m) || !Number.isFinite(now.weather_code))
+      throw Error("\u6682\u65E0\u5929\u6C14\u6570\u636E");
+    return {
+      ...conditions(now.weather_code, !now.is_day),
+      temperature: Math.round(now.temperature_2m)
+    };
+  }
+};
+
+// src/weather-ui.ts
+var import_obsidian2 = require("obsidian");
+async function weatherRequest(url) {
+  let timeout;
+  try {
+    const response = await Promise.race([
+      (0, import_obsidian2.requestUrl)({ url }),
+      new Promise((_, reject) => {
+        timeout = window.setTimeout(() => reject(Error("\u5929\u6C14\u8BF7\u6C42\u8D85\u65F6")), 1e4);
+      })
+    ]);
+    return JSON.parse(response.text);
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+function weatherSettings(p, changed) {
+  const m = new import_obsidian2.Modal(p.app);
+  m.setTitle("\u5929\u6C14");
+  const el = m.contentEl;
+  el.addClass("df-weather-settings");
+  const city = p.opts.city;
+  const choose = (next) => {
+    p.opts.city = next;
+    p.weather.clear();
+    p.save();
+    changed?.();
+    m.close();
+  };
+  if (city) {
+    const current = el.createDiv();
+    const info = current.createEl("strong", {
+      text: city.name + " \xB7 \u6B63\u5728\u83B7\u53D6\u5929\u6C14\u2026"
+    });
+    void p.weather.current(city).then(async (now) => {
+      if (!info.isConnected) return;
+      const summary = [city.name, now.label, now.temperature + "\xB0C"].filter(Boolean).join(" ");
+      info.setText(summary);
+      const date = day(), file = p.app.vault.getAbstractFileByPath(p.path(date));
+      if (!(file instanceof import_obsidian2.TFile)) return;
+      const saved = savedWeather(await p.app.vault.cachedRead(file));
+      if (saved) {
+        current.createEl("small", { text: "\u4ECA\u65E5\u65E5\u8BB0\u5DF2\u8BB0\u5F55 \xB7 " + saved });
+        return;
+      }
+      const save = current.createEl("button", { text: "\u8BB0\u5F55\u5230\u4ECA\u65E5\u65E5\u8BB0" });
+      save.onclick = () => {
+        save.disabled = true;
+        if (day() !== date || p.path(date) !== file.path) {
+          new import_obsidian2.Notice("\u65E5\u671F\u6216\u65E5\u8BB0\u6765\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
+          return;
+        }
+        if (p.sync.state.conflicts.has(file.path)) {
+          new import_obsidian2.Notice("\u8BF7\u5148\u89E3\u51B3\u4ECA\u65E5\u65E5\u8BB0\u7684\u540C\u6B65\u51B2\u7A81");
+          save.disabled = false;
+          return;
+        }
+        void p.app.fileManager.processFrontMatter(file, (data) => {
+          if (data.weather != null && data.weather !== "")
+            throw Error("\u5DF2\u6709\u5929\u6C14");
+          data.weather = summary;
+        }).then(() => {
+          new import_obsidian2.Notice("\u5DF2\u8BB0\u5F55\u5929\u6C14");
+          m.close();
+        }).catch(() => {
+          new import_obsidian2.Notice("\u672A\u5199\u5165\uFF0C\u8BF7\u68C0\u67E5\u65E5\u8BB0\u5C5E\u6027");
+          save.disabled = false;
+        });
+      };
+    }).catch(() => info.setText(city.name + " \xB7 \u5929\u6C14\u6682\u4E0D\u53EF\u7528"));
+  }
+  el.createEl("small", {
+    text: "\u624B\u52A8\u9009\u57CE\u5E02\uFF0C\u4E0D\u8BFB\u53D6\u8BBE\u5907\u4F4D\u7F6E\u3002\u641C\u7D22\u4F1A\u53D1\u9001\u57CE\u5E02\u540D\uFF0C\u663E\u793A\u5B9E\u65F6\u5929\u6C14\u4F1A\u53D1\u9001\u57CE\u5E02\u5750\u6807\u3002\u4EC5\u624B\u52A8\u8BB0\u5F55\u65F6\u5199\u5165\u65E5\u8BB0\u3002"
+  });
+  const row = el.createDiv({ cls: "df-weather-search" });
+  const input = row.createEl("input", {
+    type: "search",
+    placeholder: "\u8F93\u5165\u57CE\u5E02\u540D",
+    attr: { "aria-label": "\u57CE\u5E02\u540D" }
+  });
+  const search = row.createEl("button", { text: "\u641C\u7D22\u57CE\u5E02", cls: "mod-cta" });
+  const results = el.createDiv();
+  const find = async () => {
+    if (search.disabled || !input.value.trim()) return;
+    search.disabled = true;
+    results.setText("\u641C\u7D22\u4E2D\u2026");
+    try {
+      const matches2 = await cities(input.value, weatherRequest);
+      results.empty();
+      if (!matches2.length) results.setText("\u672A\u627E\u5230\u57CE\u5E02\uFF0C\u8BF7\u5C1D\u8BD5\u5B8C\u6574\u540D\u79F0\u6216\u62FC\u97F3");
+      for (const c of matches2)
+        results.createEl("button", {
+          text: [c.name, c.region].filter(Boolean).join(" \xB7 ")
+        }).onclick = () => choose(c);
+    } catch {
+      results.setText("\u65E0\u6CD5\u641C\u7D22\u57CE\u5E02\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5");
+    } finally {
+      search.disabled = false;
+    }
+  };
+  search.onclick = () => void find();
+  input.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      void find();
+    }
+  };
+  if (city)
+    el.createEl("button", { text: "\u5173\u95ED\u5B9E\u65F6\u5929\u6C14" }).onclick = () => choose(null);
+  el.createEl("a", {
+    text: "\u5929\u6C14\u6570\u636E\u6765\u81EA Open-Meteo \u2197",
+    href: "https://open-meteo.com/",
+    attr: { target: "_blank", rel: "noopener noreferrer" }
+  });
+  m.open();
+  input.focus();
+  return m;
+}
+
 // src/deadlines.ts
 function deadline(text, today) {
   const match = /(?:📅\uFE0F?\s*(\d{4}-\d\d-\d\d)(?!\d)|\[\s*due\s*::\s*(\d{4}-\d\d-\d\d)\s*\]|\(\s*due\s*::\s*(\d{4}-\d\d-\d\d)\s*\))/i.exec(
@@ -648,9 +1304,9 @@ function pendingTasks(dates, rows, today, firstDay) {
 }
 
 // src/journal-search.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 var pageSize = 12;
-var JournalSearch = class extends import_obsidian2.Modal {
+var JournalSearch = class extends import_obsidian3.Modal {
   constructor(plugin, selected) {
     super(plugin.app);
     this.plugin = plugin;
@@ -753,7 +1409,7 @@ var JournalSearch = class extends import_obsidian2.Modal {
             const path = catalog.paths.get(date);
             if (!path) return [];
             const file = this.app.vault.getAbstractFileByPath(path);
-            if (!(file instanceof import_obsidian2.TFile)) return [];
+            if (!(file instanceof import_obsidian3.TFile)) return [];
             try {
               const raw = await this.app.vault.cachedRead(file);
               return run === this.run && catalog.paths.get(date) === path ? match(raw, date).map((hit) => ({ ...hit, date, path })) : [];
@@ -774,7 +1430,7 @@ var JournalSearch = class extends import_obsidian2.Modal {
     };
     const renderPage = (found, page) => {
       resetPage();
-      const owner = this.owner = new import_obsidian2.Component();
+      const owner = this.owner = new import_obsidian3.Component();
       owner.load();
       let date = "";
       let article = results;
@@ -789,8 +1445,8 @@ var JournalSearch = class extends import_obsidian2.Modal {
             text: "\u6253\u5F00\u539F\u6587"
           }).onclick = () => {
             const file = this.app.vault.getAbstractFileByPath(hit.path);
-            if (!(file instanceof import_obsidian2.TFile)) {
-              new import_obsidian2.Notice("\u627E\u4E0D\u5230\u539F\u6587\uFF0C\u8BF7\u91CD\u65B0\u641C\u7D22");
+            if (!(file instanceof import_obsidian3.TFile)) {
+              new import_obsidian3.Notice("\u627E\u4E0D\u5230\u539F\u6587\uFF0C\u8BF7\u91CD\u65B0\u641C\u7D22");
               return;
             }
             this.close();
@@ -804,7 +1460,7 @@ var JournalSearch = class extends import_obsidian2.Modal {
           });
           if (!hit.markdown) body.textContent = "\u6682\u65E0\u6B63\u6587";
           else
-            void import_obsidian2.MarkdownRenderer.render(
+            void import_obsidian3.MarkdownRenderer.render(
               this.app,
               hit.markdown,
               body,
@@ -851,7 +1507,7 @@ var JournalSearch = class extends import_obsidian2.Modal {
 };
 
 // src/todo.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // src/task-line.ts
 var priorities = {
@@ -880,7 +1536,7 @@ function taskLine(fields2) {
     "- [" + status + "] " + title,
     ...new Set(tags.map((tag) => tag.startsWith("#") ? tag : "#" + tag))
   ];
-  const field = (key, emoji, value) => {
+  const field2 = (key, emoji, value) => {
     if (value?.trim())
       parts.push(
         fields2.format === "dataview" ? `[${key}:: ${value.trim()}]` : `${emoji} ${value.trim()}`
@@ -894,17 +1550,17 @@ function taskLine(fields2) {
   for (const [key, label2, emoji] of taskDates) {
     const date = fields2[key];
     if (date && !valid(date)) throw Error("\u8BF7\u68C0\u67E5" + label2);
-    field(key, emoji, date);
+    field2(key, emoji, date);
   }
-  field("repeat", "\u{1F501}", fields2.repeat);
-  field("onCompletion", "\u{1F3C1}", fields2.onCompletion);
+  field2("repeat", "\u{1F501}", fields2.repeat);
+  field2("onCompletion", "\u{1F3C1}", fields2.onCompletion);
   const id = fields2.id?.trim();
   const depends = fields2.depends?.split(/[\s,，]+/).filter(Boolean) ?? [];
   if ([id, ...depends].some((value) => value && /[\s,[\]()]/.test(value)))
     throw Error("\u4EFB\u52A1 ID \u4E0D\u80FD\u542B\u7A7A\u683C\u3001\u9017\u53F7\u6216\u62EC\u53F7");
   if (id && depends.includes(id)) throw Error("\u5F85\u529E\u4E0D\u80FD\u4F9D\u8D56\u81EA\u5DF1");
-  field("id", "\u{1F194}", id);
-  field("dependsOn", "\u26D4", [...new Set(depends)].join(","));
+  field2("id", "\u{1F194}", id);
+  field2("dependsOn", "\u26D4", [...new Set(depends)].join(","));
   return parts.join(" ");
 }
 
@@ -913,8 +1569,8 @@ function tasksApi(app) {
   const host = app;
   return host.plugins?.plugins?.["obsidian-tasks-plugin"]?.apiV1;
 }
-function openTodoComposer(app, { date, theme, sections, write }) {
-  const modal = new import_obsidian3.Modal(app);
+function openTodoComposer(app, { date, theme, sections: sections2, write }) {
+  const modal = new import_obsidian4.Modal(app);
   modal.setTitle("\u6DFB\u52A0\u5F85\u529E");
   let closed = false, saving = false, nativeRun = 0;
   modal.onClose = () => {
@@ -926,16 +1582,16 @@ function openTodoComposer(app, { date, theme, sections, write }) {
   panel.dataset.theme = theme;
   const form = panel.createEl("form");
   const fields2 = {};
-  const field = (parent, title2) => parent.createEl("label", { cls: "df-compose-field", text: title2 });
+  const field2 = (parent, title2) => parent.createEl("label", { cls: "df-compose-field", text: title2 });
   const input = (parent, key, title2, type = "text", placeholder = "") => {
-    const label2 = field(parent, title2);
+    const label2 = field2(parent, title2);
     if (type === "date") label2.addClass("df-compose-date");
     const element = label2.createEl("input", { type, attr: { placeholder } });
     fields2[key] = element;
     return element;
   };
   const choose = (parent, key, title2, options) => {
-    const select = field(parent, title2).createEl("select");
+    const select = field2(parent, title2).createEl("select");
     for (const [value, text] of options)
       select.createEl("option", { text }).value = value;
     fields2[key] = select;
@@ -943,7 +1599,7 @@ function openTodoComposer(app, { date, theme, sections, write }) {
   };
   const hero = form.createDiv({ cls: "df-compose-hero" });
   const destination = hero.createDiv({ cls: "df-compose-destination" });
-  (0, import_obsidian3.setIcon)(destination.createSpan(), "calendar-check");
+  (0, import_obsidian4.setIcon)(destination.createSpan(), "calendar-check");
   destination.createSpan({ text: date });
   const title = input(hero, "title", "\u5F85\u529E\u5185\u5BB9", "text", "\u8981\u505A\u4EC0\u4E48\uFF1F");
   title.addClass("df-search");
@@ -952,9 +1608,9 @@ function openTodoComposer(app, { date, theme, sections, write }) {
     basics,
     "section",
     "\u5199\u5165\u680F\u76EE",
-    sections.map((name, index) => [String(index), label(name)])
+    sections2.length ? sections2.map((name, index) => [String(index), label(name)]) : [["0", "\u6B63\u6587"]]
   );
-  section.value = String(sections.length - 1);
+  section.value = String(Math.max(0, sections2.length - 1));
   const status = choose(basics, "status", "\u72B6\u6001", [
     [" ", "\u5F85\u529E"],
     ["/", "\u8FDB\u884C\u4E2D"],
@@ -1260,7 +1916,7 @@ function markdownInput(area, options, history, close) {
 }
 
 // src/wiki-suggest.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 var nextId = 0;
 function atCursor(value, caret) {
   const open = /\[\[([^[\]\r\n|]*)$/.exec(value.slice(0, caret));
@@ -1307,7 +1963,7 @@ function wikiSuggest(app, area, source, remember) {
     entries ?? (entries = app.vault.getFiles().map((file) => ({
       file,
       name: file.extension === "md" ? file.basename : file.name,
-      aliases: (0, import_obsidian4.parseFrontMatterAliases)(
+      aliases: (0, import_obsidian5.parseFrontMatterAliases)(
         app.metadataCache.getFileCache(file)?.frontmatter ?? null
       ) ?? []
     })));
@@ -1333,9 +1989,9 @@ function wikiSuggest(app, area, source, remember) {
       (a, b) => a.score - b.score || a.title.localeCompare(b.title) || a.detail.localeCompare(b.detail)
     );
   };
-  const sections = (target, query) => {
+  const sections2 = (target, query) => {
     const file = target ? app.metadataCache.getFirstLinkpathDest(target, source) : app.vault.getAbstractFileByPath(source);
-    if (!(file instanceof import_obsidian4.TFile)) return [];
+    if (!(file instanceof import_obsidian5.TFile)) return [];
     const cache = app.metadataCache.getFileCache(file);
     const keys = query.startsWith("^") ? Object.keys(cache?.blocks || {}).map((id) => "^" + id) : (cache?.headings || []).map(({ heading }) => heading);
     return [...new Set(keys)].filter((name) => normalize(name).includes(query)).map((name) => ({
@@ -1371,7 +2027,7 @@ function wikiSuggest(app, area, source, remember) {
     context = !area.readOnly && !area.disabled && area.selectionStart === area.selectionEnd ? atCursor(area.value, area.selectionStart) : void 0;
     if (!context) return close();
     const split = context.query.indexOf("#");
-    choices = (split < 0 ? notes(normalize(context.query.trim())) : sections(
+    choices = (split < 0 ? notes(normalize(context.query.trim())) : sections2(
       context.query.slice(0, split).trim(),
       normalize(context.query.slice(split + 1).trim())
     )).slice(0, 8);
@@ -1426,14 +2082,14 @@ function button(el, text, fn, icon = "", cls = "") {
     cls: "df-btn " + cls,
     attr: { "aria-label": text, title: text }
   });
-  if (icon) (0, import_obsidian5.setIcon)(b, icon);
+  if (icon) (0, import_obsidian6.setIcon)(b, icon);
   if (!icon || cls.includes("label")) b.createSpan({ text });
   b.onclick = () => {
     void fn();
   };
   return b;
 }
-var Folio = class extends import_obsidian5.ItemView {
+var Folio = class extends import_obsidian6.ItemView {
   constructor(leaf, p) {
     super(leaf);
     this.p = p;
@@ -1517,6 +2173,8 @@ var Folio = class extends import_obsidian5.ItemView {
     this.searchModal?.close();
     this.calendarModal?.close();
     this.todoModal?.close();
+    this.memory?.owner.unload();
+    this.memory = void 0;
     this.historyReader?.close();
     this.historyModal?.close();
     this.contentEl.onclick = null;
@@ -1575,12 +2233,22 @@ var Folio = class extends import_obsidian5.ItemView {
       button(actions, "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929", () => this.history(day()), "history");
     }
     button(actions, "\u4ECA\u5929", () => this.go(day()));
+    if (this.p.sync.active) {
+      const icon = button(
+        actions,
+        "\u540C\u6B65\u72B6\u6001",
+        () => this.p.sync.ui.panel(),
+        "cloud",
+        "df-sync-icon"
+      );
+      this.p.sync.icon(icon);
+    }
     button(actions, "\u641C\u7D22", () => this.search(), "search");
     button(
       actions,
       "\u4E3B\u9898\u4E0E\u5E03\u5C40",
       () => {
-        const menu = new import_obsidian5.Menu();
+        const menu = new import_obsidian6.Menu();
         for (const [k, v] of Object.entries(themes))
           menu.addItem(
             (it) => it.setTitle(v).setChecked(k === this.p.opts.theme).onClick(() => {
@@ -1628,7 +2296,7 @@ var Folio = class extends import_obsidian5.ItemView {
   }
   openCalendar() {
     if (this.calendarModal) return;
-    const modal = this.calendarModal = new import_obsidian5.Modal(this.app);
+    const modal = this.calendarModal = new import_obsidian6.Modal(this.app);
     modal.setTitle("\u8DF3\u5230\u65E5\u671F");
     const panel = modal.contentEl;
     panel.addClass("df");
@@ -1695,7 +2363,11 @@ var Folio = class extends import_obsidian5.ItemView {
   stats() {
     const a = this.side;
     a.empty();
-    if (this.mode !== 3 && (this.compact || this.p.opts.focus)) return;
+    if (this.mode !== 3 && (this.compact || this.p.opts.focus)) {
+      this.memory?.owner.unload();
+      this.memory = void 0;
+      return;
+    }
     const { rows, paths } = this.p.catalog;
     const m = this.selected.slice(0, 7), today = day();
     const month = this.written.filter((k) => k.startsWith(m));
@@ -1714,7 +2386,30 @@ var Folio = class extends import_obsidian5.ItemView {
       e.createEl("small", { text: String(l) });
     });
     this.heatmap(card, today);
+    this.memories(a);
+    this.todos(a, today);
+    if (rows.size !== paths.size)
+      a.createEl("small", { text: "\u5DF2\u7D22\u5F15 " + rows.size + " / " + paths.size });
+  }
+  memories(a) {
+    const earlier = this.earlier(this.selected);
+    const { rows, paths } = this.p.catalog;
+    const key = JSON.stringify([
+      this.selected,
+      this.config,
+      !!this.written.length,
+      earlier.length,
+      earlier.slice(0, 3).map((k) => [k, paths.get(k), rows.get(k)?.stamp])
+    ]);
+    if (this.memory?.key === key) {
+      a.appendChild(this.memory.el);
+      return;
+    }
+    this.memory?.owner.unload();
+    const owner = new import_obsidian6.Component();
+    owner.load();
     const memory = a.createDiv({ cls: "df-card df-years" });
+    this.memory = { key, owner, el: memory };
     button(
       memory,
       "\u5386\u53F2\u4E0A\u7684\u4ECA\u5929",
@@ -1733,18 +2428,13 @@ var Folio = class extends import_obsidian5.ItemView {
         "shuffle",
         "label df-random"
       );
-    const earlier = this.earlier(this.selected);
-    this.years(memory, earlier.slice(0, 3));
+    this.years(memory, earlier.slice(0, 3), owner);
     if (!earlier.length || earlier.length > 3)
       button(
         memory,
         earlier.length ? "\u67E5\u770B\u5168\u90E8\u5F80\u5E74\u8BB0\u5F55" : "\u770B\u770B\u5F80\u5E74\u8FD9\u4E00\u5468",
         () => this.history(this.selected, !earlier.length)
       );
-    this.todos(a, today);
-    if (rows.size !== paths.size)
-      a.createEl("small", { text: "\u5DF2\u7D22\u5F15 " + rows.size + " / " + paths.size });
-    if (this.p.status) a.createEl("small", { text: this.p.status });
   }
   heatmap(card, today) {
     const days = heatWindow(today, this.selected);
@@ -1799,7 +2489,7 @@ var Folio = class extends import_obsidian5.ItemView {
   imageFile(path, source) {
     if (!imagePath(path)) return null;
     const file = this.app.vault.getAbstractFileByPath(path) || this.app.metadataCache?.getFirstLinkpathDest(path, source);
-    return file instanceof import_obsidian5.TFile && imagePath(file.path) ? file : null;
+    return file instanceof import_obsidian6.TFile && imagePath(file.path) ? file : null;
   }
   photo(host, file, cls) {
     host.createEl("img", {
@@ -1857,16 +2547,16 @@ var Folio = class extends import_obsidian5.ItemView {
           check.indeterminate = !!task.inProgress;
           if (task.inProgress) check.setAttribute("aria-checked", "mixed");
           check.disabled = false;
-          new import_obsidian5.Notice(String(e));
+          new import_obsidian6.Notice(String(e));
         }
       };
       const title = subject.replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/(\*\*|__|~~|\x60)(.+?)\1/g, "$2");
-      const link2 = button(row, title, () => this.go(d), "", "df-todo-link");
-      link2.title = d + " \xB7 " + task.text;
+      const link3 = button(row, title, () => this.go(d), "", "df-todo-link");
+      link3.title = d + " \xB7 " + task.text;
       if (late) row.addClass("df-late");
       const when = late ? "\u903E\u671F " + late + " \u5929" : due === today ? "\u4ECA\u5929\u622A\u6B62" : due ? due.slice(5).replace("-", ".") + " \u622A\u6B62" : "";
-      if (when) link2.setAttribute("aria-label", title + "\uFF0C" + when);
-      link2.createEl("small", {
+      if (when) link3.setAttribute("aria-label", title + "\uFF0C" + when);
+      link3.createEl("small", {
         text: when || (d === today ? "\u4ECA\u5929" : d.slice(0, 4) === today.slice(0, 4) ? d.slice(5).replace("-", ".") : d.slice(2).replaceAll("-", "."))
       });
       if (task.inProgress)
@@ -1894,20 +2584,20 @@ var Folio = class extends import_obsidian5.ItemView {
   }
   addTodo() {
     const d = day();
-    const { folder, sections } = this.p.opts;
+    const { folder, sections: sections2 } = this.p.opts;
     const path = this.p.path(d);
     this.todoModal?.close();
     this.todoModal = openTodoComposer(this.app, {
       date: d,
       theme: this.p.opts.theme,
-      sections,
+      sections: sections2,
       write: async (i, line) => {
         if (this.active?.d === d) throw Error("\u8BF7\u5148\u4FDD\u5B58\u6216\u6536\u8D77\u4ECA\u5929\u7684\u7F16\u8F91");
-        if (folder !== this.p.opts.folder || sections !== this.p.opts.sections || day() !== d)
+        if (folder !== this.p.opts.folder || sections2 !== this.p.opts.sections || day() !== d)
           throw Error("\u65E5\u671F\u6216\u680F\u76EE\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
-        if (!sections[i]) throw Error("\u8BF7\u9009\u62E9\u5199\u5165\u680F\u76EE");
+        if (sections2.length && !sections2[i]) throw Error("\u8BF7\u9009\u62E9\u5199\u5165\u680F\u76EE");
         const file = this.app.vault.getAbstractFileByPath(path);
-        const base = file instanceof import_obsidian5.TFile ? await this.app.vault.read(file) : null;
+        const base = file instanceof import_obsidian6.TFile ? await this.app.vault.read(file) : null;
         await this.p.write(d, i, line, folder, base, false, path);
         this.todoPage = 0;
       }
@@ -1944,7 +2634,7 @@ var Folio = class extends import_obsidian5.ItemView {
     host.addClass("df-md");
     host.addClass("markdown-rendered");
     try {
-      await import_obsidian5.MarkdownRenderer.render(this.app, md, host, path, owner);
+      await import_obsidian6.MarkdownRenderer.render(this.app, md, host, path, owner);
       for (const check of host.querySelectorAll(
         'input.task-list-item-checkbox[data-task="/"], .task-list-item[data-task="/"] > input.task-list-item-checkbox, .task-list-item[data-task="/"] > p > input.task-list-item-checkbox'
       )) {
@@ -1953,13 +2643,13 @@ var Folio = class extends import_obsidian5.ItemView {
         check.setAttribute("aria-label", "\u8FDB\u884C\u4E2D");
       }
       if (!host.isConnected || host.closest(".df-hover")) return;
-      for (const link2 of host.querySelectorAll(
+      for (const link3 of host.querySelectorAll(
         "a.internal-link"
       )) {
-        const dest = link2.dataset.href || link2.getAttribute("href");
+        const dest = link3.dataset.href || link3.getAttribute("href");
         if (!dest) continue;
         this.attachPreview(
-          link2,
+          link3,
           () => this.app.metadataCache.getFirstLinkpathDest(
             dest.split("#")[0] || path,
             path
@@ -1974,7 +2664,7 @@ var Folio = class extends import_obsidian5.ItemView {
     const show = () => {
       if (this.source === anchor && this.popup) return;
       const file = resolve();
-      if (!(file instanceof import_obsidian5.TFile)) return;
+      if (!(file instanceof import_obsidian6.TFile)) return;
       this.closeHover();
       this.source = anchor;
       const renderPreview = async () => {
@@ -2007,7 +2697,7 @@ var Folio = class extends import_obsidian5.ItemView {
           doc.removeEventListener("pointerdown", outside, true);
           doc.removeEventListener("keydown", escape, true);
         };
-        const owner = this.hoverRender = new import_obsidian5.Component();
+        const owner = this.hoverRender = new import_obsidian6.Component();
         owner.load();
         try {
           if (file.extension && file.extension !== "md") {
@@ -2043,7 +2733,7 @@ var Folio = class extends import_obsidian5.ItemView {
       if (this.source === anchor && !this.popup) this.closeHover();
     };
   }
-  years(host, dates, exit) {
+  years(host, dates, owner, exit) {
     const catalog = this.p.catalog;
     for (const k of dates) {
       const path = catalog.paths.get(k);
@@ -2061,7 +2751,7 @@ var Folio = class extends import_obsidian5.ItemView {
         "label df-year"
       );
       b.removeAttribute("title");
-      this.attachPreview(b, () => file instanceof import_obsidian5.TFile ? file : null);
+      this.attachPreview(b, () => file instanceof import_obsidian6.TFile ? file : null);
       const row = catalog.rows.get(k);
       const actions = card.createDiv({ cls: "df-history-actions" });
       const addCover = (cover) => {
@@ -2072,19 +2762,33 @@ var Folio = class extends import_obsidian5.ItemView {
         }
       };
       if (row) addCover(row.cover);
-      if (file instanceof import_obsidian5.TFile)
+      if (file instanceof import_obsidian6.TFile)
         void Promise.resolve(this.app.vault.cachedRead(file)).then((raw) => {
           if (!card.isConnected || catalog !== this.p.catalog || catalog.paths.get(k) !== path)
             return;
           if (!row) addCover(coverOf(raw));
-          const excerpt = monthExcerpt(raw, this.p.opts.sections).join(" \xB7 ").slice(0, 150);
+          const weather = savedWeather(raw);
+          if (weather)
+            b.after(
+              card.createEl("small", {
+                cls: "df-weather-saved",
+                text: weather
+              })
+            );
+          const lines = monthExcerpt(raw, this.p.opts.sections, true);
+          let excerpt = lines[0];
+          for (const line of lines.slice(1)) {
+            if (excerpt.length >= 150) break;
+            excerpt += "  \n" + line;
+          }
           if (excerpt !== "\u6682\u65E0\u6B63\u6587") {
-            card.createEl("p", { cls: "df-history-excerpt", text: excerpt });
+            const preview = card.createDiv({ cls: "df-history-excerpt" });
             card.appendChild(actions);
+            return this.markdown(preview, excerpt, file.path, owner);
           }
         }).catch(() => {
         });
-      if (file instanceof import_obsidian5.TFile)
+      if (file instanceof import_obsidian6.TFile)
         button(
           actions,
           "\u9605\u8BFB\u5168\u6587",
@@ -2097,7 +2801,7 @@ var Folio = class extends import_obsidian5.ItemView {
   readHistory(date, file) {
     this.closeHover();
     this.historyReader?.close();
-    const modal = this.historyReader = new import_obsidian5.Modal(this.app);
+    const modal = this.historyReader = new import_obsidian6.Modal(this.app);
     modal.setTitle("\u5F80\u5E74\u65E5\u8BB0 \xB7 " + date);
     const panel = modal.contentEl;
     panel.addClass("df");
@@ -2117,7 +2821,7 @@ var Folio = class extends import_obsidian5.ItemView {
     );
     const content = panel.createDiv({ cls: "df-history-full" });
     content.textContent = "\u6B63\u5728\u8BFB\u53D6\u65E5\u8BB0\u2026";
-    const owner = new import_obsidian5.Component();
+    const owner = new import_obsidian6.Component();
     owner.load();
     modal.onClose = () => {
       this.closeHover();
@@ -2141,7 +2845,7 @@ var Folio = class extends import_obsidian5.ItemView {
   }
   history(d, around = false) {
     this.historyModal?.close();
-    const m = new import_obsidian5.Modal(this.app);
+    const m = new import_obsidian6.Modal(this.app);
     this.historyModal = m;
     m.setTitle("\u5386\u53F2\u4E0A\u7684\u4ECA\u5929 \xB7 " + d.slice(5));
     const panel = m.contentEl;
@@ -2151,20 +2855,25 @@ var Folio = class extends import_obsidian5.ItemView {
     const same = button(controls, "\u5F80\u5E74\u540C\u65E5", () => render(false));
     const week = button(controls, "\u5F80\u5E74\u8FD9\u4E00\u5468", () => render(true));
     const cards = panel.createDiv({ cls: "df-history-list" });
+    let owner;
     const render = (range) => {
       this.closeHover();
       same.setAttribute("aria-pressed", String(!range));
       week.setAttribute("aria-pressed", String(range));
+      owner?.unload();
+      owner = new import_obsidian6.Component();
+      owner.load();
       cards.empty();
       const dates = this.earlier(d, range);
       if (!dates.length)
         cards.createEl("p", {
           text: range ? "\u5F80\u5E74\u524D\u540E\u4E09\u5929\u90FD\u6CA1\u6709\u8BB0\u5F55" : "\u8FD9\u4E00\u5929\u8FD8\u6CA1\u6709\u5F80\u5E74\u8BB0\u5F55"
         });
-      this.years(cards, dates, () => m.close());
+      this.years(cards, dates, owner, () => m.close());
     };
     m.onClose = () => {
       this.closeHover();
+      owner?.unload();
       this.historyModal = void 0;
     };
     m.open();
@@ -2175,13 +2884,46 @@ var Folio = class extends import_obsidian5.ItemView {
   }
   writeToday() {
     this.go(day());
-    void this.edit(day(), this.p.opts.sections.length - 1);
+    void this.edit(day(), Math.max(0, this.p.opts.sections.length - 1));
   }
   endEdit() {
     ++this.pendingEdit;
+    this.active?.detach?.();
     this.active?.el.remove();
     this.active = void 0;
     this.buffered = true;
+  }
+  fitPhoneEditor(el, area) {
+    const host = this.contentEl;
+    const viewport = host.ownerDocument.defaultView?.visualViewport;
+    const fit = () => {
+      if (viewport) {
+        const rect = host.getBoundingClientRect();
+        const top = Math.max(0, viewport.offsetTop - rect.top);
+        const bottom = Math.max(
+          0,
+          rect.bottom - viewport.offsetTop - viewport.height
+        );
+        el.setCssProps({
+          "--df-edit-top": top + "px",
+          "--df-edit-bottom": bottom + "px"
+        });
+      }
+      if (area.selectionStart === area.value.length)
+        area.scrollTop = area.scrollHeight;
+    };
+    host.addClass("df-writing");
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(host);
+    viewport?.addEventListener("resize", fit);
+    viewport?.addEventListener("scroll", fit);
+    return () => {
+      host.toggleClass("df-writing", false);
+      observer.disconnect();
+      viewport?.removeEventListener("resize", fit);
+      viewport?.removeEventListener("scroll", fit);
+    };
   }
   async edit(d, i) {
     if (this.active?.d === d) {
@@ -2193,7 +2935,7 @@ var Folio = class extends import_obsidian5.ItemView {
     const folder = this.p.opts.folder, path = this.p.path(d), draft = "daily-folio-section:" + path + ":" + (names[i] === void 0 ? "body" : "heading:" + label(names[i]));
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
-      const base = file instanceof import_obsidian5.TFile ? await this.app.vault.read(file) : null;
+      const base = file instanceof import_obsidian6.TFile ? await this.app.vault.read(file) : null;
       const indent2 = this.indent;
       if (!this.ready || config !== this.config || token !== this.pendingEdit || this.mode || !this.data.includes(d))
         return;
@@ -2212,11 +2954,11 @@ var Folio = class extends import_obsidian5.ItemView {
       }
       const saved = readDraft(draft);
       this.endEdit();
-      if (this.p.opts.nativeEditor && file instanceof import_obsidian5.TFile && section && !saved) {
+      if (this.p.opts.nativeEditor && file instanceof import_obsidian6.TFile && section && !saved) {
         this.update();
         const leaf = this.app.workspace.getLeaf("tab");
         await leaf.openFile(file, { active: true, state: { mode: "source" } });
-        if (leaf.view instanceof import_obsidian5.MarkdownView && leaf.view.file?.path === path) {
+        if (leaf.view instanceof import_obsidian6.MarkdownView && leaf.view.file?.path === path) {
           const editor = leaf.view.editor;
           const raw = editor.getValue();
           const current = editable(raw, i, names);
@@ -2230,7 +2972,8 @@ var Folio = class extends import_obsidian5.ItemView {
         }
         return;
       }
-      const el = this.canvas.createDiv({ cls: "df-entry df-edit" });
+      const phone = this.phone || import_obsidian6.Platform.isMobile;
+      const el = phone ? this.contentEl.createDiv({ cls: "df-edit df-edit-phone" }) : this.canvas.createDiv({ cls: "df-entry df-edit" });
       const head = el.createDiv({ cls: "df-head" });
       head.createEl("b", {
         text: d + " \xB7 " + (i === names.length ? "\u6B63\u6587" : label(names[i]))
@@ -2243,13 +2986,14 @@ var Folio = class extends import_obsidian5.ItemView {
       area.style.tabSize = String(indent2.width);
       const footer = el.createDiv({ cls: "df-editor-footer" });
       const hint = footer.createEl("small", {
-        text: this.phone ? "\u70B9\u4FDD\u5B58\u5199\u5165\u65E5\u8BB0\uFF0C\u53D6\u6D88\u4F1A\u4E22\u5F03\u8349\u7A3F" : "\u2318 / Ctrl + Enter \u4FDD\u5B58 \xB7 Esc \u6536\u8D77\u5E76\u4FDD\u7559\u8349\u7A3F"
+        text: phone ? "" : "\u2318 / Ctrl + Enter \u4FDD\u5B58 \xB7 Esc \u6536\u8D77\u5E76\u4FDD\u7559\u8349\u7A3F"
       });
       const conflict = saved && saved.initial !== initial;
       area.value = saved?.text ?? initial;
       if (conflict)
         hint.textContent = "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u65E7\u8349\u7A3F\u4EC5\u4F9B\u590D\u5236\u3002\u4E22\u5F03\u8349\u7A3F\u540E\u91CD\u65B0\u7F16\u8F91\u3002";
       else if (saved) hint.textContent = "\u5DF2\u6062\u590D\u672C\u673A\u8349\u7A3F";
+      if (phone && hint.textContent) head.after(hint);
       this.active = { config, d, el, area };
       const finish = () => {
         if (this.active?.el === el) {
@@ -2266,12 +3010,12 @@ var Folio = class extends import_obsidian5.ItemView {
           const attachment = await saveImage(this.app, path, d, image);
           if (this.active?.el !== el || config !== this.config)
             throw Error("\u7F16\u8F91\u5DF2\u5173\u95ED\uFF0C\u56FE\u7247\u5DF2\u4FDD\u5B58\u5728 " + attachment.path);
-          const link2 = this.app.fileManager.generateMarkdownLink(
+          const link3 = this.app.fileManager.generateMarkdownLink(
             attachment,
             path
           );
           area.setRangeText(
-            link2.startsWith("!") ? link2 : "!" + link2,
+            link3.startsWith("!") ? link3 : "!" + link3,
             start,
             end,
             "end"
@@ -2279,13 +3023,13 @@ var Folio = class extends import_obsidian5.ItemView {
           remember();
           area.focus({ preventScroll: true });
         } catch (e) {
-          new import_obsidian5.Notice(String(e));
+          new import_obsidian6.Notice(String(e));
         } finally {
           area.readOnly = save.disabled = discard.disabled = upload.disabled = false;
         }
       };
       const upload = button(
-        head,
+        phone ? footer : head,
         "\u63D2\u5165\u56FE\u7247",
         filePicker(el, (file2) => void insert(file2)),
         "image-plus"
@@ -2315,7 +3059,7 @@ var Folio = class extends import_obsidian5.ItemView {
               this.app.saveLocalStorage(draft, null);
             finish();
           } catch (err) {
-            new import_obsidian5.Notice(String(err), 8e3);
+            new import_obsidian6.Notice(String(err), 8e3);
           } finally {
             save.disabled = discard.disabled = area.disabled = false;
           }
@@ -2336,7 +3080,7 @@ var Folio = class extends import_obsidian5.ItemView {
       const links = wikiSuggest(this.app, area, path, remember);
       const markdown = markdownInput(area, indent2, history, links.close);
       let composing = false;
-      if (this.phone && !conflict) {
+      if (phone && !conflict) {
         for (const back of [true, false]) {
           const control = button(
             footer,
@@ -2350,6 +3094,11 @@ var Folio = class extends import_obsidian5.ItemView {
           );
           control.onpointerdown = (event) => event.preventDefault();
         }
+      }
+      if (phone) {
+        footer.createDiv({ cls: "df-spacer" });
+        footer.append(save);
+        save.onpointerdown = (event) => event.preventDefault();
       }
       area.addEventListener("beforeinput", (event) => {
         if (!composing) markdown.beforeinput(event);
@@ -2391,20 +3140,21 @@ var Folio = class extends import_obsidian5.ItemView {
         }
         markdown.keydown(e);
       };
+      area.setSelectionRange(area.value.length, area.value.length);
+      if (phone) this.active.detach = this.fitPhoneEditor(el, area);
       this.paint();
       area.focus({ preventScroll: true });
-      area.setSelectionRange(area.value.length, area.value.length);
-      el.scrollIntoView({ block: "nearest" });
+      if (!phone) el.scrollIntoView({ block: "nearest" });
     } catch (e) {
-      new import_obsidian5.Notice(String(e));
+      new import_obsidian6.Notice(String(e));
     }
   }
   async original(d) {
     const f = this.app.vault.getAbstractFileByPath(
       this.p.catalog.paths.get(d) || ""
     );
-    if (f instanceof import_obsidian5.TFile) await this.app.workspace.getLeaf("tab").openFile(f);
-    else new import_obsidian5.Notice("\u627E\u4E0D\u5230\u539F\u6587");
+    if (f instanceof import_obsidian6.TFile) await this.app.workspace.getLeaf("tab").openFile(f);
+    else new import_obsidian6.Notice("\u627E\u4E0D\u5230\u539F\u6587");
   }
   queuePaint() {
     if (this.frame || !this.ready) return;
@@ -2418,7 +3168,7 @@ var Folio = class extends import_obsidian5.ItemView {
     const offsets = [0];
     for (let i = 0; i < this.data.length; i += this.columns) {
       const d = this.data[i];
-      const height = this.mode ? this.size : this.active?.d === d ? 400 : this.cells.get(d) || this.size;
+      const height = this.mode ? this.size : this.active?.d === d && !this.active.detach ? 400 : this.cells.get(d) || this.size;
       offsets.push(offsets[offsets.length - 1] + height);
     }
     this.offsets = offsets;
@@ -2525,7 +3275,7 @@ var Folio = class extends import_obsidian5.ItemView {
       this.rebuild();
       this.restore(anchor);
     }
-    if (this.active) {
+    if (this.active && !this.active.detach) {
       const j = this.data.indexOf(this.active.d);
       this.active.el.style.top = this.offsets[j] + "px";
     }
@@ -2556,7 +3306,8 @@ var Folio = class extends import_obsidian5.ItemView {
         summary?.todos.length,
         this.p.catalog.paths.has(d),
         summary?.cover ?? (!this.p.catalog.paths.has(d) ? this.p.draftCover(d) : ""),
-        this.lastDay
+        this.lastDay,
+        d === this.lastDay && this.p.opts.city ? JSON.stringify([this.p.opts.city, weatherSlot()]) : ""
       ].join("/");
       let card = this.cards.get(d);
       if (!card || card.signature !== signature) {
@@ -2565,7 +3316,7 @@ var Folio = class extends import_obsidian5.ItemView {
           cls: "df-entry df-mode" + this.mode
         });
         el.dataset.date = d;
-        const owner = new import_obsidian5.Component();
+        const owner = new import_obsidian6.Component();
         owner.load();
         card = { el, owner, signature };
         this.cards.set(d, card);
@@ -2588,7 +3339,7 @@ var Folio = class extends import_obsidian5.ItemView {
   }
   chooseCover(d, base, cover) {
     const folder = this.p.opts.folder;
-    const modal = new import_obsidian5.Modal(this.app);
+    const modal = new import_obsidian6.Modal(this.app);
     modal.setTitle(d + " \xB7 " + (cover ? "\u66F4\u6362\u5C01\u9762" : "\u9009\u62E9\u5C01\u9762"));
     const panel = modal.contentEl;
     const source = this.p.path(d);
@@ -2615,7 +3366,7 @@ var Folio = class extends import_obsidian5.ItemView {
         await this.p.setCover(d, folder, base, path, source);
         modal.close();
       } catch (e) {
-        new import_obsidian5.Notice(
+        new import_obsidian6.Notice(
           String(e) + (attachment ? "\uFF0C\u56FE\u7247\u4FDD\u5B58\u5728 " + attachment : "")
         );
       } finally {
@@ -2644,9 +3395,9 @@ var Folio = class extends import_obsidian5.ItemView {
         async () => {
           try {
             await copyImage(this.app, doc, current);
-            new import_obsidian5.Notice("\u5C01\u9762\u5DF2\u590D\u5236");
+            new import_obsidian6.Notice("\u5C01\u9762\u5DF2\u590D\u5236");
           } catch (e) {
-            new import_obsidian5.Notice(String(e));
+            new import_obsidian6.Notice(String(e));
           }
         },
         "copy",
@@ -2663,7 +3414,7 @@ var Folio = class extends import_obsidian5.ItemView {
     controls.createDiv({ cls: "df-spacer" });
     const files = this.app.vault.getFiles().filter((f) => imagePath(f.path)).sort((a, b) => b.stat.mtime - a.stat.mtime);
     const limit = 18;
-    let offset = 0, matches = files;
+    let offset = 0, matches2 = files;
     const prev = button(
       controls,
       "\u4E0A\u4E00\u9875",
@@ -2685,11 +3436,11 @@ var Folio = class extends import_obsidian5.ItemView {
     );
     const render = () => {
       grid.empty();
-      if (!matches.length)
+      if (!matches2.length)
         grid.createEl("p", {
           text: files.length ? "\u6CA1\u6709\u5339\u914D\u7684\u56FE\u7247" : "\u4E0A\u4F20\u56FE\u7247\u6216\u6309 \u2318 / Ctrl + V \u7C98\u8D34\u3002"
         });
-      for (const f of matches.slice(offset, offset + limit)) {
+      for (const f of matches2.slice(offset, offset + limit)) {
         const tile = button(grid, f.path, () => void apply(f.path));
         tile.empty();
         this.photo(tile, f, "df-thumb");
@@ -2697,12 +3448,12 @@ var Folio = class extends import_obsidian5.ItemView {
       }
       grid.scrollTop = 0;
       prev.disabled = offset === 0;
-      next.disabled = offset + limit >= matches.length;
-      page.textContent = matches.length ? 1 + offset / limit + " / " + Math.ceil(matches.length / limit) : "";
+      next.disabled = offset + limit >= matches2.length;
+      page.textContent = matches2.length ? 1 + offset / limit + " / " + Math.ceil(matches2.length / limit) : "";
     };
     input.oninput = () => {
       const q = input.value.trim().toLowerCase();
-      matches = files.filter((f) => f.path.toLowerCase().includes(q));
+      matches2 = files.filter((f) => f.path.toLowerCase().includes(q));
       offset = 0;
       render();
     };
@@ -2710,10 +3461,45 @@ var Folio = class extends import_obsidian5.ItemView {
     modal.open();
     input.focus();
   }
+  showWeather(line, d, raw) {
+    const saved = savedWeather(raw);
+    if (d !== day()) {
+      if (saved)
+        line.createEl("small", { cls: "df-weather-saved", text: saved });
+      return;
+    }
+    const city = this.p.opts.city;
+    const chip = button(
+      line,
+      "\u5929\u6C14",
+      () => {
+        weatherSettings(this.p);
+      },
+      "cloud-sun",
+      "df-weather"
+    );
+    if (!city && !saved) return;
+    chip.addClass("has-reading");
+    const label2 = chip.createSpan({ text: saved || city?.name });
+    chip.title = saved || "\u6B63\u5728\u83B7\u53D6\u5929\u6C14";
+    if (!city) return;
+    void this.p.weather.current(city).then((now) => {
+      if (!chip.isConnected) return;
+      const value = [city.name, now.label, now.temperature + "\xB0C"].filter(Boolean).join(" ");
+      chip.empty();
+      (0, import_obsidian6.setIcon)(chip, now.icon);
+      chip.createSpan({ text: value });
+      chip.title = value + " \xB7 Open-Meteo";
+      chip.setAttribute("aria-label", "\u5929\u6C14 \xB7 " + value);
+    }).catch(() => {
+      label2.setText(saved || "\u5929\u6C14\u6682\u4E0D\u53EF\u7528");
+      chip.title = "\u5929\u6C14\u6682\u4E0D\u53EF\u7528";
+    });
+  }
   async renderDay(d, row, owner) {
     const path = this.p.catalog.paths.get(d);
     const mode = this.mode;
-    const open = () => mode ? this.go(d) : path ? void this.original(d) : void this.edit(d, this.p.opts.sections.length - 1);
+    const open = () => mode ? this.go(d) : path ? void this.original(d) : void this.edit(d, Math.max(0, this.p.opts.sections.length - 1));
     const line = row.createDiv({ cls: "df-head" });
     if (mode === 1) {
       const date = button(line, d, open, "", "df-date");
@@ -2724,10 +3510,11 @@ var Folio = class extends import_obsidian5.ItemView {
       });
     } else
       button(line, d + (d === day() ? " \xB7 \u4ECA\u5929" : ""), open, "", "df-date");
-    line.createDiv({ cls: "df-spacer" });
     const file = path && this.app.vault.getAbstractFileByPath(path);
-    const raw = file instanceof import_obsidian5.TFile ? await this.app.vault.cachedRead(file) : "";
+    const raw = file instanceof import_obsidian6.TFile ? await this.app.vault.cachedRead(file) : "";
     if (row.parentElement !== this.canvas) return;
+    if (!mode) this.showWeather(line, d, raw);
+    line.createDiv({ cls: "df-spacer" });
     const names = this.p.opts.sections;
     const cover = path ? coverOf(raw) : this.p.draftCover(d);
     const image = this.imageFile(cover, path || "");
@@ -2782,7 +3569,7 @@ var Folio = class extends import_obsidian5.ItemView {
     const renders = [];
     for (let i = 0; i < parts.length; i++) {
       const text = parts[i];
-      if (i === names.length && !text) continue;
+      if (names.length && i === names.length && !text) continue;
       const part = row.createDiv({ cls: "df-part" });
       const edit = () => {
         this.closeHover();
@@ -2791,11 +3578,11 @@ var Folio = class extends import_obsidian5.ItemView {
       const name = i === names.length ? "\u6B63\u6587" : label(names[i]);
       if (i < names.length) {
         const title = button(part, name, edit, "", "label");
-        const link2 = names[i].match(/\[\[([^|\]]+)/)?.[1];
-        if (link2)
+        const link3 = names[i].match(/\[\[([^|\]]+)/)?.[1];
+        if (link3)
           this.attachPreview(
             title,
-            () => this.app.metadataCache.getFirstLinkpathDest(link2, path || "")
+            () => this.app.metadataCache.getFirstLinkpathDest(link3, path || "")
           );
       }
       const body = part.createDiv({ cls: "df-body" });
@@ -2817,8 +3604,8 @@ var Folio = class extends import_obsidian5.ItemView {
 };
 
 // src/journal-source.ts
-var import_obsidian6 = require("obsidian");
-var moment = import_obsidian6.moment;
+var import_obsidian7 = require("obsidian");
+var moment = import_obsidian7.moment;
 var defaultDateFormat = "YYYY-MM-DD";
 var JournalSource = class {
   constructor(folder, format) {
@@ -2876,10 +3663,10 @@ async function officialDailyNotes(app) {
 }
 
 // src/source-preview.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 function openSourcePreview(plugin, detect) {
   const { app, opts } = plugin;
-  const modal = new import_obsidian7.Modal(app);
+  const modal = new import_obsidian8.Modal(app);
   modal.setTitle("\u65E5\u8BB0\u6765\u6E90");
   const panel = modal.contentEl;
   panel.addClass("df");
@@ -2888,12 +3675,16 @@ function openSourcePreview(plugin, detect) {
   const input = (name, value, placeholder) => panel.createEl("label", { cls: "df-source-field", text: name }).createEl("input", { type: "text", value, attr: { placeholder } });
   const folder = input("\u65E5\u8BB0\u76EE\u5F55", opts.folder, "\u7559\u7A7A\u8868\u793A\u5E93\u6839\u76EE\u5F55");
   const format = input("\u65E5\u671F\u683C\u5F0F", opts.dateFormat, "YYYY/YYYY-MM-DD");
-  const templatePath = input("\u6A21\u677F\u6587\u4EF6", opts.template, "\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u6A21\u677F");
+  const templatePath = input(
+    "\u6A21\u677F\u6587\u4EF6",
+    opts.template,
+    "\u7559\u7A7A\u4EC5\u4F7F\u7528\u5DF2\u914D\u7F6E\u7684\u680F\u76EE"
+  );
   const actions = panel.createDiv({ cls: "df-source-actions" });
   const read = actions.createEl("button", {
     text: "\u8BFB\u53D6\u5B98\u65B9 Daily Notes \u8BBE\u7F6E"
   });
-  const builtin2 = actions.createEl("button", { text: "\u4F7F\u7528\u5185\u7F6E\u6A21\u677F" });
+  const builtin = actions.createEl("button", { text: "\u4F7F\u7528\u5185\u7F6E\u6A21\u677F" });
   const details = panel.createDiv({ cls: "df-source-details" });
   const summary = details.createEl("p", { attr: { role: "status" } });
   const detectionInfo = details.createEl("p");
@@ -2917,23 +3708,23 @@ function openSourcePreview(plugin, detect) {
         folder.value.trim(),
         format.value.trim() || defaultDateFormat
       );
-      const matches = app.vault.getMarkdownFiles().flatMap((file) => {
+      const matches2 = app.vault.getMarkdownFiles().flatMap((file) => {
         const date = source.key(file.path);
         return date ? [{ date, path: file.path }] : [];
       }).sort((a, b) => a.date.localeCompare(b.date));
-      summary.textContent = matches.length ? `\u5339\u914D ${matches.length.toLocaleString()} \u7BC7 \xB7 ${matches[0].date} \u81F3 ${matches[matches.length - 1].date}` : "\u6B64\u76EE\u5F55\u548C\u65E5\u671F\u683C\u5F0F\u6682\u672A\u5339\u914D\u5230\u65E5\u8BB0";
-      for (const { path: path2 } of matches.slice(-3).reverse())
+      summary.textContent = matches2.length ? `\u5339\u914D ${matches2.length.toLocaleString()} \u7BC7 \xB7 ${matches2[0].date} \u81F3 ${matches2[matches2.length - 1].date}` : "\u6B64\u76EE\u5F55\u548C\u65E5\u671F\u683C\u5F0F\u6682\u672A\u5339\u914D\u5230\u65E5\u8BB0";
+      for (const { path: path2 } of matches2.slice(-3).reverse())
         samples.createEl("li", { text: path2 });
-      if (!matches.length)
+      if (!matches2.length)
         samples.createEl("li", {
           text: "\u4ECA\u5929\u7684\u6587\u4EF6\u8DEF\u5F84 \xB7 " + source.path(day())
         });
       let path = templatePath.value.trim();
-      templateInfo.textContent = path ? "\u6B63\u5728\u68C0\u67E5\u6A21\u677F\u2026" : "\u6A21\u677F \xB7 \u4F7F\u7528\u62FE\u65E5\u5185\u7F6E\u6A21\u677F";
+      templateInfo.textContent = path ? "\u6B63\u5728\u68C0\u67E5\u6A21\u677F\u2026" : opts.sections.length ? "\u6A21\u677F \xB7 \u4F7F\u7528\u5DF2\u914D\u7F6E\u7684\u680F\u76EE" : "\u6A21\u677F \xB7 \u4EC5\u6B63\u6587";
       let status = templateInfo.textContent;
       if (path) {
         const file = app.vault.getAbstractFileByPath(path) || app.vault.getAbstractFileByPath(path + ".md");
-        if (!(file instanceof import_obsidian7.TFile) || file.extension !== "md")
+        if (!(file instanceof import_obsidian8.TFile) || file.extension !== "md")
           throw Error("\u627E\u4E0D\u5230\u6A21\u677F\u6587\u4EF6\u3002\u8BF7\u68C0\u67E5\u8DEF\u5F84\u6216\u4F7F\u7528\u5185\u7F6E\u6A21\u677F\u3002");
         try {
           template(await app.vault.cachedRead(file), day());
@@ -2948,10 +3739,6 @@ function openSourcePreview(plugin, detect) {
       if (closed || revision !== id) return;
       templateInfo.textContent = status;
       selection = { source, templatePath: path };
-      if (plugin.managed && (source.folder !== opts.folder || source.format !== opts.dateFormat))
-        templateInfo.createEl("small", {
-          text: " \xB7 \u5207\u6362\u65E5\u8BB0\u6765\u6E90\u540E\u9700\u91CD\u65B0\u542F\u7528\u62FE\u65E5 Git \u540C\u6B65"
-        });
       apply.disabled = false;
     } catch (error) {
       if (closed || revision !== id) return;
@@ -2979,7 +3766,7 @@ function openSourcePreview(plugin, detect) {
   };
   folder.oninput = format.oninput = templatePath.oninput = () => void preview();
   read.onclick = () => void readSettings();
-  builtin2.onclick = () => {
+  builtin.onclick = () => {
     templatePath.value = "";
     void preview();
   };
@@ -2994,10 +3781,2654 @@ function openSourcePreview(plugin, detect) {
   return modal;
 }
 
+// src/sync/controller.ts
+var import_obsidian10 = require("obsidian");
+
+// src/sync/model.ts
+var import_ignore = __toESM(require_ignore());
+var encode = (s) => new TextEncoder().encode(s);
+var decode = (b) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+async function blobId(data) {
+  const prefix = encode("blob " + data.length + "\0");
+  const bytes = new Uint8Array(prefix.length + data.length);
+  bytes.set(prefix);
+  bytes.set(data, prefix.length);
+  const hash = await crypto.subtle.digest("SHA-1", bytes);
+  return Array.from(
+    new Uint8Array(hash),
+    (b) => b.toString(16).padStart(2, "0")
+  ).join("");
+}
+function defaults2(configDir) {
+  return {
+    enabled: false,
+    engine: "api",
+    repo: "",
+    branch: "main",
+    secret: "",
+    mobileData: false,
+    minutes: 5,
+    timeout: 10,
+    binding: "",
+    client: "",
+    rules: [
+      ".trash/",
+      ".DS_Store",
+      configDir + "/workspace*.json",
+      configDir + "/plugins/",
+      configDir + "/community-plugins.json",
+      configDir + "/core-plugins*.json",
+      configDir + "/app.json",
+      configDir + "/appearance.json",
+      ".env",
+      ".env.*"
+    ].join("\n")
+  };
+}
+var emptyState = () => ({
+  base: /* @__PURE__ */ new Map(),
+  conflicts: /* @__PURE__ */ new Map(),
+  stamps: /* @__PURE__ */ new Map()
+});
+var Timeout = class extends Error {
+  constructor(detail = "") {
+    super("\u8FDE\u63A5\u8D85\u65F6\uFF0C\u672C\u5730\u4FEE\u6539\u5DF2\u4FDD\u7559" + detail);
+  }
+};
+var AuthError = class extends Error {
+};
+var Paused = class extends Error {
+};
+var RetryAfter = class extends Error {
+  constructor(until) {
+    super("GitHub \u8BF7\u6C42\u53D7\u9650\uFF0C\u7A0D\u540E\u81EA\u52A8\u91CD\u8BD5");
+    this.until = until;
+  }
+};
+function paddedPath(path) {
+  return path.split("/").some((part) => part.trim() !== part);
+}
+function validPath(path) {
+  if (!path || /[\\:\r\n]/.test(path) || path.includes("\0") || path.split("/").some(
+    (p) => !p || p === "." || p === ".." || p.endsWith(".") || p !== p.trim()
+  ))
+    throw Error("\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u8DEF\u5F84\uFF1A" + path);
+}
+function protectedPath(path) {
+  return /(^|\/)(?:\.git|\.daily-folio-sync|\.obsidian-git|\.ssh)(?:\/|$)/i.test(
+    path
+  ) || /(^|\/)(?:plugins\/daily-folio\/data|secrets)\.json$/i.test(path);
+}
+function exclusions(rules, files) {
+  const extra = (0, import_ignore.default)().add(rules);
+  const nested = [...files].map(([dir, content]) => ({
+    dir,
+    matcher: (0, import_ignore.default)().add(content)
+  }));
+  return (path, tracked) => {
+    if (protectedPath(path)) return true;
+    validPath(path);
+    if (extra.ignores(path)) return true;
+    if (tracked) return false;
+    return nested.some(
+      ({ dir, matcher }) => path.startsWith(dir) && matcher.ignores(path.slice(dir.length))
+    );
+  };
+}
+
+// src/sync/github.ts
+var api = "https://api.github.com";
+var oauth = "https://github.com/login/";
+var segment = encodeURIComponent;
+function repoName(value) {
+  const name = value.trim().replace(/^https:\/\/github\.com\//, "").replace(/\/$/, "").replace(/\.git$/, "");
+  if (!/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(name) || /\/\.{1,2}$/.test(name))
+    throw Error("\u8BF7\u8F93\u5165 owner/repo \u6216 GitHub \u4ED3\u5E93\u5730\u5740");
+  return name;
+}
+function branchName(branch) {
+  if (!branch || branch.startsWith("-") || branch.endsWith(".") || branch.includes("..") || branch.includes("@{") || /[\s~^:?*[\\]/.test(branch) || branch.split("/").some((s) => !s || s.startsWith(".") || s.endsWith(".lock")))
+    throw Error("\u8BF7\u68C0\u67E5\u5206\u652F\u540D\u79F0");
+  return branch.split("/").map(segment).join("/");
+}
+function base64(bytes) {
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 24576)
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))));
+  return chunks.join("");
+}
+function transferSeconds(base, size = 0) {
+  return Math.max(base, Math.min(180, 30 + Math.ceil(size / 131072)));
+}
+var GitHub = class {
+  constructor(c, send, secrets, check, retry) {
+    this.c = c;
+    this.send = send;
+    this.secrets = secrets;
+    this.check = check;
+    this.retry = retry;
+    this.sizes = /* @__PURE__ */ new Map();
+    this.tree = "";
+    this.head = "";
+    this.modes = /* @__PURE__ */ new Map();
+  }
+  size(id) {
+    return this.sizes.get(id);
+  }
+  async request(url, method, body, token, raw = false, seconds = this.c.timeout) {
+    this.check();
+    const headers = {
+      Accept: raw ? "application/vnd.github.raw+json" : "application/json"
+    };
+    if (token) headers.Authorization = "Bearer " + token;
+    let timer;
+    try {
+      const response = await Promise.race([
+        this.send({
+          url,
+          method,
+          headers,
+          body: body === void 0 ? void 0 : JSON.stringify(body),
+          contentType: "application/json",
+          throw: false
+        }),
+        new Promise((_, reject) => {
+          timer = window.setTimeout(
+            () => reject(new Timeout()),
+            seconds * 1e3
+          );
+        })
+      ]);
+      this.check();
+      const { status } = response;
+      const h = Object.fromEntries(
+        Object.entries(response.headers).map(([key, value]) => [
+          key.toLowerCase(),
+          value
+        ])
+      );
+      if (status === 401) throw new AuthError("GitHub \u6388\u6743\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u8FDE\u63A5");
+      if (status === 429 || status === 403 && (h["retry-after"] || h["x-ratelimit-remaining"] === "0"))
+        throw new RetryAfter(
+          h["retry-after"] ? Date.now() + Number(h["retry-after"]) * 1e3 : Number(h["x-ratelimit-reset"]) * 1e3 || Date.now() + 6e4
+        );
+      if (status < 200 || status >= 300) throw new HttpError(status);
+      return raw ? new Uint8Array(response.arrayBuffer) : JSON.parse(response.text);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  async exchange(fields2) {
+    const data = await this.request(
+      oauth + "oauth/access_token",
+      "POST",
+      { client_id: this.c.client, ...fields2 }
+    );
+    if (data.access_token)
+      this.secrets.write({
+        access_token: data.access_token,
+        refresh_token: data.refresh_token,
+        expires: data.expires_in ? Date.now() + data.expires_in * 1e3 : void 0
+      });
+    return data;
+  }
+  async authorize(show) {
+    const code = await this.request(oauth + "device/code", "POST", { client_id: this.c.client });
+    if (!code.device_code) throw Error("\u8BF7\u786E\u8BA4 GitHub App \u5DF2\u542F\u7528\u8BBE\u5907\u6388\u6743");
+    show(code.user_code);
+    const end = Date.now() + code.expires_in * 1e3;
+    let interval = code.interval || 5;
+    while (Date.now() < end) {
+      await new Promise((r) => window.setTimeout(r, interval * 1e3));
+      const result = await this.exchange({
+        device_code: code.device_code,
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code"
+      });
+      if (result.access_token) return;
+      if (result.error === "slow_down") interval += 5;
+      else if (result.error !== "authorization_pending")
+        throw new AuthError("\u6388\u6743\u5DF2\u53D6\u6D88\u6216\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5");
+    }
+    throw new AuthError("\u8BBE\u5907\u7801\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5");
+  }
+  async token() {
+    const t = this.secrets.read();
+    if (!t?.access_token) throw new AuthError("\u8BF7\u8FDE\u63A5 GitHub");
+    if (!t.expires || t.expires > Date.now() + 6e4) return t.access_token;
+    if (!t.refresh_token) throw new AuthError("\u8BF7\u66F4\u65B0\u4EE4\u724C");
+    this.refreshing ?? (this.refreshing = this.exchange({
+      grant_type: "refresh_token",
+      refresh_token: t.refresh_token
+    }).then((v) => {
+      if (!v.access_token) throw new AuthError("\u8BF7\u91CD\u65B0\u6388\u6743 GitHub");
+      return v.access_token;
+    }).finally(() => {
+      this.refreshing = void 0;
+    }));
+    return this.refreshing;
+  }
+  async get(path, method = "GET", body, raw = false, seconds = this.c.timeout) {
+    const token = await this.token();
+    return this.request(
+      api + (path.startsWith("/user") ? "" : "/repos/" + repoName(this.c.repo)) + path,
+      method,
+      body,
+      token,
+      raw,
+      seconds
+    );
+  }
+  async repositories() {
+    const repos = [];
+    if (this.c.client) {
+      const { installations } = await this.get("/user/installations?per_page=100");
+      for (const { id } of installations) {
+        for (let page = 1; ; page++) {
+          const data = await this.get(
+            "/user/installations/" + id + "/repositories?per_page=100&page=" + page
+          );
+          repos.push(...data.repositories);
+          if (data.repositories.length < 100) break;
+        }
+      }
+    } else {
+      for (let page = 1; ; page++) {
+        const batch = await this.get(
+          "/user/repos?per_page=100&page=" + page
+        );
+        repos.push(...batch);
+        if (batch.length < 100) break;
+      }
+    }
+    return repos;
+  }
+  async branches() {
+    const names = [];
+    for (let page = 1; ; page++) {
+      const batch = await this.get(
+        "/branches?per_page=100&page=" + page
+      );
+      for (const branch of batch) names.push(branch.name);
+      if (batch.length < 100) return names;
+    }
+  }
+  async verify() {
+    var _a;
+    const info = await this.get("");
+    if (info.full_name.toLowerCase() !== this.c.repo.toLowerCase() || info.permissions?.push === false)
+      throw Error("\u8BF7\u786E\u8BA4\u4ED3\u5E93\u5730\u5740\u53CA\u5199\u5165\u6743\u9650");
+    (_a = this.c).branch || (_a.branch = info.default_branch);
+    branchName(this.c.branch);
+    return info;
+  }
+  ref() {
+    return "heads/" + branchName(this.c.branch);
+  }
+  async latest() {
+    try {
+      return (await this.get("/git/ref/" + this.ref())).object.sha;
+    } catch (e) {
+      if (!(e instanceof HttpError) || ![404, 409].includes(e.status)) throw e;
+      const info = await this.verify();
+      if (this.c.branch !== info.default_branch || (await this.get("/branches?per_page=1")).length)
+        throw Error("\u5206\u652F\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
+      return "";
+    }
+  }
+  async snapshot(previous) {
+    const head = this.head = await this.latest();
+    if (previous === head) return;
+    const files = /* @__PURE__ */ new Map();
+    const links = /* @__PURE__ */ new Set();
+    if (!head) return { head, files };
+    this.tree = (await this.get("/git/commits/" + head)).tree.sha;
+    const visit = async (sha, prefix, recursive) => {
+      const data = await this.get("/git/trees/" + sha + (recursive ? "?recursive=1" : ""));
+      if (data.truncated) {
+        if (!recursive) throw Error("\u65E0\u6CD5\u53D6\u5F97\u5B8C\u6574\u76EE\u5F55\uFF0C\u5DF2\u505C\u6B62\u540C\u6B65");
+        return visit(sha, prefix, false);
+      }
+      for (const item of data.tree) {
+        const path = prefix + item.path;
+        if (item.type === "tree") {
+          if (!recursive) await visit(item.sha, path + "/", false);
+          continue;
+        }
+        if (item.mode === "120000") {
+          links.add(path);
+          continue;
+        }
+        if (!["100644", "100755"].includes(item.mode))
+          throw Error("\u4E0D\u652F\u6301\u7684\u6587\u4EF6\u7C7B\u578B\u6216\u5B50\u6A21\u5757\uFF1A" + path);
+        files.set(path, item.sha);
+        if (item.size !== void 0) this.sizes.set(item.sha, item.size);
+        this.modes.set(path, item.mode);
+      }
+    };
+    await visit(this.tree, "", true);
+    return { head, files, links };
+  }
+  async read(id, path = "\u6587\u4EF6") {
+    const size = this.size(id);
+    const seconds = transferSeconds(this.c.timeout, size);
+    const delays = [1e3, 3e3, 12e3, 3e4];
+    for (let attempt = 0; ; attempt++) {
+      this.check();
+      try {
+        return await this.get(
+          "/git/blobs/" + segment(id),
+          "GET",
+          void 0,
+          true,
+          seconds
+        );
+      } catch (error) {
+        this.check();
+        const reason = error instanceof Timeout ? "\u8D85\u65F6" : error instanceof HttpError ? error.status === 408 || error.status >= 500 ? "HTTP " + error.status : void 0 : error instanceof Error ? error.message.match(
+          /net::ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|NETWORK_CHANGED|CONNECTION_TIMED_OUT|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|HTTP2_PROTOCOL_ERROR|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)|ECONNRESET|ETIMEDOUT/
+        )?.[0] : void 0;
+        if (!reason) throw error;
+        const detail = " \xB7 " + reason + " \xB7 " + path + (size === void 0 ? "" : " \xB7 " + Math.ceil(size / 1024) + " KB") + " \xB7 " + seconds + " \u79D2";
+        if (attempt === delays.length) {
+          if (error instanceof Timeout) throw new Timeout(detail);
+          throw Error("\u4E0B\u8F7D\u5931\u8D25\uFF0C\u5DF2\u91CD\u8BD5\u56DB\u6B21" + detail);
+        }
+        this.retry?.(
+          "\u4E0B\u8F7D\u91CD\u8BD5 " + (attempt + 1) + "/" + delays.length + detail
+        );
+        await new Promise(
+          (resolve) => window.setTimeout(
+            resolve,
+            delays[attempt] + Math.floor(Math.random() * 1e3)
+          )
+        );
+      }
+    }
+  }
+  async publish(head, changes, load, message) {
+    if (head && !this.tree) await this.snapshot();
+    if (this.head !== head || await this.latest() !== head)
+      throw Error("\u8FDC\u7AEF\u6709\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65");
+    if (!head) {
+      const first = [...changes].find(([, id]) => id);
+      if (!first) throw Error("\u7A7A\u4ED3\u5E93\u6CA1\u6709\u53EF\u63D0\u4EA4\u5185\u5BB9");
+      const path = first[0];
+      const init = await this.get(
+        "/contents/" + path.split("/").map(segment).join("/"),
+        "PUT",
+        { message, content: base64(await load(path)) }
+      );
+      head = init.commit.sha;
+      if (changes.size === 1) return head;
+      this.tree = (await this.get("/git/commits/" + head)).tree.sha;
+    }
+    const tree = [];
+    for (const [path, id] of changes) {
+      if (id) {
+        const bytes = await load(path);
+        const blob = await this.get(
+          "/git/blobs",
+          "POST",
+          {
+            encoding: "base64",
+            content: base64(bytes)
+          },
+          false,
+          transferSeconds(this.c.timeout, bytes.length)
+        );
+        if (blob.sha !== id) throw Error("\u4E0A\u4F20\u5185\u5BB9\u6821\u9A8C\u5931\u8D25");
+      }
+      tree.push({
+        path,
+        mode: this.modes.get(path) ?? "100644",
+        type: "blob",
+        sha: id
+      });
+    }
+    const next = await this.get("/git/trees", "POST", {
+      base_tree: this.tree,
+      tree
+    });
+    const commit = await this.get("/git/commits", "POST", {
+      message,
+      tree: next.sha,
+      parents: [head]
+    });
+    await this.get("/git/refs/" + this.ref(), "PATCH", {
+      sha: commit.sha,
+      force: false
+    });
+    return commit.sha;
+  }
+};
+var HttpError = class extends Error {
+  constructor(status) {
+    super("GitHub \u8BF7\u6C42\u5931\u8D25\uFF08" + status + "\uFF09\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001\u5206\u652F\u548C\u4ED3\u5E93\u6743\u9650");
+    this.status = status;
+  }
+};
+
+// src/sync/local.ts
+var DeviceStore = class {
+  constructor(id) {
+    this.db = new Promise((resolve, reject) => {
+      const request = indexedDB.open("daily-folio-sync-" + id, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore("state");
+        request.result.createObjectStore("backup");
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? Error("\u672C\u673A\u540C\u6B65\u5B58\u50A8\u4E0D\u53EF\u7528"));
+    });
+  }
+  async load() {
+    const db = await this.db;
+    return new Promise((resolve, reject) => {
+      const r = db.transaction("state").objectStore("state").get("current");
+      r.onsuccess = () => resolve(r.result ?? emptyState());
+      r.onerror = () => reject(r.error ?? Error("\u8BFB\u53D6\u540C\u6B65\u8BB0\u5F55\u5931\u8D25"));
+    });
+  }
+  async put(store, key, value) {
+    const db = await this.db;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(store, "readwrite");
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? Error("\u672C\u673A\u7A7A\u95F4\u4E0D\u8DB3\uFF0C\u5DF2\u6682\u505C"));
+      tx.objectStore(store).put(value, key);
+    });
+  }
+  save(state) {
+    return this.put("state", "current", state);
+  }
+  async backup(path, bytes) {
+    await this.put("backup", path + "@" + await blobId(bytes), bytes);
+  }
+  async close() {
+    (await this.db).close();
+  }
+};
+function readVault(app, check, safe) {
+  const v = app.vault, adapter = v.adapter;
+  const ensure = async (path) => {
+    check();
+    validPath(path);
+    if (protectedPath(path)) throw Error("\u53D7\u4FDD\u62A4\u8DEF\u5F84");
+    await safe(path);
+  };
+  const read = async (path) => {
+    await ensure(path);
+    if (!await adapter.exists(path)) return null;
+    return new Uint8Array(await adapter.readBinary(path));
+  };
+  return {
+    async list(links) {
+      const skip = (p) => links.has(p) || paddedPath(p) || protectedPath(p);
+      const result = /* @__PURE__ */ new Map();
+      const folders = [""];
+      const visited = /* @__PURE__ */ new Set();
+      while (folders.length) {
+        const dir = folders.pop();
+        if (visited.has(dir)) continue;
+        visited.add(dir);
+        if (dir) await ensure(dir);
+        const list = await adapter.list(dir);
+        for (const d of list.folders) if (!skip(d)) folders.push(d);
+        if (!dir && await adapter.exists(v.configDir))
+          folders.push(v.configDir);
+        const ignore2 = (dir ? dir + "/" : "") + ".gitignore";
+        if (!skip(ignore2) && !list.files.includes(ignore2) && await adapter.exists(ignore2))
+          list.files.push(ignore2);
+        for (const path of list.files) {
+          if (skip(path)) continue;
+          await ensure(path);
+          const stat = await adapter.stat(path);
+          if (!stat || stat.type !== "file")
+            throw Error("\u76EE\u5F55\u626B\u63CF\u671F\u95F4\u6587\u4EF6\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5");
+          result.set(path, stat.mtime + ":" + stat.size);
+        }
+      }
+      return result;
+    },
+    read
+  };
+}
+function localVault(app, store, check, safe) {
+  const v = app.vault, adapter = v.adapter;
+  const { read, list } = readVault(app, check, safe);
+  return {
+    read,
+    list,
+    backup: (p, b) => store.backup(p, b),
+    async replace(path, expected, next) {
+      const old = await read(path);
+      if ((old ? await blobId(old) : null) !== expected)
+        throw Error("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u4FDD\u7559\u672C\u673A\u7248\u672C");
+      for (const leaf of app.workspace.getLeavesOfType("markdown")) {
+        const view = leaf.view;
+        if ("file" in view && view.file?.path === path && "editor" in view && old) {
+          const editor = view.editor;
+          if (editor.getValue() !== decode(old).replaceAll("\r\n", "\n"))
+            throw Error("\u539F\u6587\u4ECD\u5728\u7F16\u8F91\uFF0C\u7A0D\u540E\u91CD\u8BD5");
+        }
+      }
+      check();
+      const file = v.getFileByPath(path);
+      if (!next) {
+        if (file) await app.fileManager.trashFile(file);
+        else if (old) await adapter.remove(path);
+        return;
+      }
+      if (!old) {
+        let parent = "";
+        for (const part of path.split("/").slice(0, -1)) {
+          parent = parent ? parent + "/" + part : part;
+          if (!await adapter.exists(parent)) await adapter.mkdir(parent);
+        }
+        check();
+        await v.createBinary(path, next.buffer);
+      } else if (file && path.toLowerCase().endsWith(".md")) {
+        const before = decode(old);
+        await v.process(file, (text) => {
+          check();
+          if (text !== before) throw Error("\u672C\u5730\u539F\u6587\u5DF2\u53D8\u5316");
+          return decode(next);
+        });
+      } else if (file) await v.modifyBinary(file, next.buffer);
+      else await adapter.writeBinary(path, next.buffer);
+    }
+  };
+}
+
+// src/sync/policy.ts
+function wifiAllowed(mobile, cellular, type) {
+  return !mobile || cellular || type === "wifi" || type === "ethernet";
+}
+var Policy = class {
+  constructor() {
+    this.manual = false;
+    this.failures = 0;
+    this.retryAt = 0;
+    this.auth = false;
+  }
+  get offline() {
+    return this.manual || this.failures >= 2;
+  }
+  allow(trigger, now = Date.now()) {
+    if (this.auth || now < this.retryAt) return false;
+    if (trigger === "manual") return true;
+    if (this.manual) return false;
+    return this.failures < 2 || trigger === "online" || trigger === "start";
+  }
+  success() {
+    this.failures = 0;
+    this.retryAt = 0;
+  }
+  timeout() {
+    this.failures++;
+  }
+};
+
+// node_modules/node-diff3/dist/diff3.mjs
+function LCS(buffer1, buffer2) {
+  let equivalenceClasses = /* @__PURE__ */ Object.create(null);
+  for (let j = 0; j < buffer2.length; j++) {
+    const item = buffer2[j];
+    if (equivalenceClasses[item]) {
+      equivalenceClasses[item].push(j);
+    } else {
+      equivalenceClasses[item] = [j];
+    }
+  }
+  const NULLRESULT = { buffer1index: -1, buffer2index: -1, chain: null };
+  let candidates = [NULLRESULT];
+  for (let i = 0; i < buffer1.length; i++) {
+    const item = buffer1[i];
+    const buffer2indices = equivalenceClasses[item] || [];
+    let r = 0;
+    let c = candidates[0];
+    for (const j of buffer2indices) {
+      let s;
+      for (s = r; s < candidates.length; s++) {
+        if (candidates[s].buffer2index < j && (s === candidates.length - 1 || candidates[s + 1].buffer2index > j)) {
+          break;
+        }
+      }
+      if (s < candidates.length) {
+        const newCandidate = { buffer1index: i, buffer2index: j, chain: candidates[s] };
+        if (r === candidates.length) {
+          candidates.push(c);
+        } else {
+          candidates[r] = c;
+        }
+        r = s + 1;
+        c = newCandidate;
+        if (r === candidates.length) {
+          break;
+        }
+      }
+    }
+    candidates[r] = c;
+  }
+  return candidates[candidates.length - 1];
+}
+function diffIndices(buffer1, buffer2) {
+  const lcs = LCS(buffer1, buffer2);
+  let result = [];
+  let tail1 = buffer1.length;
+  let tail2 = buffer2.length;
+  for (let candidate = lcs; candidate !== null; candidate = candidate.chain) {
+    const mismatchLength1 = tail1 - candidate.buffer1index - 1;
+    const mismatchLength2 = tail2 - candidate.buffer2index - 1;
+    tail1 = candidate.buffer1index;
+    tail2 = candidate.buffer2index;
+    if (mismatchLength1 || mismatchLength2) {
+      result.push({
+        buffer1: [tail1 + 1, mismatchLength1],
+        buffer1Content: buffer1.slice(tail1 + 1, tail1 + 1 + mismatchLength1),
+        buffer2: [tail2 + 1, mismatchLength2],
+        buffer2Content: buffer2.slice(tail2 + 1, tail2 + 1 + mismatchLength2)
+      });
+    }
+  }
+  result.reverse();
+  return result;
+}
+function diff3MergeRegions(a, o, b) {
+  let hunks = [];
+  function addHunk(h, ab) {
+    hunks.push({
+      ab,
+      oStart: h.buffer1[0],
+      oLength: h.buffer1[1],
+      abStart: h.buffer2[0],
+      abLength: h.buffer2[1]
+    });
+  }
+  diffIndices(o, a).forEach((item) => addHunk(item, "a"));
+  diffIndices(o, b).forEach((item) => addHunk(item, "b"));
+  hunks.sort((x, y) => x.oStart - y.oStart);
+  let results = [];
+  let currOffset = 0;
+  function advanceTo(endOffset) {
+    if (endOffset > currOffset) {
+      results.push({
+        stable: true,
+        buffer: "o",
+        bufferStart: currOffset,
+        bufferLength: endOffset - currOffset,
+        bufferContent: o.slice(currOffset, endOffset)
+      });
+      currOffset = endOffset;
+    }
+  }
+  while (hunks.length) {
+    let hunk = hunks.shift();
+    let regionStart = hunk.oStart;
+    let regionEnd = hunk.oStart + hunk.oLength;
+    let regionHunks = [hunk];
+    advanceTo(regionStart);
+    while (hunks.length) {
+      const nextHunk = hunks[0];
+      const nextHunkStart = nextHunk.oStart;
+      if (nextHunkStart > regionEnd)
+        break;
+      regionEnd = Math.max(regionEnd, nextHunkStart + nextHunk.oLength);
+      regionHunks.push(hunks.shift());
+    }
+    if (regionHunks.length === 1) {
+      if (hunk.abLength > 0) {
+        const buffer = hunk.ab === "a" ? a : b;
+        results.push({
+          stable: true,
+          buffer: hunk.ab,
+          bufferStart: hunk.abStart,
+          bufferLength: hunk.abLength,
+          bufferContent: buffer.slice(hunk.abStart, hunk.abStart + hunk.abLength)
+        });
+      }
+    } else {
+      let bounds = {
+        a: [a.length, -1, o.length, -1],
+        b: [b.length, -1, o.length, -1]
+      };
+      while (regionHunks.length) {
+        hunk = regionHunks.shift();
+        const oStart = hunk.oStart;
+        const oEnd = oStart + hunk.oLength;
+        const abStart = hunk.abStart;
+        const abEnd = abStart + hunk.abLength;
+        let b2 = bounds[hunk.ab];
+        b2[0] = Math.min(abStart, b2[0]);
+        b2[1] = Math.max(abEnd, b2[1]);
+        b2[2] = Math.min(oStart, b2[2]);
+        b2[3] = Math.max(oEnd, b2[3]);
+      }
+      const aStart = bounds.a[0] + (regionStart - bounds.a[2]);
+      const aEnd = bounds.a[1] + (regionEnd - bounds.a[3]);
+      const bStart = bounds.b[0] + (regionStart - bounds.b[2]);
+      const bEnd = bounds.b[1] + (regionEnd - bounds.b[3]);
+      let result = {
+        stable: false,
+        aStart,
+        aLength: aEnd - aStart,
+        aContent: a.slice(aStart, aEnd),
+        oStart: regionStart,
+        oLength: regionEnd - regionStart,
+        oContent: o.slice(regionStart, regionEnd),
+        bStart,
+        bLength: bEnd - bStart,
+        bContent: b.slice(bStart, bEnd)
+      };
+      results.push(result);
+    }
+    currOffset = regionEnd;
+  }
+  advanceTo(o.length);
+  return results;
+}
+function diff3Merge(a, o, b, options) {
+  let defaults4 = {
+    excludeFalseConflicts: true,
+    stringSeparator: /\s+/
+  };
+  options = Object.assign(defaults4, options);
+  if (typeof a === "string")
+    a = a.split(options.stringSeparator);
+  if (typeof o === "string")
+    o = o.split(options.stringSeparator);
+  if (typeof b === "string")
+    b = b.split(options.stringSeparator);
+  let results = [];
+  const regions = diff3MergeRegions(a, o, b);
+  let okBuffer = [];
+  function flushOk() {
+    if (okBuffer.length) {
+      results.push({ ok: okBuffer });
+    }
+    okBuffer = [];
+  }
+  function isFalseConflict(a2, b2) {
+    if (a2.length !== b2.length)
+      return false;
+    for (let i = 0; i < a2.length; i++) {
+      if (a2[i] !== b2[i])
+        return false;
+    }
+    return true;
+  }
+  regions.forEach((region) => {
+    if (region.stable) {
+      okBuffer.push(...region.bufferContent);
+    } else {
+      if (options.excludeFalseConflicts && isFalseConflict(region.aContent, region.bContent)) {
+        okBuffer.push(...region.aContent);
+      } else {
+        flushOk();
+        results.push({
+          conflict: {
+            a: region.aContent,
+            aIndex: region.aStart,
+            o: region.oContent,
+            oIndex: region.oStart,
+            b: region.bContent,
+            bIndex: region.bStart
+          }
+        });
+      }
+    }
+  });
+  flushOk();
+  return results;
+}
+
+// src/sync/merge.ts
+function appended(base, a, b) {
+  if (a === b) return a;
+  if (a === base) return b;
+  if (b === base) return a;
+  const stem = base.replace(/\n+$/, "");
+  if (!a.startsWith(stem + "\n") || !b.startsWith(stem + "\n")) return;
+  if (!a.slice(stem.length).trim() || !b.slice(stem.length).trim()) return;
+  return a.replace(/\n+$/, "") + b.slice(stem.length);
+}
+function sections(text) {
+  if (/^[ \t]*(?:`{3}|~{3})/m.test(text)) return;
+  const parts = text.split(/^(## .+)$\n?/m);
+  const heads = parts.filter((_, i) => i % 2);
+  if (!heads.length || heads.length !== new Set(heads).size) return;
+  return { parts, heads };
+}
+function journal(base, a, b) {
+  const x = sections(a), y = sections(b), z = base === void 0 ? void 0 : sections(base);
+  if (!x || !y || base !== void 0 && !z || x.parts[0] !== y.parts[0] || JSON.stringify(x.heads) !== JSON.stringify(y.heads) || z && JSON.stringify(x.heads) !== JSON.stringify(z.heads))
+    return;
+  let result = x.parts[0];
+  for (let i = 1; i < x.parts.length; i += 2) {
+    const left = x.parts[i + 1], right = y.parts[i + 1];
+    const body = z ? appended(z.parts[i + 1], left, right) : left === right ? left : !left.trim() ? right : !right.trim() ? left : void 0;
+    if (body === void 0) return;
+    result += x.parts[i] + "\n" + body;
+  }
+  return result;
+}
+function mergeText(original, local, remote, branch, daily) {
+  const nl = local.includes("\r\n") ? "\r\n" : "\n";
+  const normalize2 = (s) => s.replace(/\r\n/g, "\n");
+  const a = normalize2(local), b = normalize2(remote), base = original === void 0 ? void 0 : normalize2(original);
+  const fast = (daily ? journal(base, a, b) : void 0) ?? (base === void 0 ? void 0 : appended(base, a, b));
+  if (fast !== void 0)
+    return { text: fast.replaceAll("\n", nl), conflict: false };
+  let conflict = false;
+  const lines = [];
+  for (const part of diff3Merge(
+    a.split("\n"),
+    base?.split("\n") ?? [],
+    b.split("\n")
+  )) {
+    if (part.ok) lines.push(...part.ok);
+    if (part.conflict) {
+      conflict = true;
+      lines.push(
+        "<<<<<<< HEAD",
+        ...part.conflict.a,
+        "=======",
+        ...part.conflict.b,
+        ">>>>>>> origin/" + branch
+      );
+    }
+  }
+  return { text: lines.join(nl), conflict };
+}
+var hasMarkers = (s) => /^(?:<<<<<<< HEAD|=======|>>>>>>> origin\/.*)\r?$/m.test(s);
+function splitConflict(text) {
+  const lines = text.split(/\r?\n/);
+  const blocks = [];
+  let start = -1, divider = -1;
+  for (const [i, line] of lines.entries()) {
+    if (line === "<<<<<<< HEAD") {
+      if (start !== -1) return;
+      start = i;
+    } else if (line === "=======" && start !== -1) {
+      if (divider !== -1) return;
+      divider = i;
+    } else if (line.startsWith(">>>>>>> origin/")) {
+      if (divider === -1) return;
+      blocks.push({
+        start,
+        end: i,
+        local: lines.slice(start + 1, divider),
+        remote: lines.slice(divider + 1, i)
+      });
+      start = divider = -1;
+    }
+  }
+  if (start !== -1 || !blocks.length) return;
+  return {
+    blocks,
+    compose(choices) {
+      let offset = 0;
+      const out = [];
+      for (const [i, b] of blocks.entries()) {
+        const choice = choices[i];
+        if (!choice) throw Error("\u8FD8\u6709\u672A\u9009\u62E9\u7684\u51B2\u7A81\u6BB5\u843D");
+        out.push(...lines.slice(offset, b.start));
+        if (choice !== "remote") out.push(...b.local);
+        if (choice !== "local") out.push(...b.remote);
+        offset = b.end + 1;
+      }
+      return out.concat(lines.slice(offset)).join("\n");
+    }
+  };
+}
+
+// src/sync/run.ts
+function checkNames(paths) {
+  const names = /* @__PURE__ */ new Map();
+  for (const p of paths) {
+    validPath(p);
+    const key = p.normalize("NFC").toLowerCase();
+    if (names.has(key)) throw Error("\u6587\u4EF6\u540D\u5927\u5C0F\u5199\u6216\u7F16\u7801\u51B2\u7A81\uFF1A" + p);
+    names.set(key, p);
+  }
+  for (const key of names.keys()) {
+    let i = key.indexOf("/");
+    while (i > 0) {
+      if (names.has(key.slice(0, i))) throw Error("\u6587\u4EF6\u4E0E\u76EE\u5F55\u540C\u540D\uFF1A" + key);
+      i = key.indexOf("/", i + 1);
+    }
+  }
+}
+function sibling(path, taken) {
+  const dot = path.lastIndexOf(".");
+  const i = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
+  for (let n = 1; ; n++) {
+    const name = path.slice(0, i) + " (remote" + (n === 1 ? "" : " " + n) + ")" + path.slice(i);
+    if (!taken.has(name.normalize("NFC").toLowerCase())) return name;
+  }
+}
+function matches(a, b) {
+  if (a.head !== b.head || a.here.size !== b.here.size) return false;
+  for (const [p, id] of a.here) if (b.here.get(p) !== id) return false;
+  return JSON.stringify(a.report) === JSON.stringify(b.report);
+}
+async function scan2(run) {
+  const { local, remote, state, check } = run;
+  const first = !state.initialized;
+  check();
+  const snap = await remote.snapshot(
+    state.conflicts.size ? void 0 : state.head
+  );
+  if (!snap && run.quick && !first && !state.conflicts.size && state.head !== void 0) {
+    return;
+  }
+  const head = snap?.head ?? state.head ?? "";
+  const upstream = snap?.files ?? new Map(state.base);
+  const links = (snap ? snap.links : state.links) ?? /* @__PURE__ */ new Set();
+  const skipped = (p) => links.has(p) || paddedPath(p);
+  const stamps = await local.list(links);
+  const mark = (p, id) => {
+    if (id) state.base.set(p, id);
+    else state.base.delete(p);
+  };
+  if (state.sent) {
+    for (const [p, id] of state.sent)
+      if ((upstream.get(p) ?? null) === id) mark(p, id);
+    state.sent = void 0;
+  }
+  if (state.writing && !skipped(state.writing.path)) {
+    const { path, after, remote: source, markers } = state.writing;
+    const bytes = await local.read(path);
+    if (bytes && await blobId(bytes) === after) {
+      if (!markers) mark(path, source);
+    } else if (markers && bytes && !hasMarkers(decode(bytes)) && await blobId(bytes) === state.conflicts.get(path)?.local) {
+      state.conflicts.delete(path);
+    }
+    state.stamps.delete(path);
+    state.writing = void 0;
+  }
+  for (const p of state.base.keys())
+    if (!stamps.has(p) && !skipped(p) && !protectedPath(p)) {
+      if (await local.read(p))
+        throw Error("\u76EE\u5F55\u672A\u5217\u51FA\u5DF2\u5B58\u5728\u7684\u6587\u4EF6\uFF0C\u5DF2\u505C\u6B62\u5220\u9664\uFF1A" + p);
+    }
+  const all = [
+    .../* @__PURE__ */ new Set([
+      ...links,
+      ...stamps.keys(),
+      ...upstream.keys(),
+      ...state.base.keys(),
+      ...state.conflicts.keys()
+    ])
+  ];
+  checkNames(all.filter((p) => !paddedPath(p)));
+  const taken = new Set(all.map((p) => p.normalize("NFC").toLowerCase()));
+  const rules = /* @__PURE__ */ new Map();
+  for (const p of stamps.keys())
+    if (/(^|\/)\.gitignore$/.test(p) && !skipped(p) && !protectedPath(p)) {
+      const bytes = await local.read(p);
+      if (bytes) rules.set(p.slice(0, -10), decode(bytes));
+    }
+  for (const [p, id] of upstream) {
+    if (!/(^|\/)\.gitignore$/.test(p) || skipped(p) || protectedPath(p) || stamps.has(p) || state.base.has(p))
+      continue;
+    const data = await remote.read(id, p);
+    if (await blobId(data) !== id) throw Error("\u5FFD\u7565\u89C4\u5219\u6821\u9A8C\u5931\u8D25");
+    rules.set(p.slice(0, -10), decode(data));
+  }
+  const excluded = exclusions(run.rules, rules);
+  const report = {
+    equal: [],
+    local: [],
+    remote: [],
+    both: [],
+    excluded: [],
+    removed: []
+  };
+  const here = /* @__PURE__ */ new Map();
+  const paths = [];
+  const initial = /* @__PURE__ */ new Map();
+  for (const [index, p] of all.entries()) {
+    if (index % 100 === 0) run.checking?.(index, all.length);
+    check();
+    const r = upstream.get(p);
+    let base = state.base.get(p);
+    if (skipped(p) || excluded(p, !!r || !!base)) {
+      report.excluded.push(p);
+      continue;
+    }
+    const stamp = stamps.get(p);
+    let l;
+    if (stamp !== void 0) {
+      const cached = state.stamps.get(p);
+      if (stamp && cached?.[0] === stamp) l = cached[1];
+      else {
+        const data = await local.read(p);
+        if (!data) throw Error("\u626B\u63CF\u671F\u95F4\u6587\u4EF6\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5");
+        l = await blobId(data);
+        state.stamps.set(p, [stamp, l]);
+      }
+      here.set(p, l);
+    } else state.stamps.delete(p);
+    if (l === r && !state.conflicts.has(p)) {
+      report.equal.push(p);
+      continue;
+    }
+    if (first && l && r && !base && snap?.checkout) {
+      base = snap.checkout.get(p);
+      if (base) initial.set(p, base);
+    }
+    paths.push(p);
+    if (l === base) report.remote.push(p);
+    else if (r === base) report.local.push(p);
+    else report.both.push(p);
+    if (base && (!l || !r)) report.removed.push(p);
+  }
+  check();
+  return {
+    head,
+    here,
+    report,
+    first,
+    initial,
+    links,
+    paths,
+    upstream,
+    taken,
+    mark
+  };
+}
+async function synchronize(run) {
+  const { local, remote, state, check, save } = run;
+  const plan = await scan2(run);
+  if (!plan) {
+    run.progress(0, 0, 0, 0);
+    return { uploaded: 0, changed: 0, conflicts: 0 };
+  }
+  const {
+    head,
+    here,
+    report,
+    first,
+    initial,
+    links,
+    paths,
+    upstream,
+    taken,
+    mark
+  } = plan;
+  const choice = first || report.removed.length > 10 || paths.length > 100 ? await run.confirm(report, first, plan) : "merge";
+  check();
+  for (const [p, id] of initial) state.base.set(p, id);
+  state.links = links;
+  state.initialized = true;
+  for (const p of report.equal) {
+    const id = here.get(p);
+    if (id) state.base.set(p, id);
+    else state.base.delete(p);
+  }
+  for (const p of report.excluded) state.base.delete(p);
+  state.head = void 0;
+  const outgoing = /* @__PURE__ */ new Map();
+  function dependsOnConflict(bytes) {
+    if (!state.conflicts.size) return false;
+    const text = decode(bytes);
+    for (const [path, c] of state.conflicts) {
+      if (c.kind !== "both") continue;
+      const name = path.split("/").pop();
+      if (text.includes(name) || text.includes(encodeURIComponent(name)))
+        return true;
+    }
+    return false;
+  }
+  const at = async (p, expected) => {
+    const content = await local.read(p);
+    if ((content ? await blobId(content) : null) !== expected)
+      throw Error("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
+    return content;
+  };
+  const put = async (p, old, bytes) => {
+    check();
+    if (old && (choice === "remote" || state.conflicts.has(p))) {
+      const current = await at(p, old);
+      if (current) await local.backup(p, current);
+    }
+    check();
+    await local.replace(p, old, bytes);
+    state.stamps.delete(p);
+  };
+  const download = async (id, p) => {
+    check();
+    const data = await remote.read(id, p);
+    if (await blobId(data) !== id) throw Error("\u4E0B\u8F7D\u6587\u4EF6\u6821\u9A8C\u5931\u8D25");
+    return data;
+  };
+  let done = 0;
+  const progress = (count, path) => run.progress(
+    count,
+    paths.length,
+    report.local.length,
+    report.remote.length,
+    path,
+    report.equal.length
+  );
+  progress(0);
+  try {
+    paths.sort((a, b) => Number(/\.md$/i.test(a)) - Number(/\.md$/i.test(b)));
+    const awaitingCopy = new Set(
+      [...state.conflicts.values()].map((c) => c.copy)
+    );
+    let deferred = false;
+    const pending = /* @__PURE__ */ new Map();
+    const get = async (id, path) => {
+      const task = pending.get(path);
+      if (!task || upstream.get(path) !== id) return download(id, path);
+      pending.delete(path);
+      const result = await task;
+      if ("error" in result) throw result.error;
+      return result.data;
+    };
+    for (const [index, p] of paths.entries()) {
+      check();
+      if (remote.size && !state.conflicts.size && choice === "merge") {
+        for (const path of paths.slice(index, index + 4)) {
+          const id = upstream.get(path);
+          if (!id || here.get(path) !== state.base.get(path) || (remote.size(id) ?? Infinity) > 512 * 1024)
+            break;
+          if (!pending.has(path))
+            pending.set(
+              path,
+              download(id, path).then(
+                (data) => ({ data }),
+                (error) => ({ error })
+              )
+            );
+        }
+      }
+      const r = upstream.get(p) ?? null, l = here.get(p) ?? null;
+      let base = state.base.get(p) ?? null;
+      if (awaitingCopy.has(p)) continue;
+      const conflict = state.conflicts.get(p);
+      progress(done++, p);
+      if (done % 25 === 0) await save();
+      if (conflict) {
+        if (conflict.kind !== "markers" || !l) continue;
+        const text = await at(p, l);
+        if (!text || hasMarkers(decode(text))) continue;
+        base = conflict.remote;
+        mark(p, base);
+        state.conflicts.delete(p);
+      }
+      if (l === r) {
+        mark(p, r);
+        continue;
+      }
+      let incoming;
+      const readRemote = (id) => incoming ?? (incoming = get(id, p));
+      if (/\.md$/i.test(p) && state.conflicts.size && r && r !== base) {
+        if (dependsOnConflict(await readRemote(r))) {
+          deferred = true;
+          continue;
+        }
+      }
+      if (choice === "remote" || choice === "merge" && l === base) {
+        await put(p, l, r ? await readRemote(r) : null);
+        mark(p, r);
+        continue;
+      }
+      if (choice === "local" || r === base) {
+        if (choice === "local" && r) await local.backup(p, await readRemote(r));
+        outgoing.set(p, l);
+        continue;
+      }
+      if (!l || !r) {
+        if (!l && r) await put(p, null, await readRemote(r));
+        state.conflicts.set(p, { kind: "delete", remote: r, local: l ?? r });
+        await save();
+        continue;
+      }
+      const right = await readRemote(r);
+      if (!/\.md$/i.test(p)) {
+        const copy = sibling(p, taken);
+        await put(copy, null, right);
+        state.conflicts.set(p, { kind: "both", remote: r, local: l, copy });
+        await save();
+        continue;
+      }
+      const left = await at(p, l);
+      if (!left) throw Error("\u6587\u4EF6\u5DF2\u79FB\u52A8");
+      const result = mergeText(
+        base ? decode(await get(base, p)) : void 0,
+        decode(left),
+        decode(right),
+        run.branch,
+        run.daily(p)
+      );
+      const bytes = encode(result.text);
+      const merged = await blobId(bytes);
+      state.writing = {
+        path: p,
+        after: merged,
+        remote: r,
+        markers: result.conflict
+      };
+      if (result.conflict) {
+        await local.backup(p, right);
+        state.conflicts.set(p, { kind: "markers", local: l, remote: r });
+        await save();
+        try {
+          await put(p, l, bytes);
+        } catch (e) {
+          state.conflicts.delete(p);
+          throw e;
+        }
+      } else {
+        if (merged !== l) {
+          await save();
+          await put(p, l, bytes);
+        }
+        mark(p, r);
+        if (merged !== r) outgoing.set(p, merged);
+      }
+      state.writing = void 0;
+      await save();
+    }
+    for (const [p, id] of outgoing) {
+      check();
+      if (!id) {
+        await at(p, null);
+        continue;
+      }
+      if (!/\.md$/i.test(p)) continue;
+      const b = await at(p, id);
+      if (!b) continue;
+      const text = decode(b);
+      if (/^<<<<<<< HEAD\r?$/m.test(text) && /^>>>>>>> origin\//m.test(text)) {
+        state.conflicts.set(p, {
+          kind: "markers",
+          local: id,
+          remote: upstream.get(p) ?? null
+        });
+        outgoing.delete(p);
+      } else if (dependsOnConflict(b)) outgoing.delete(p);
+    }
+    check();
+    const count = outgoing.size;
+    if (count) {
+      state.sent = outgoing;
+      await save();
+      check();
+    }
+    const newHead = count ? await remote.publish(
+      head,
+      outgoing,
+      async (p) => {
+        check();
+        const data = await at(p, outgoing.get(p) ?? null);
+        if (!data) throw new Paused("\u6587\u4EF6\u5DF2\u79FB\u52A8");
+        return data;
+      },
+      "Sync " + count + " file" + (count === 1 ? "" : "s") + " from " + run.device
+    ) : head;
+    for (const [p, id] of outgoing) mark(p, id);
+    check();
+    if (remote.finish) await remote.finish(newHead);
+    state.sent = void 0;
+    state.head = deferred ? void 0 : newHead;
+    run.progress(
+      paths.length,
+      paths.length,
+      0,
+      0,
+      void 0,
+      report.equal.length
+    );
+    return {
+      uploaded: count,
+      changed: paths.length,
+      conflicts: state.conflicts.size
+    };
+  } finally {
+    await save();
+  }
+}
+
+// src/sync/screen.ts
+var SyncScreen = class {
+  start(doc) {
+    this.stop();
+    const acquire = () => {
+      this.release();
+      if (doc.hidden) return;
+      try {
+        this.current = doc.defaultView?.navigator.wakeLock?.request("screen");
+        void this.current?.catch(() => {
+        });
+      } catch {
+      }
+    };
+    doc.addEventListener("visibilitychange", acquire);
+    this.detach = () => doc.removeEventListener("visibilitychange", acquire);
+    acquire();
+  }
+  release() {
+    const request = this.current;
+    this.current = void 0;
+    if (request) void request.then((lock) => lock.release()).catch(() => {
+    });
+  }
+  stop() {
+    this.detach?.();
+    this.detach = void 0;
+    this.release();
+  }
+};
+
+// src/sync/ui.ts
+var import_obsidian9 = require("obsidian");
+var slug = false ? "" : "daily-folio";
+var clientId = false ? "" : "Iv23lirlF54EwsJEjnmc";
+function button2(el, label2, action, primary = false) {
+  const b = el.createEl("button", {
+    text: label2,
+    cls: primary ? "mod-cta" : ""
+  });
+  b.onclick = () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    void Promise.resolve().then(action).catch((e) => {
+      if (!(e instanceof Paused))
+        new import_obsidian9.Notice(e instanceof Error ? e.message : "\u540C\u6B65\u5931\u8D25");
+    }).finally(() => {
+      b.disabled = false;
+    });
+  };
+  return b;
+}
+function field(el, name, value, placeholder = "") {
+  const row = el.createEl("label", { text: name });
+  return row.createEl("input", {
+    type: "text",
+    value,
+    placeholder,
+    attr: { spellcheck: "false", autocomplete: "off" }
+  });
+}
+function link2(el, title, href) {
+  el.createEl("a", {
+    text: title,
+    href,
+    attr: { target: "_blank", rel: "noopener noreferrer" }
+  });
+}
+var SyncUI = class {
+  constructor(s) {
+    this.s = s;
+    this.cancelled = false;
+  }
+  modal(title) {
+    this.dialog?.close();
+    const m = this.dialog = new import_obsidian9.Modal(this.s.app);
+    m.setTitle(title);
+    m.modalEl.addClass("df-sync-modal");
+    m.contentEl.addClass("df-sync-sheet");
+    m.onClose = () => {
+      this.draw = void 0;
+      this.dialog = void 0;
+    };
+    m.open();
+    return m;
+  }
+  stop() {
+    this.cancel();
+    this.dialog?.close();
+  }
+  cancel() {
+    this.cancelled = true;
+    this.s.screen.stop();
+    this.endWait();
+  }
+  endWait() {
+    this.wait?.close();
+    this.wait = void 0;
+  }
+  refresh() {
+    if (this.setting?.isConnected)
+      this.setting.setText(this.s.busy ? this.s.c.branch : this.s.label);
+    if (this.manual?.isConnected) this.updateManual(this.manual);
+    this.draw?.();
+  }
+  connected() {
+    this.render?.();
+  }
+  controls(el, render) {
+    const s = this.s, c = s.c;
+    this.render = render;
+    if (!c.binding) {
+      if (s.app.loadLocalStorage("daily-folio-repo"))
+        el.createEl("small", {
+          text: "\u65E7\u7248\u4EC5\u540C\u6B65\u65E5\u8BB0\u3002\u786E\u8BA4\u5168\u5E93\u8303\u56F4\u540E\u624D\u4F1A\u542F\u52A8\u65B0\u7248\u540C\u6B65\u3002"
+        });
+      button2(el, "\u5F00\u59CB\u914D\u7F6E", () => this.setup(), true);
+      return;
+    }
+    const status = button2(el, "", () => this.panel());
+    status.addClass("df-sync-summary-link");
+    status.setAttribute(
+      "aria-label",
+      "\u540C\u6B65\u72B6\u6001 \xB7 " + c.repo + " \xB7 " + c.branch
+    );
+    status.createSpan({ text: c.repo });
+    this.setting = status.createEl("small", {
+      text: s.busy ? c.branch : s.label
+    });
+    this.manual = this.manualButton(el);
+  }
+  manualButton(el, close) {
+    const action = el.createEl("button", { cls: "df-sync-manual" });
+    action.onclick = () => {
+      if (this.s.busy) return;
+      close?.();
+      this.s.trigger("manual");
+    };
+    this.updateManual(action);
+    return action;
+  }
+  updateManual(action) {
+    const s = this.s;
+    action.disabled = s.busy;
+    action.toggleClass("mod-cta", !s.busy);
+    action.setText(
+      s.busy ? "\u540C\u6B65\u4E2D\u2026" : !s.c.confirmed ? "\u7EE7\u7EED\u540C\u6B65\u8BBE\u7F6E" : s.policy.offline ? "\u91CD\u65B0\u8FDE\u63A5" : "\u7ACB\u5373\u540C\u6B65"
+    );
+  }
+  async setup(reuse = false) {
+    const s = this.s;
+    const c = {
+      ...s.c,
+      binding: crypto.randomUUID(),
+      secret: "daily-folio-" + crypto.randomUUID()
+    };
+    const hasGit = await s.app.vault.adapter.exists(".git");
+    if (!s.c.enabled) return;
+    const m = this.modal("\u8FDE\u63A5 GitHub");
+    const el = m.contentEl;
+    let once = false;
+    let live = true, keep = false, stored = false;
+    const check = () => {
+      if (!live || !s.c.enabled) throw new Paused("\u5DF2\u53D6\u6D88");
+      if (!once && !s.network) throw Error("\u7B49\u5F85 Wi-Fi\uFF0C\u672A\u53D1\u9001\u8BF7\u6C42");
+    };
+    m.onClose = () => {
+      live = false;
+      this.dialog = void 0;
+      if (!keep && stored && c.secret !== s.c.secret)
+        s.credentials(c).write({ access_token: "" });
+    };
+    const bind = (approval) => {
+      check();
+      const same = s.c.engine === c.engine && s.c.repo === c.repo && s.c.branch === c.branch;
+      if (same && s.c.binding) c.binding = s.c.binding;
+      const previous = s.c;
+      keep = true;
+      m.close();
+      s.configure(c, true, once, approval);
+      if (previous.secret && previous.secret !== c.secret)
+        s.credentials(previous).write({ access_token: "" });
+      this.render?.();
+    };
+    el.createEl("p", {
+      text: "\u786E\u8BA4\u540E\u5C06\u540C\u6B65\u6574\u4E2A\u7B14\u8BB0\u5E93\uFF0C\u5E76\u5F00\u542F\u81EA\u52A8\u540C\u6B65\u3002"
+    });
+    let revision = 0;
+    const review = async (target, guard) => {
+      target.empty();
+      if (s.active && s.c.engine === c.engine && s.c.repo === c.repo && s.c.branch === c.branch) {
+        target.createEl("small", {
+          text: "\u5DF2\u8FDE\u63A5\u6B64\u5206\u652F\uFF0C\u5C06\u4FDD\u7559\u672C\u673A\u540C\u6B65\u8BB0\u5F55\u3002"
+        });
+        button2(
+          target,
+          "\u786E\u8BA4\u540C\u6B65",
+          () => {
+            guard();
+            bind();
+          },
+          true
+        );
+        return;
+      }
+      target.createEl("small", { text: "\u6B63\u5728\u6838\u5BF9\u672C\u5730\u548C\u8FDC\u7AEF\u6587\u4EF6\u2026" });
+      const snapshot = await s.preview({ ...c }, guard);
+      guard();
+      target.empty();
+      this.reviewControls(target, snapshot.report, true, (strategy) => {
+        guard();
+        bind({ review: snapshot, strategy });
+      });
+    };
+    const body = el.createDiv({ cls: "df-connect" });
+    c.engine = hasGit ? "git" : "api";
+    if (hasGit) {
+      m.setTitle("\u7CFB\u7EDF Git \xB7 \u786E\u8BA4\u4ED3\u5E93");
+      if (!s.canGit) {
+        body.createEl("p", {
+          text: "\u6B64\u7B14\u8BB0\u5E93\u5DF2\u6709 Git \u5DE5\u4F5C\u533A\uFF0C\u9700\u8981\u62FE\u65E5\u684C\u9762\u589E\u5F3A\u7248\u3002\u8981\u4F7F\u7528 GitHub API\uFF0C\u8BF7\u6253\u5F00\u4E0D\u542B .git \u7684\u72EC\u7ACB\u7B14\u8BB0\u5E93\u3002"
+        });
+        return;
+      }
+      const detect = async () => {
+        body.empty();
+        body.createEl("small", { text: "\u6B63\u5728\u8BFB\u53D6\u672C\u673A\u4E0A\u6E38\u5206\u652F\u2026" });
+        try {
+          const { git, root } = await s.desktop(c, check);
+          const info = await git.identity(root);
+          check();
+          const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+)$/.exec(
+            info.url
+          );
+          if (!match) throw Error("\u4EC5\u652F\u6301 GitHub \u4E0A\u6E38\uFF0C\u8BF7\u68C0\u67E5\u8FDC\u7AEF\u5730\u5740");
+          Object.assign(c, info, { repo: repoName(match[1]), secret: "" });
+          body.empty();
+          body.createEl("strong", { text: c.repo });
+          body.createEl("small", {
+            text: "\u4E0A\u6E38\u5206\u652F \xB7 " + info.remote + "/" + c.branch
+          });
+          body.createEl("p", {
+            text: "\u5DF2\u8BC6\u522B\u5F53\u524D\u5DE5\u4F5C\u533A\uFF0C\u4F7F\u7528\u672C\u673A Git \u51ED\u636E\u3002\u8BF7\u786E\u8BA4\u4ED3\u5E93\u7684\u53EF\u89C1\u8303\u56F4\u3002"
+          });
+          await review(body.createDiv(), check);
+        } catch (error) {
+          if (!live) return;
+          body.empty();
+          body.createEl("p", {
+            text: error instanceof Error ? error.message : "\u8BFB\u53D6\u4E0A\u6E38\u5931\u8D25"
+          });
+          button2(body, "\u91CD\u65B0\u68C0\u6D4B", detect);
+        }
+      };
+      await detect();
+      return;
+    }
+    m.setTitle("GitHub API \xB7 \u8FDE\u63A5\u4ED3\u5E93");
+    const show = () => {
+      body.empty();
+      if (!once && !s.network) {
+        body.createEl("p", { text: "\u672A\u786E\u8BA4 Wi-Fi\uFF0C\u9ED8\u8BA4\u4E0D\u4F7F\u7528\u79FB\u52A8\u7F51\u7EDC\u3002" });
+        button2(body, "\u4EC5\u5141\u8BB8\u672C\u6B21\u914D\u7F6E\u548C\u9996\u6B21\u540C\u6B65", () => {
+          once = true;
+          show();
+        });
+        button2(body, "\u5141\u8BB8\u79FB\u52A8\u7F51\u7EDC\u540C\u6B65\u5E76\u7EE7\u7EED", () => {
+          s.c.mobileData = c.mobileData = true;
+          s.persist();
+          show();
+        });
+        return;
+      }
+      const choose = async () => {
+        stored = true;
+        body.empty();
+        const dropdown = (title) => body.createEl("label", { text: title }).createEl("select", { attr: { "aria-label": title } });
+        const repo = dropdown("\u4ED3\u5E93");
+        const branch = dropdown("\u5206\u652F");
+        const visibility = body.createEl("small");
+        const preview = body.createDiv();
+        const help = body.createEl("details");
+        help.createEl("summary", { text: "\u627E\u4E0D\u5230\u4ED3\u5E93\uFF1F" });
+        link2(
+          help,
+          "\u7BA1\u7406\u4ED3\u5E93\u6388\u6743 \u2197",
+          c.client && slug ? "https://github.com/apps/" + encodeURIComponent(slug) + "/installations/new" : c.client ? "https://github.com/settings/installations" : "https://github.com/settings/personal-access-tokens"
+        );
+        link2(help, "\u65B0\u5EFA\u79C1\u6709\u4ED3\u5E93 \u2197", "https://github.com/new");
+        help.createEl("p", {
+          text: "\u521B\u5EFA\u4ED3\u5E93\u540E\uFF0C\u8BF7\u5148\u6388\u6743\u62FE\u65E5\u8BBF\u95EE\uFF0C\u518D\u5237\u65B0\u5217\u8868\u3002"
+        });
+        const load = async (task) => {
+          const id = ++revision;
+          const guard = () => {
+            check();
+            if (id !== revision) throw new Paused("\u9009\u62E9\u5DF2\u53D8\u66F4");
+          };
+          preview.empty();
+          try {
+            await task(guard);
+          } catch (error) {
+            if (!live || revision !== id) return;
+            preview.empty();
+            preview.createEl("small", {
+              text: error instanceof Error ? error.message : "\u52A0\u8F7D\u5931\u8D25"
+            });
+            button2(preview, "\u91CD\u8BD5", () => load(task));
+          }
+        };
+        const inspect = async (guard) => {
+          c.repo = repoName(repo.value);
+          c.branch = branch.value;
+          await review(preview, guard);
+        };
+        const selectRepo = async (guard) => {
+          branch.empty();
+          branch.disabled = true;
+          visibility.setText("");
+          if (!repo.value) return;
+          preview.createEl("small", { text: "\u6B63\u5728\u9A8C\u8BC1\u4ED3\u5E93\u5E76\u8BFB\u53D6\u5206\u652F\u2026" });
+          const selection = { ...c, repo: repoName(repo.value), branch: "" };
+          const gh = s.github(selection, guard);
+          const info = await gh.verify();
+          const names = await gh.branches();
+          guard();
+          visibility.setText(
+            info.private ? "\u79C1\u6709\u4ED3\u5E93" : "\u516C\u5F00\u4ED3\u5E93 \xB7 \u540C\u6B65\u7684\u7B14\u8BB0\u5C06\u5BF9\u6240\u6709\u4EBA\u53EF\u89C1"
+          );
+          if (!names.length) names.push(info.default_branch);
+          for (const name of names)
+            branch.createEl("option", {
+              text: name + (name === info.default_branch ? "\uFF08\u9ED8\u8BA4\uFF09" : ""),
+              value: name
+            });
+          branch.value = s.c.repo === repo.value && names.includes(s.c.branch) ? s.c.branch : names.includes(info.default_branch) ? info.default_branch : names[0];
+          branch.disabled = false;
+          await load(inspect);
+        };
+        const list = async (guard) => {
+          help.open = false;
+          repo.disabled = branch.disabled = true;
+          repo.empty();
+          branch.empty();
+          visibility.setText("");
+          preview.createEl("small", { text: "\u6B63\u5728\u8BFB\u53D6\u5DF2\u6388\u6743\u4ED3\u5E93\u2026" });
+          const entries = await s.github(c, guard).repositories();
+          guard();
+          preview.empty();
+          if (!entries.length) {
+            preview.createEl("small", {
+              text: "\u6CA1\u6709\u53EF\u7528\u4ED3\u5E93\uFF0C\u8BF7\u5148\u6388\u6743\u540E\u5237\u65B0\u3002"
+            });
+            help.open = true;
+            return;
+          }
+          repo.createEl("option", {
+            text: "\u9009\u62E9\u5DF2\u6388\u6743\u4ED3\u5E93",
+            value: ""
+          }).disabled = true;
+          for (const entry of entries)
+            repo.createEl("option", {
+              text: entry.full_name,
+              value: entry.full_name
+            });
+          repo.disabled = false;
+          repo.value = entries.length === 1 ? entries[0].full_name : entries.some((r) => r.full_name === s.c.repo) ? s.c.repo : "";
+          if (repo.value) await load(selectRepo);
+        };
+        repo.onchange = () => void load(selectRepo);
+        branch.onchange = () => void load(inspect);
+        if (c.secret === s.c.secret)
+          button2(help, "\u91CD\u65B0\u767B\u5F55 GitHub", () => this.setup());
+        button2(help, "\u5237\u65B0\u4ED3\u5E93\u5217\u8868", () => load(list));
+        await load(list);
+      };
+      if (reuse && s.c.engine === "api" && s.c.secret && s.c.binding) {
+        c.secret = s.c.secret;
+        void choose();
+        return;
+      }
+      const client = field(
+        body,
+        "GitHub App Client ID",
+        clientId || c.client,
+        "\u8054\u8C03\u65F6\u586B\u5199\u516C\u5F00 Client ID"
+      );
+      if (clientId) client.parentElement.hidden = true;
+      const code = body.createDiv();
+      button2(
+        body,
+        "\u4F7F\u7528 GitHub \u767B\u5F55",
+        async () => {
+          c.client = client.value.trim();
+          if (!c.client)
+            throw Error("\u5C1A\u672A\u914D\u7F6E GitHub App Client ID\uFF0C\u53EF\u4F7F\u7528\u4E0B\u65B9\u4E2A\u4EBA\u4EE4\u724C");
+          const gh = s.github(c, check);
+          useToken.disabled = true;
+          try {
+            await gh.authorize((value) => {
+              code.empty();
+              code.createEl("strong", { text: value });
+              link2(
+                code,
+                "\u5728 GitHub \u8F93\u5165\u8BBE\u5907\u7801 \u2197",
+                "https://github.com/login/device"
+              );
+              button2(
+                code,
+                "\u590D\u5236\u8BBE\u5907\u7801",
+                () => window.navigator.clipboard.writeText(value)
+              );
+            });
+            await choose();
+          } finally {
+            if (!stored) {
+              useToken.disabled = false;
+            }
+          }
+        },
+        true
+      );
+      link2(
+        body,
+        "\u4E3A\u6240\u9009\u4ED3\u5E93\u5B89\u88C5\u6216\u914D\u7F6E GitHub App \u2197",
+        slug ? "https://github.com/apps/" + encodeURIComponent(slug) + "/installations/new" : "https://github.com/settings/installations"
+      );
+      const token = field(
+        body,
+        "\u6216\u4F7F\u7528\u7EC6\u7C92\u5EA6\u4E2A\u4EBA\u4EE4\u724C",
+        "",
+        "\u4EC5\u4FDD\u5B58\u5728 Obsidian \u5BC6\u94A5\u5B58\u50A8"
+      );
+      token.type = "password";
+      link2(
+        body,
+        "\u521B\u5EFA\u4EE4\u724C \u2197",
+        "https://github.com/settings/personal-access-tokens/new?name=Daily+Folio&contents=write"
+      );
+      body.createEl("small", {
+        text: "\u9009\u62E9 Only select repositories\uFF0C\u6307\u5B9A\u7B14\u8BB0\u4ED3\u5E93\u5E76\u6388\u4E88 Contents \u8BFB\u5199\u6743\u9650\u3002\u5BC6\u94A5\u5B58\u50A8\u53EF\u7531\u5176\u4ED6\u63D2\u4EF6\u8BBF\u95EE\uFF0C\u8BF7\u4EC5\u4F7F\u7528\u53EF\u4FE1\u63D2\u4EF6\u3002"
+      });
+      const useToken = button2(body, "\u4F7F\u7528\u4EE4\u724C", async () => {
+        if (!token.value.trim()) throw Error("\u8BF7\u8F93\u5165\u4EE4\u724C");
+        c.client = "";
+        s.credentials(c).write({ access_token: token.value.trim() });
+        token.value = "";
+        await choose();
+      });
+    };
+    show();
+  }
+  advanced() {
+    const s = this.s, c = s.c;
+    const m = this.modal("\u540C\u6B65\u8BBE\u7F6E"), el = m.contentEl;
+    if (s.mobile)
+      new import_obsidian9.Setting(el).setName("\u5141\u8BB8\u79FB\u52A8\u7F51\u7EDC\u540C\u6B65").addToggle(
+        (t) => t.setValue(c.mobileData).onChange((value) => {
+          c.mobileData = value;
+          s.persist();
+          if (value) s.trigger("focus");
+        })
+      );
+    button2(
+      el,
+      "\u91CD\u65B0\u8FDE\u63A5 \xB7 " + (c.engine === "git" ? "\u7CFB\u7EDF Git" : "GitHub API"),
+      () => this.setup()
+    );
+    const minutes = field(el, "\u81EA\u52A8\u62C9\u53D6\u95F4\u9694\uFF08\u5206\u949F\uFF09", String(c.minutes));
+    const timeout = field(el, "\u7F51\u7EDC\u8D85\u65F6\uFF08\u79D2\uFF09", String(c.timeout));
+    const exclusions2 = el.createEl("details", { cls: "df-sync-exclusions" });
+    exclusions2.createEl("summary", { text: "\u6392\u9664\u89C4\u5219" });
+    const label2 = exclusions2.createEl("label", {
+      text: "\u6BCF\u884C\u4E00\u6761\uFF0C\u4EC5\u5728\u672C\u673A\u751F\u6548"
+    });
+    const rules = label2.createEl("textarea");
+    rules.value = c.rules;
+    exclusions2.createEl("small", {
+      text: "\u4FDD\u7559\u5DF2\u6709 .gitignore\u3002\u5220\u9664\u9ED8\u8BA4\u6392\u9664\u9879\u53EF\u80FD\u540C\u6B65\u63D2\u4EF6\u548C\u8BBE\u5907\u914D\u7F6E\u3002"
+    });
+    const logs = el.createEl("details");
+    logs.createEl("summary", { text: "\u672C\u673A\u540C\u6B65\u65E5\u5FD7" });
+    logs.createEl("pre", { text: s.log.join("\n") || "\u6682\u65E0\u8BB0\u5F55" });
+    button2(
+      el,
+      "\u4FDD\u5B58",
+      () => {
+        const n = Number(minutes.value), t = Number(timeout.value);
+        if (![n, t].every((v) => Number.isInteger(v) && v > 0 && v <= 1440))
+          throw Error("\u8BF7\u8F93\u5165 1 \u5230 1440 \u4E4B\u95F4\u7684\u6574\u6570");
+        m.close();
+        s.configure(
+          {
+            ...c,
+            minutes: n,
+            timeout: t,
+            rules: rules.value,
+            binding: rules.value === c.rules ? c.binding : crypto.randomUUID()
+          },
+          rules.value !== c.rules
+        );
+        this.render?.();
+      },
+      true
+    );
+    button2(el, "\u65AD\u5F00\u8FDE\u63A5", () => {
+      const m2 = this.modal("\u65AD\u5F00\u6B64\u8BBE\u5907\u7684\u8FDE\u63A5\uFF1F");
+      m2.contentEl.createEl("p", {
+        text: "\u4FDD\u7559\u672C\u5730\u7B14\u8BB0\u548C\u8FDC\u7AEF\u6587\u4EF6\u3002\u91CD\u65B0\u7ED1\u5B9A\u65F6\u9700\u8981\u518D\u6B21\u786E\u8BA4\u5DEE\u5F02\u3002"
+      });
+      button2(
+        m2.contentEl,
+        "\u65AD\u5F00\u8FDE\u63A5",
+        () => {
+          m2.close();
+          s.configure({
+            ...c,
+            binding: "",
+            secret: "",
+            url: void 0,
+            remote: void 0
+          });
+          this.render?.();
+          if (c.secret) s.credentials(c).write({ access_token: "" });
+        },
+        true
+      );
+    });
+  }
+  allowNetwork() {
+    const m = this.modal("\u672A\u786E\u8BA4 Wi-Fi");
+    m.contentEl.createEl("p", {
+      text: "\u672C\u6B21\u540C\u6B65\u53EF\u80FD\u4F7F\u7528\u79FB\u52A8\u6D41\u91CF\uFF0C\u4E4B\u540E\u4ECD\u4EC5\u5728 Wi-Fi \u4E0B\u81EA\u52A8\u540C\u6B65\u3002"
+    });
+    button2(
+      m.contentEl,
+      "\u4EC5\u672C\u6B21\u5141\u8BB8",
+      () => {
+        m.close();
+        this.s.trigger("manual", true);
+      },
+      true
+    );
+  }
+  async resolveText(path) {
+    const draft = await this.s.textConflict(path);
+    const parsed = splitConflict(draft.text);
+    const m = this.modal("\u89E3\u51B3\u51B2\u7A81");
+    m.modalEl.addClass("df-merge-modal");
+    const el = m.contentEl;
+    el.createEl("small", { text: path });
+    const choices = [];
+    const compare = el.createDiv({ cls: "df-merge-compare" });
+    const result = el.createDiv({ cls: "df-merge-result" });
+    const label2 = result.createEl("label", { text: "\u5408\u5E76\u7ED3\u679C \xB7 \u53EF\u76F4\u63A5\u7F16\u8F91" });
+    const editor = label2.createEl("textarea", {
+      attr: { "aria-label": "\u5408\u5E76\u7ED3\u679C", spellcheck: "false" }
+    });
+    const actions = result.createDiv({ cls: "df-merge-actions" });
+    const showEditor = (text) => {
+      compare.hidden = true;
+      result.hidden = false;
+      editor.value = text;
+      editor.focus();
+    };
+    if (parsed) {
+      result.hidden = true;
+      const { blocks } = parsed;
+      const info = compare.createEl("small");
+      for (const [i, block] of blocks.entries()) {
+        const section = compare.createEl("section");
+        if (blocks.length > 1)
+          section.createEl("strong", {
+            text: "\u51B2\u7A81 " + (i + 1) + " / " + blocks.length
+          });
+        const grid = section.createDiv({ cls: "df-merge-grid" });
+        const select = (choice) => {
+          choices[i] = choice;
+          for (const [key, b] of options)
+            b.setAttribute("aria-pressed", String(choice === key));
+          refresh();
+        };
+        const options = /* @__PURE__ */ new Map();
+        for (const side of ["local", "remote"]) {
+          const col = grid.createDiv();
+          const name = side === "local" ? "\u672C\u5730" : "\u8FDC\u7AEF";
+          col.createEl("strong", { text: name });
+          col.createEl("pre", {
+            text: block[side].length ? block[side].join("\n") : "\uFF08\u8FD9\u6BB5\u5DF2\u5220\u9664\uFF09"
+          });
+          options.set(
+            side,
+            button2(col, "\u4FDD\u7559" + name, () => select(side))
+          );
+        }
+        options.set(
+          "both",
+          button2(section, "\u4FDD\u7559\u4E24\u8FB9\uFF08\u672C\u5730\u5728\u524D\uFF09", () => select("both"))
+        );
+      }
+      const footer = compare.createDiv({ cls: "df-merge-actions" });
+      button2(footer, "\u53D6\u6D88", () => m.close());
+      const edit = button2(
+        footer,
+        "\u7F16\u8F91\u5408\u5E76\u7ED3\u679C",
+        () => showEditor(parsed.compose(choices)),
+        true
+      );
+      const refresh = () => {
+        const left = blocks.length - choices.filter(Boolean).length;
+        info.setText(
+          left ? "\u8FD8\u6709 " + left + " \u5904\u9700\u8981\u9009\u62E9\u3002\u4E0B\u4E00\u6B65\u53EF\u7F16\u8F91\u5168\u6587\u3002" : "\u5DF2\u9009\u5B8C\uFF0C\u8BF7\u6838\u5BF9\u5408\u5E76\u7ED3\u679C\u3002"
+        );
+        edit.disabled = left > 0;
+      };
+      refresh();
+      button2(actions, "\u91CD\u65B0\u9009\u62E9", () => {
+        if (discard.hidden && editor.value !== parsed.compose(choices)) {
+          discard.hidden = false;
+          return;
+        }
+        discard.hidden = true;
+        result.hidden = true;
+        compare.hidden = false;
+      });
+      const discard = result.createEl("small", {
+        text: "\u91CD\u65B0\u9009\u62E9\u4F1A\u653E\u5F03\u624B\u52A8\u7F16\u8F91\u3002\u518D\u6B21\u70B9\u51FB\u300C\u91CD\u65B0\u9009\u62E9\u300D\u786E\u8BA4\u3002"
+      });
+      discard.hidden = true;
+      editor.oninput = () => {
+        discard.hidden = true;
+      };
+    } else {
+      showEditor(draft.text);
+      label2.createEl("small", { text: "\u8BF7\u6838\u5BF9\u5168\u6587\uFF0C\u6E05\u9664\u6240\u6709\u51B2\u7A81\u6807\u8BB0\u540E\u4FDD\u5B58\u3002" });
+    }
+    button2(actions, "\u53D6\u6D88", () => m.close());
+    button2(
+      actions,
+      this.s.policy.offline ? "\u4FDD\u5B58\u5230\u672C\u5730" : "\u4FDD\u5B58\u5E76\u540C\u6B65",
+      async () => {
+        await draft.save(editor.value);
+        m.close();
+        new import_obsidian9.Notice("\u5DF2\u4FDD\u5B58\u5408\u5E76\u7ED3\u679C");
+      },
+      true
+    );
+  }
+  panel() {
+    const s = this.s;
+    const m = this.modal("\u540C\u6B65\u72B6\u6001");
+    const el = m.contentEl;
+    const label2 = el.createEl("strong");
+    button2(el, s.c.repo + " \xB7 " + s.c.branch, () => this.setup(true));
+    const message = el.createEl("small");
+    const paths = el.createDiv();
+    const manual = this.manualButton(el, () => m.close());
+    button2(el, "\u540C\u6B65\u8BBE\u7F6E", () => this.advanced());
+    this.draw = () => {
+      label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.label);
+      const count = s.state.conflicts.size;
+      message.setText(
+        s.busy ? s.progress : count ? count + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406" : s.last ? "\u4E0A\u6B21\u540C\u6B65 " + s.last : ""
+      );
+      this.updateManual(manual);
+      paths.empty();
+      for (const [p, item] of s.state.conflicts) {
+        const row = paths.createDiv({ cls: "df-conflict-row" });
+        if (item.kind === "markers")
+          button2(row, "\u89E3\u51B3\u51B2\u7A81", () => this.resolveText(p), true);
+        button2(row, p, async () => {
+          const file = s.app.vault.getFileByPath(p);
+          if (file) {
+            m.close();
+            await s.app.workspace.getLeaf("tab").openFile(file);
+          } else new import_obsidian9.Notice("\u8BF7\u5728\u6587\u4EF6\u7BA1\u7406\u5668\u4E2D\u68C0\u67E5 " + p);
+        });
+        if (item.kind !== "markers") {
+          paths.createEl("small", {
+            text: item.copy ? "\u8FDC\u7AEF\u526F\u672C \xB7 " + item.copy : "\u53E6\u4E00\u7AEF\u5DF2\u5220\u9664\u6B64\u6587\u4EF6"
+          });
+          button2(
+            paths,
+            item.copy ? "\u786E\u8BA4\u4FDD\u7559\u4E24\u4EFD" : "\u4FDD\u7559\u4FEE\u6539",
+            () => s.resolve(p, false)
+          );
+          if (!item.copy) button2(paths, "\u786E\u8BA4\u5220\u9664", () => s.resolve(p, true));
+        }
+      }
+    };
+    this.draw();
+  }
+  waiting() {
+    if (this.dialog || this.wait) return;
+    const m = this.wait = new import_obsidian9.Modal(this.s.app);
+    m.setTitle("\u6B63\u5728\u540C\u6B65\u7B14\u8BB0\u5E93");
+    const progress = m.contentEl.createEl("p", { text: this.s.progress });
+    this.draw = () => progress.setText(this.s.progress);
+    button2(m.contentEl, "\u7A0D\u540E\u540C\u6B65", () => this.cancel());
+    m.onClose = () => {
+      this.wait = void 0;
+      this.draw = void 0;
+    };
+    m.open();
+  }
+  reviewControls(el, report, first, submit) {
+    const summary = el.createEl("details", { cls: "df-sync-summary" });
+    summary.createEl("summary", {
+      text: [
+        ...report.equal.length ? ["\u5DF2\u8DF3\u8FC7\u76F8\u540C\u6587\u4EF6 " + report.equal.length] : [],
+        "\u672C\u5730\u53D8\u66F4 " + report.local.length,
+        "\u8FDC\u7AEF\u53D8\u66F4 " + report.remote.length,
+        "\u53CC\u65B9\u4E0D\u540C " + report.both.length,
+        ...report.removed.length ? ["\u6D89\u53CA\u5220\u9664 " + report.removed.length] : []
+      ].join(" \xB7 ")
+    });
+    for (const [key, label2] of [
+      ["equal", "\u76F8\u540C"],
+      ["local", "\u672C\u5730\u53D8\u66F4"],
+      ["remote", "\u8FDC\u7AEF\u53D8\u66F4"],
+      ["both", "\u53CC\u65B9\u4E0D\u540C"],
+      ["removed", "\u6D89\u53CA\u5220\u9664"],
+      ["excluded", "\u5DF2\u6392\u9664"]
+    ]) {
+      if (!report[key].length) continue;
+      const list = summary.createEl("details");
+      list.createEl("summary", { text: label2 + " \xB7 " + report[key].length });
+      list.ontoggle = () => {
+        if (list.open && !list.querySelector("pre"))
+          list.createEl("pre", { text: report[key].join("\n") });
+      };
+    }
+    const select = el.createEl("label", { text: "\u540C\u6B65\u65B9\u5F0F" }).createEl("select", {
+      attr: { "aria-label": "\u540C\u6B65\u7B56\u7565" }
+    });
+    select.createEl("option", { value: "merge", text: "\u5408\u5E76\uFF0C\u4FDD\u7559\u53CC\u65B9\u4FEE\u6539" });
+    if (first) {
+      select.createEl("option", {
+        value: "local",
+        text: "\u4EE5\u672C\u5730\u4E3A\u51C6\uFF0C\u5220\u9664\u8FDC\u7AEF\u72EC\u6709\u6587\u4EF6"
+      });
+      select.createEl("option", {
+        value: "remote",
+        text: "\u4EE5\u8FDC\u7AEF\u4E3A\u51C6\uFF0C\u5220\u9664\u672C\u5730\u72EC\u6709\u6587\u4EF6"
+      });
+    }
+    const confirm = button2(
+      el,
+      "\u786E\u8BA4\u540C\u6B65",
+      () => {
+        if (select.value !== "merge" && !select.disabled) {
+          select.disabled = true;
+          confirm.setText("\u5DF2\u6838\u5BF9\u8986\u76D6\u4E0E\u5220\u9664\u8303\u56F4\uFF0C\u7EE7\u7EED");
+          return;
+        }
+        submit(select.value);
+      },
+      true
+    );
+  }
+  confirm(report, first, changed = false) {
+    this.endWait();
+    const m = this.modal(first ? "\u9996\u6B21\u540C\u6B65\u786E\u8BA4" : "\u786E\u8BA4\u6279\u91CF\u53D8\u66F4"), el = m.contentEl;
+    el.createEl("p", { text: this.s.c.repo + " \xB7 " + this.s.c.branch });
+    if (changed)
+      el.createEl("small", { text: "\u6587\u4EF6\u5728\u9884\u89C8\u540E\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6838\u5BF9\u3002" });
+    return new Promise((resolve, reject) => {
+      const close = m.onClose.bind(m);
+      m.onClose = () => {
+        close.call(m);
+        reject(new Paused("\u7B49\u5F85\u786E\u8BA4"));
+      };
+      this.reviewControls(el, report, first, (strategy) => {
+        resolve(strategy);
+        m.close();
+      });
+    });
+  }
+};
+
+// src/sync/controller.ts
+var configKey = "daily-folio-sync";
+var SyncController = class {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.state = emptyState();
+    this.policy = new Policy();
+    this.busy = false;
+    this.status = "\u5F85\u540C\u6B65";
+    this.last = "";
+    this.log = [];
+    this.counts = "";
+    this.screen = new SyncScreen();
+    this.progress = "";
+    this.session = 0;
+    this.stopped = false;
+    this.cleanup = [];
+    this.changed = /* @__PURE__ */ new Set();
+    this.lastError = "";
+    this.seenNetworkLoss = false;
+    this.lastStart = 0;
+    this.ready = false;
+    this.awaitingUser = false;
+    this.c = {
+      ...defaults2(this.app.vault.configDir),
+      ...this.app.loadLocalStorage(configKey)
+    };
+  }
+  get app() {
+    return this.plugin.app;
+  }
+  get ui() {
+    return this.currentUI ?? (this.currentUI = new SyncUI(this));
+  }
+  get active() {
+    return this.c.enabled && !!this.c.binding && !!this.c.confirmed;
+  }
+  get canGit() {
+    return false;
+  }
+  get mobile() {
+    return !!import_obsidian10.Platform.isMobile;
+  }
+  get label() {
+    return this.busy ? "\u540C\u6B65\u4E2D" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81" : this.status;
+  }
+  get network() {
+    const nav = window.navigator;
+    return wifiAllowed(this.mobile, this.c.mobileData, nav.connection?.type);
+  }
+  credentials(c) {
+    const app = this.app;
+    const storage = app.secretStorage;
+    if (!storage)
+      throw Error("GitHub \u767B\u5F55\u9700\u8981\u652F\u6301\u5BC6\u94A5\u5B58\u50A8\u7684 Obsidian \u7248\u672C\uFF0C\u8BF7\u5347\u7EA7");
+    return {
+      read: () => {
+        const value = storage.getSecret(c.secret);
+        return value ? JSON.parse(value) : null;
+      },
+      write: (t) => storage.setSecret(c.secret, JSON.stringify(t))
+    };
+  }
+  github(c, check) {
+    return new GitHub(c, import_obsidian10.requestUrl, this.credentials(c), check, (message) => {
+      if (c === this.c) this.record(message);
+    });
+  }
+  async desktop(c, check) {
+    const adapter = this.app.vault.adapter;
+    if (false) {
+      const git = (await null).createGit(
+        import_obsidian10.Platform,
+        c.timeout,
+        check
+      );
+      return { git, root: adapter.getBasePath() };
+    }
+    throw Error("\u5DF2\u6709 Git \u5DE5\u4F5C\u533A\u8BF7\u4F7F\u7528\u684C\u9762 Git \u6784\u5EFA");
+  }
+  renderSetting(setting) {
+    const container = setting.settingEl.createDiv({ cls: "df-sync-controls" });
+    const render = () => {
+      container.empty();
+      if (!this.c.enabled) return;
+      this.ui.controls(container, render);
+    };
+    setting.settingEl.addClass("df-sync-setting");
+    setting.addToggle(
+      (toggle) => toggle.setValue(this.c.enabled).onChange((value) => {
+        this.configure({ ...this.c, enabled: value });
+        render();
+      })
+    );
+    render();
+  }
+  persist() {
+    this.app.saveLocalStorage(configKey, this.c);
+  }
+  async connection(c, check) {
+    let remote;
+    let safe = async () => {
+    };
+    const isGit = await this.app.vault.adapter.exists(".git");
+    if (c.engine === "git") {
+      const { git, root } = await this.desktop(c, check);
+      remote = git.repository(root, {
+        branch: c.branch,
+        remote: c.remote,
+        url: c.url
+      });
+      safe = (path) => git.safePath(root, path);
+    } else {
+      if (isGit) throw Error("\u68C0\u6D4B\u5230 Git \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u9009\u62E9\u7CFB\u7EDF Git");
+      remote = this.github(c, check);
+    }
+    return { remote, safe };
+  }
+  async preview(c, check) {
+    const { remote, safe } = await this.connection(c, check);
+    const plan = await scan2({
+      state: emptyState(),
+      remote,
+      local: readVault(this.app, check, safe),
+      rules: c.rules,
+      check
+    });
+    if (!plan) throw Error("\u65E0\u6CD5\u83B7\u53D6\u540C\u6B65\u9884\u89C8");
+    const { head, here, report } = plan;
+    return { head, here, report };
+  }
+  configure(next, preview = false, once = false, approval) {
+    this.approval = approval;
+    if (next.binding !== this.c.binding) next.confirmed = false;
+    this.stop();
+    this.c = next;
+    this.persist();
+    this.policy = new Policy();
+    this.state = emptyState();
+    this.counts = "";
+    this.lastError = "";
+    this.status = "\u5F85\u540C\u6B65";
+    this.changed.clear();
+    this.last = "";
+    this.progress = "";
+    if (this.active || preview) this.start(preview, once);
+    this.plugin.refresh();
+  }
+  start(preview = false, once = false) {
+    if (!this.active && !preview || this.stopped || this.store) return;
+    const id = this.session;
+    const sessionKey = "daily-folio-queue-" + this.c.binding;
+    this.changed = new Set(
+      this.app.loadLocalStorage(sessionKey)
+    );
+    this.policy.manual = !!this.app.loadLocalStorage(
+      "daily-folio-offline-" + this.c.binding
+    );
+    this.log = this.app.loadLocalStorage("daily-folio-log-" + this.c.binding) ?? [];
+    const store = this.store = new DeviceStore(this.c.binding);
+    void (async () => {
+      await this.running;
+      if (id !== this.session) return;
+      this.state = await store.load();
+      if (id !== this.session) return;
+      this.ready = true;
+      if (this.active) this.watch();
+      if (this.policy.manual && !preview) this.paint();
+      else this.trigger(preview ? "manual" : "start", once);
+    })().catch(() => {
+      if (id === this.session) this.warn("\u65E0\u6CD5\u8BFB\u53D6\u672C\u673A\u540C\u6B65\u8BB0\u5F55");
+    });
+  }
+  watch() {
+    const sessionKey = "daily-folio-queue-" + this.c.binding;
+    const vault = this.app.vault;
+    const change = (path) => {
+      if (protectedPath(path)) return;
+      this.changed.add(path);
+      if (this.changed.size === 1) this.app.saveLocalStorage(sessionKey, ["*"]);
+      this.state.stamps.delete(path);
+      this.status = "\u5F85\u540C\u6B65";
+      if (!this.busy) {
+        this.paint();
+        this.schedule();
+      }
+    };
+    for (const event of ["create", "modify", "delete"]) {
+      const ref = vault.on(event, (f) => change(f.path));
+      this.cleanup.push(() => vault.offref(ref));
+    }
+    const rename = vault.on("rename", (f, old) => {
+      change(old);
+      change(f.path);
+    });
+    this.cleanup.push(() => vault.offref(rename));
+    const listen = (target, event, fn) => {
+      target.addEventListener(event, fn);
+      this.cleanup.push(() => target.removeEventListener(event, fn));
+    };
+    const doc = this.app.workspace.containerEl.ownerDocument;
+    listen(
+      doc,
+      "visibilitychange",
+      () => this.trigger(doc.hidden ? "hide" : "focus")
+    );
+    listen(window, "focus", () => this.trigger("focus"));
+    listen(window, "offline", () => {
+      this.seenNetworkLoss = true;
+      this.status = "\u79BB\u7EBF\u4F7F\u7528";
+      this.paint();
+    });
+    listen(window, "online", () => {
+      if (this.seenNetworkLoss) {
+        this.seenNetworkLoss = false;
+        this.trigger("online");
+      }
+    });
+    const interval = window.setInterval(() => {
+      if (!doc.hidden) this.trigger("timer");
+    }, this.c.minutes * 6e4);
+    this.cleanup.push(() => window.clearInterval(interval));
+    if (!this.mobile) {
+      this.bar = this.plugin.addStatusBarItem();
+      this.bar.addClass("df-sync-icon");
+      this.bar.onclick = () => this.ui.panel();
+    }
+    const commands = [
+      ["sync", "\u7ACB\u5373\u540C\u6B65", () => this.trigger("manual")],
+      ["sync-status", "\u67E5\u770B\u540C\u6B65\u72B6\u6001", () => this.ui.panel()],
+      ["sync-offline", "\u5207\u6362\u79BB\u7EBF\u6A21\u5F0F", () => this.toggleOffline()],
+      [
+        "sync-resolve",
+        "\u89E3\u51B3\u540C\u6B65\u51B2\u7A81",
+        () => {
+          const [path] = this.state.conflicts.keys();
+          if (path && this.state.conflicts.size === 1 && this.state.conflicts.get(path)?.kind === "markers")
+            void this.ui.resolveText(path).catch(
+              (e) => new import_obsidian10.Notice(e instanceof Error ? e.message : "\u65E0\u6CD5\u8BFB\u53D6\u51B2\u7A81")
+            );
+          else this.ui.panel();
+        }
+      ]
+    ];
+    for (const [key, name, callback] of commands) {
+      this.plugin.addCommand({ id: key, name, callback });
+      this.cleanup.push(() => this.plugin.removeCommand(key));
+    }
+    this.paint();
+  }
+  schedule() {
+    window.clearTimeout(this.timer);
+    if (!this.policy.offline)
+      this.timer = window.setTimeout(
+        () => this.trigger("change"),
+        this.mobile ? 3e3 : 3e4
+      );
+  }
+  stop() {
+    this.screen.stop();
+    this.session++;
+    this.ready = false;
+    this.awaitingUser = false;
+    this.busy = false;
+    this.currentUI?.stop();
+    for (const release of this.cleanup.splice(0)) release();
+    window.clearTimeout(this.timer);
+    this.bar?.remove();
+    this.bar = void 0;
+    const old = this.store;
+    this.store = void 0;
+    if (old)
+      void (this.running ?? Promise.resolve()).finally(() => old.close()).catch(() => {
+      });
+  }
+  unload() {
+    this.stopped = true;
+    this.stop();
+  }
+  async conflictFile(path) {
+    if (!this.store || this.busy) throw Error("\u8BF7\u7B49\u5F85\u540C\u6B65\u7ED3\u675F");
+    const item = this.state.conflicts.get(path);
+    if (!item) throw Error("\u51B2\u7A81\u5DF2\u5904\u7406\uFF0C\u8BF7\u5237\u65B0");
+    const id = this.session;
+    const check = () => {
+      if (id !== this.session || this.state.conflicts.get(path) !== item)
+        throw Error("\u51B2\u7A81\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
+      if (this.busy) throw Error("\u8BF7\u7B49\u5F85\u540C\u6B65\u7ED3\u675F");
+    };
+    const store = this.store;
+    const desktop = this.c.engine === "git" ? await this.desktop(this.c, check) : null;
+    const local = localVault(
+      this.app,
+      store,
+      check,
+      desktop ? (path2) => desktop.git.safePath(desktop.root, path2) : async () => {
+      }
+    );
+    const current = await local.read(path);
+    if (!current) throw Error("\u8BF7\u5148\u6062\u590D\u5F85\u786E\u8BA4\u7684\u6587\u4EF6");
+    return { current, item, store, local, check };
+  }
+  async textConflict(path) {
+    const { current, item, store, local, check } = await this.conflictFile(path);
+    if (item.kind !== "markers") throw Error("\u8BF7\u91CD\u65B0\u6253\u5F00\u540C\u6B65\u72B6\u6001");
+    const text = decode(current);
+    const expected = await blobId(current);
+    return {
+      text,
+      save: async (result) => {
+        if (hasMarkers(result)) throw Error("\u8BF7\u6E05\u9664\u5269\u4F59\u7684\u51B2\u7A81\u6807\u8BB0");
+        check();
+        await store.backup(path, current);
+        const next = text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
+        await local.replace(path, expected, encode(next));
+        check();
+        this.state.stamps.delete(path);
+        await this.finishConflict(path);
+      }
+    };
+  }
+  async resolve(path, remove) {
+    const { current, item, store, local, check } = await this.conflictFile(path);
+    if (item.kind === "markers") return;
+    if (item.copy && !await local.read(item.copy))
+      throw Error("\u8BF7\u5148\u6062\u590D\u8FDC\u7AEF\u526F\u672C\uFF0C\u518D\u786E\u8BA4\u4FDD\u7559\u4E24\u4EFD");
+    if (remove) {
+      if (await blobId(current) !== item.local)
+        throw Error("\u539F\u6587\u5DF2\u6709\u65B0\u4FEE\u6539\uFF0C\u8BF7\u5148\u4FDD\u7559\u5E76\u68C0\u67E5");
+      await store.backup(path, current);
+      await local.replace(path, item.local, null);
+    }
+    check();
+    await this.finishConflict(path);
+  }
+  async finishConflict(path) {
+    const item = this.state.conflicts.get(path);
+    if (!item || !this.store) return;
+    if (item.remote) this.state.base.set(path, item.remote);
+    else this.state.base.delete(path);
+    this.state.head = void 0;
+    this.state.conflicts.delete(path);
+    await this.store.save(this.state);
+    this.status = "\u5F85\u540C\u6B65";
+    this.paint();
+    if (!this.policy.offline) this.trigger("manual");
+  }
+  toggleOffline() {
+    this.policy.manual = !this.policy.offline;
+    this.app.saveLocalStorage(
+      "daily-folio-offline-" + this.c.binding,
+      this.policy.manual
+    );
+    if (this.policy.manual) this.currentUI?.cancel();
+    else this.trigger("manual");
+    this.paint();
+  }
+  icon(el) {
+    const name = this.label;
+    const icon = this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" ? "cloud-check" : "cloud-upload";
+    el.empty();
+    (0, import_obsidian10.setIcon)(el, icon);
+    el.setAttribute("aria-label", name);
+    el.title = [name, this.last, this.lastError].filter(Boolean).join(" \xB7 ");
+    el.toggleClass("is-syncing", this.busy);
+    el.toggleClass("has-conflicts", !!this.state.conflicts.size);
+  }
+  paint() {
+    if (this.bar) this.icon(this.bar);
+    for (const leaf of this.app.workspace.getLeavesOfType("daily-folio")) {
+      const el = leaf.view.containerEl.querySelector(".df-sync-icon");
+      if (el) this.icon(el);
+    }
+    this.currentUI?.refresh();
+  }
+  record(message) {
+    this.log.unshift((/* @__PURE__ */ new Date()).toLocaleString() + " \xB7 " + message);
+    this.log.length = Math.min(this.log.length, 30);
+    this.app.saveLocalStorage("daily-folio-log-" + this.c.binding, this.log);
+  }
+  warn(message) {
+    this.status = "\u5F85\u540C\u6B65";
+    if (this.lastError !== message) {
+      new import_obsidian10.Notice(message, 7e3);
+      this.record(message);
+    }
+    this.lastError = message;
+    this.paint();
+  }
+  trigger(why, once = false) {
+    if (why === "manual" && !this.store && this.c.enabled && this.c.binding) {
+      this.start(true);
+      return;
+    }
+    if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
+    if (why !== "manual" && (!this.active || this.awaitingUser)) return;
+    this.awaitingUser = false;
+    if (!this.policy.allow(why)) {
+      if (why === "manual")
+        new import_obsidian10.Notice(
+          this.policy.auth ? "\u8BF7\u91CD\u65B0\u8FDE\u63A5 GitHub" : "GitHub \u9650\u6D41\u4E2D\uFF0C\u7A0D\u540E\u91CD\u8BD5"
+        );
+      return;
+    }
+    if (why === "focus" && Date.now() - this.lastStart < 2e3) return;
+    if (!this.network && !once) {
+      this.status = "\u7B49\u5F85 Wi-Fi";
+      this.paint();
+      if (why === "manual") this.ui.allowNetwork();
+      return;
+    }
+    if (why === "manual") {
+      this.policy.manual = false;
+      this.app.saveLocalStorage("daily-folio-offline-" + this.c.binding, false);
+    }
+    if (window.navigator.onLine === false) {
+      this.seenNetworkLoss = true;
+      this.status = "\u79BB\u7EBF\u4F7F\u7528";
+      this.paint();
+      return;
+    }
+    const id = this.session;
+    this.lastStart = Date.now();
+    this.busy = true;
+    this.progress = "\u68C0\u67E5\u8FDC\u7AEF\u66F4\u65B0";
+    this.paint();
+    const previous = this.running;
+    this.running = (async () => {
+      await previous;
+      if (this.session === id) await this.run(id, why, once);
+    })();
+  }
+  async run(id, why, once) {
+    const { c, state, policy, approval } = this;
+    this.approval = void 0;
+    const store = this.store;
+    const ui = this.ui;
+    const check = () => {
+      if (id !== this.session || policy.manual || ui.cancelled)
+        throw new Paused("\u5DF2\u6682\u505C");
+      if (!once && !this.network) throw new Paused("\u7B49\u5F85 Wi-Fi");
+    };
+    ui.cancelled = false;
+    const keepAwake = () => {
+      if (this.mobile)
+        this.screen.start(this.app.workspace.containerEl.ownerDocument);
+    };
+    let waiting = ["manual", "start", "focus"].includes(why) ? window.setTimeout(() => ui.waiting(), 5e3) : void 0;
+    const dirty = this.changed;
+    this.changed = /* @__PURE__ */ new Set();
+    if (dirty.has("*")) state.stamps.clear();
+    else for (const p of dirty) state.stamps.delete(p);
+    try {
+      keepAwake();
+      const { remote, safe } = await this.connection(c, check);
+      const local = localVault(this.app, store, check, safe);
+      const before = state.conflicts.size;
+      const result = await synchronize({
+        state,
+        quick: why === "focus" && !dirty.size,
+        local,
+        remote,
+        check,
+        device: import_obsidian10.Platform.isIosApp ? "iPhone" : import_obsidian10.Platform.isMacOS ? "MacBook" : this.mobile ? "Mobile" : "Desktop",
+        rules: c.rules,
+        branch: c.branch,
+        daily: (path) => !!this.plugin.catalog.source.key(path),
+        save: () => store.save(state),
+        confirm: async (report, first, current) => {
+          window.clearTimeout(waiting);
+          let strategy;
+          if (first && approval && matches(approval.review, current)) {
+            strategy = approval.strategy;
+          } else {
+            this.screen.stop();
+            strategy = await ui.confirm(report, first, !!approval);
+            check();
+            keepAwake();
+          }
+          check();
+          if (!c.confirmed) {
+            c.confirmed = true;
+            this.persist();
+            this.watch();
+            ui.connected();
+            this.plugin.refresh();
+          }
+          waiting = window.setTimeout(() => ui.waiting(), 5e3);
+          return strategy;
+        },
+        checking: (checked, total) => {
+          this.progress = "\u6838\u5BF9\u672C\u5730\u6587\u4EF6 " + checked + " / " + total;
+          ui.refresh();
+        },
+        progress: (done, total, up, down, path, skipped = 0) => {
+          this.progress = (skipped ? "\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u76F8\u540C\u6587\u4EF6 \xB7 " : "") + "\u5269\u4F59 " + (total - done) + " \u4E2A\u6587\u4EF6" + (path ? " \xB7 " + path : "");
+          this.counts = "\u2191 " + up + "   \u2193 " + down;
+          if (done % 10 === 0 || done === total) ui.refresh();
+        }
+      });
+      check();
+      policy.success();
+      this.lastError = "";
+      this.last = (/* @__PURE__ */ new Date()).toLocaleString();
+      for (const path of this.changed) {
+        check();
+        if ((await this.app.vault.adapter.stat(path))?.type === "folder") {
+          this.changed.delete(path);
+          continue;
+        }
+        const content = await local.read(path);
+        if ((content ? await blobId(content) : void 0) === state.base.get(path))
+          this.changed.delete(path);
+      }
+      this.status = this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
+      if (this.changed.size) this.schedule();
+      if (result.changed || why === "manual")
+        this.record(
+          "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + " \u9879\uFF0C\u51B2\u7A81 " + result.conflicts + " \u9879"
+        );
+      if (state.conflicts.size > before)
+        new import_obsidian10.Notice("\u6709\u6587\u4EF6\u9700\u8981\u5904\u7406\uFF0C\u8BF7\u67E5\u770B\u540C\u6B65\u72B6\u6001");
+    } catch (error) {
+      if (id !== this.session) return;
+      for (const p of dirty) this.changed.add(p);
+      if (error instanceof Paused) {
+        this.awaitingUser = error.message === "\u7B49\u5F85\u786E\u8BA4";
+        this.status = error.message;
+        return;
+      }
+      if (error instanceof Timeout) policy.timeout();
+      else if (!policy.offline) policy.failures = 0;
+      if (error instanceof AuthError) policy.auth = true;
+      if (error instanceof RetryAfter) policy.retryAt = error.until;
+      this.warn(
+        policy.offline ? "\u8FDE\u7EED\u4E24\u6B21\u8D85\u65F6\uFF0C\u5DF2\u79BB\u7EBF\u4F7F\u7528" + (error instanceof Timeout ? " \xB7 " + error.message : "") : error instanceof Error ? error.message : "\u540C\u6B65\u5931\u8D25"
+      );
+    } finally {
+      this.screen.stop();
+      window.clearTimeout(waiting);
+      if (id === this.session) {
+        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, [
+          ...this.changed
+        ]);
+        this.busy = false;
+        ui.endWait();
+        this.paint();
+      }
+    }
+  }
+};
+
 // src/main.ts
-var desktopGit;
-var defaults2 = {
-  sections: defaults,
+var defaults3 = {
+  city: null,
+  sections: [],
   aliases: [],
   folder: "daily",
   dateFormat: defaultDateFormat,
@@ -3009,22 +6440,19 @@ var defaults2 = {
   prompt: "",
   focus: false
 };
-var DailyFolio = class extends import_obsidian8.Plugin {
+var DailyFolio = class extends import_obsidian11.Plugin {
   constructor() {
     super(...arguments);
-    this.opts = { ...defaults2 };
-    this.status = "";
-    this.pending = /* @__PURE__ */ new Map();
-    this.busy = false;
+    this.opts = { ...defaults3 };
+    this.weather = new Weather(weatherRequest);
     this.stopped = false;
     this.writing = /* @__PURE__ */ new Set();
   }
   async onload() {
-    if (false)
-      desktopGit = (await null).createGit(import_obsidian8.Platform);
+    this.sync = new SyncController(this);
     const saved = this.app.loadLocalStorage("daily-folio-settings");
     this.opts = {
-      ...defaults2,
+      ...defaults3,
       ...saved,
       sourceReviewed: saved?.sourceReviewed ?? !!saved
     };
@@ -3032,8 +6460,8 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     try {
       source = new JournalSource(this.opts.folder, this.opts.dateFormat);
     } catch {
-      this.opts.folder = defaults2.folder;
-      this.opts.dateFormat = defaults2.dateFormat;
+      this.opts.folder = defaults3.folder;
+      this.opts.dateFormat = defaults3.dateFormat;
       source = new JournalSource(this.opts.folder, this.opts.dateFormat);
     }
     this.registerView(TYPE, (l) => new Folio(l, this));
@@ -3068,22 +6496,14 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     const vault = this.app.vault;
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return;
-      if (!saved?.sections) {
-        const recent = vault.getMarkdownFiles().map((f) => ({ f, date: source.key(f.path) })).filter(({ date }) => date).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
-        const samples = recent.map(
-          ({ f }) => this.app.metadataCache?.getFileCache?.(f)?.headings?.filter((h) => h.level === 2).map((h) => h.heading) || []
-        );
-        this.opts.sections = inferSections(samples);
-        this.save();
-        this.reset();
-      } else void this.catalog.start();
+      void this.catalog.start();
       for (const event of ["create", "modify", "delete"]) {
         const callback = (f) => this.catalog.change(f.path, event === "delete");
         this.registerEvent(vault.on(event, callback));
       }
       this.registerEvent(
         vault.on("rename", (f, old) => {
-          if (f instanceof import_obsidian8.TFolder) {
+          if (f instanceof import_obsidian11.TFolder) {
             this.reset();
             return;
           }
@@ -3091,20 +6511,20 @@ var DailyFolio = class extends import_obsidian8.Plugin {
           this.catalog.change(f.path);
         })
       );
+      this.sync.start();
       if (this.opts.startup) void this.open();
     });
-    let today = day();
+    let today = day(), lastWeatherSlot = weatherSlot();
     this.registerInterval(
       window.setInterval(() => {
-        if (today !== day()) {
+        const slot = weatherSlot();
+        if (today !== day() || this.opts.city && slot !== lastWeatherSlot) {
+          lastWeatherSlot = slot;
           today = day();
           this.refresh();
         }
       }, 6e4)
     );
-    if (desktopGit && import_obsidian8.Platform.isDesktopApp)
-      this.repo = this.app.loadLocalStorage("daily-folio-repo") ?? void 0;
-    if (this.repo) this.status = "Git \u5DF2\u542F\u7528";
   }
   reset() {
     this.catalog?.close();
@@ -3131,7 +6551,6 @@ var DailyFolio = class extends import_obsidian8.Plugin {
   }
   applySource(source, templatePath) {
     const changed = source.folder !== this.opts.folder || source.format !== this.opts.dateFormat;
-    if (changed && this.repo) this.setRepo();
     this.opts.folder = source.folder;
     this.opts.dateFormat = source.format;
     this.opts.template = templatePath;
@@ -3140,10 +6559,10 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     if (changed) this.reset();
   }
   configureSections() {
-    const m = new import_obsidian8.Modal(this.app);
+    const m = new import_obsidian11.Modal(this.app);
     m.setTitle("\u65E5\u8BB0\u6A21\u677F");
     m.contentEl.createEl("p", {
-      text: "\u6BCF\u884C\u4E00\u4E2A\u4E8C\u7EA7\u6807\u9898\uFF0C\u652F\u6301\u666E\u901A\u6587\u5B57\u3001\u8868\u60C5\u548C [[\u53CC\u94FE]]\u3002\u53EF\u589E\u5220\u6216\u8C03\u6574\u987A\u5E8F\u3002\u4EC5\u5F71\u54CD\u8BC6\u522B\u548C\u65B0\u65E5\u8BB0\uFF0C\u4E0D\u6279\u91CF\u6539\u5199\u65E7\u6587\u4EF6\u3002"
+      text: "\u7559\u7A7A\u76F4\u63A5\u7F16\u8F91\u6B63\u6587\u3002\u6BCF\u884C\u4E00\u4E2A\u4E8C\u7EA7\u6807\u9898\uFF0C\u652F\u6301\u666E\u901A\u6587\u5B57\u3001\u8868\u60C5\u548C [[\u53CC\u94FE]]\u3002\u53EF\u589E\u5220\u6216\u8C03\u6574\u987A\u5E8F\u3002\u4EC5\u5F71\u54CD\u8BC6\u522B\u548C\u65B0\u65E5\u8BB0\uFF0C\u4E0D\u6279\u91CF\u6539\u5199\u65E7\u6587\u4EF6\u3002"
     });
     const input = m.contentEl.createEl("textarea", { cls: "df-config" });
     input.setAttribute("aria-label", "\u65E5\u8BB0\u680F\u76EE");
@@ -3162,7 +6581,10 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     }).createEl("input", {
       type: "text",
       value: this.opts.template,
-      attr: { placeholder: "\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u6A21\u677F", "aria-label": "\u6A21\u677F\u6587\u4EF6" }
+      attr: {
+        placeholder: "\u7559\u7A7A\u4EC5\u4F7F\u7528\u5DF2\u914D\u7F6E\u7684\u680F\u76EE",
+        "aria-label": "\u6A21\u677F\u6587\u4EF6"
+      }
     });
     const save = m.contentEl.createEl("button", {
       text: "\u4FDD\u5B58\u6A21\u677F",
@@ -3179,7 +6601,7 @@ var DailyFolio = class extends import_obsidian8.Plugin {
         this.reset();
         m.close();
       } catch (e) {
-        new import_obsidian8.Notice(String(e));
+        new import_obsidian11.Notice(String(e));
       }
     };
     m.open();
@@ -3204,39 +6626,31 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     await w.revealLeaf(leaf);
     if (leaf.view instanceof Folio) return leaf.view;
   }
-  saved(path, written) {
-    this.catalog.change(path);
-    if (this.repo) {
-      this.pending.set(path, written);
-      this.status = "\u672C\u5730\u5DF2\u5B58 \xB7 \u5F85\u540C\u6B65";
-      this.defer();
-    }
-  }
   async finishTodo(d, todo) {
     const path = this.catalog.paths.get(d);
     const row = this.catalog.rows.get(d);
     const vault = this.app.vault;
     const file = path && vault.getAbstractFileByPath(path);
-    if (!path || !(file instanceof import_obsidian8.TFile) || !row?.todos.includes(todo))
+    if (!path || !(file instanceof import_obsidian11.TFile) || !row?.todos.includes(todo))
       throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
     this.writing.add(path);
     try {
-      const written = await vault.process(file, (raw) => {
+      await vault.process(file, (raw) => {
         if (row !== this.catalog.rows.get(d) || file.path !== path)
           throw Error("\u65E5\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
-        const api = tasksApi(this.app);
-        if (api?.executeToggleTaskDoneCommand)
+        const api2 = tasksApi(this.app);
+        if (api2?.executeToggleTaskDoneCommand)
           return completeTodo(
             raw,
             todo,
-            (line) => api.executeToggleTaskDoneCommand(line, path)
+            (line) => api2.executeToggleTaskDoneCommand(line, path)
           );
         if (/🔁|🏁\s*delete|(?:\[|\()(?:repeat|onCompletion)::/i.test(todo.text))
           throw Error("\u8BF7\u542F\u7528 Tasks \u63D2\u4EF6\u6765\u5904\u7406\u91CD\u590D\u89C4\u5219\u6216\u5B8C\u6210\u540E\u64CD\u4F5C");
         return completeTodo(raw, todo);
       });
-      this.saved(path, written);
+      this.catalog.change(path);
     } finally {
       this.writing.delete(path);
     }
@@ -3251,7 +6665,7 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     const v = this.app.vault;
     if (!valid(d) || folder !== this.opts.folder)
       throw Error("\u65E5\u8BB0\u76EE\u5F55\u6216\u65E5\u671F\u5DF2\u53D8\u5316");
-    if (image && (!imagePath(image) || !(v.getAbstractFileByPath(image) instanceof import_obsidian8.TFile)))
+    if (image && (!imagePath(image) || !(v.getAbstractFileByPath(image) instanceof import_obsidian11.TFile)))
       throw Error("\u627E\u4E0D\u5230\u5E93\u5185\u56FE\u7247");
     const path = this.path(d);
     if (expectedPath !== void 0 && expectedPath !== path)
@@ -3265,14 +6679,14 @@ var DailyFolio = class extends import_obsidian8.Plugin {
         this.refresh();
         return;
       }
-      if (!(file instanceof import_obsidian8.TFile) || base === null)
+      if (!(file instanceof import_obsidian11.TFile) || base === null)
         throw Error("\u6587\u4EF6\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9");
-      const written = await v.process(file, (raw) => {
+      await v.process(file, (raw) => {
         if (this.path(d) !== path || raw !== base)
           throw Error("\u65E5\u8BB0\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5C01\u9762");
         return withCover(raw, image);
       });
-      this.saved(path, written);
+      this.catalog.change(path);
     } finally {
       this.writing.delete(path);
     }
@@ -3281,9 +6695,9 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     if (!valid(d) || !text.trim() || folder !== this.opts.folder)
       throw Error("\u8BF7\u68C0\u67E5\u65E5\u671F\u3001\u76EE\u5F55\u548C\u5185\u5BB9");
     const path = this.path(d);
-    const { sections, template: templatePath } = this.opts;
+    const { sections: sections2, template: templatePath } = this.opts;
     const check = () => {
-      if (this.stopped || this.path(d) !== path || expectedPath !== void 0 && expectedPath !== path || sections !== this.opts.sections || templatePath !== this.opts.template)
+      if (this.stopped || this.path(d) !== path || expectedPath !== void 0 && expectedPath !== path || sections2 !== this.opts.sections || templatePath !== this.opts.template)
         throw Error("\u65E5\u8BB0\u6765\u6E90\u6216\u6A21\u677F\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
     };
     check();
@@ -3293,24 +6707,24 @@ var DailyFolio = class extends import_obsidian8.Plugin {
       const v = this.app.vault;
       const f = v.getAbstractFileByPath(path);
       let written = "";
-      if (f instanceof import_obsidian8.TFile) {
+      if (f instanceof import_obsidian11.TFile) {
         await v.process(f, (raw) => {
           check();
           if (raw !== base)
             throw Error("\u539F\u6587\u5DF2\u53D8\u5316\u3002\u8349\u7A3F\u5DF2\u4FDD\u7559\uFF0C\u8BF7\u5148\u6838\u5BF9\u539F\u6587\u518D\u91CD\u65B0\u6253\u5F00\u8349\u7A3F\u3002");
-          return written = replace2 ? replacePart(raw, i, text, sections) : append(raw, i, text, sections);
+          return written = replace2 ? replacePart(raw, i, text, sections2) : append(raw, i, text, sections2);
         });
       } else {
         if (f || base !== null) throw Error("\u6587\u4EF6\u72B6\u6001\u5DF2\u6539\u53D8\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
-        let raw = builtinFor(sections);
+        let raw = builtinFor(sections2);
         if (templatePath) {
           const t = v.getAbstractFileByPath(templatePath);
-          if (!(t instanceof import_obsidian8.TFile) || t.extension !== "md")
+          if (!(t instanceof import_obsidian11.TFile) || t.extension !== "md")
             throw Error("\u672A\u627E\u5230\u6A21\u677F");
           raw = await v.read(t);
         }
         check();
-        written = append(template(raw, d), i, text, sections);
+        written = append(template(raw, d), i, text, sections2);
         const cover = this.draftCover(d);
         if (cover) written = withCover(written, cover);
         let parent = "";
@@ -3320,7 +6734,7 @@ var DailyFolio = class extends import_obsidian8.Plugin {
           try {
             await v.createFolder(parent);
           } catch (error) {
-            if (!(v.getAbstractFileByPath(parent) instanceof import_obsidian8.TFolder))
+            if (!(v.getAbstractFileByPath(parent) instanceof import_obsidian11.TFolder))
               throw error;
           }
           check();
@@ -3328,54 +6742,9 @@ var DailyFolio = class extends import_obsidian8.Plugin {
         await v.create(path, written);
         if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
-      this.saved(path, written);
+      this.catalog.change(path);
     } finally {
       this.writing.delete(path);
-    }
-  }
-  get root() {
-    const a = this.app.vault.adapter;
-    return a instanceof import_obsidian8.FileSystemAdapter ? a.getBasePath() : "";
-  }
-  get managed() {
-    return !!this.repo;
-  }
-  setRepo(r) {
-    this.repo = r;
-    this.pending.clear();
-    window.clearTimeout(this.schedule);
-    this.app.saveLocalStorage("daily-folio-repo", r || null);
-    this.status = r ? "Git \u5DF2\u542F\u7528" : "";
-    this.refresh();
-  }
-  defer() {
-    window.clearTimeout(this.schedule);
-    this.schedule = window.setTimeout(() => void this.flush(), 6e4);
-  }
-  async flush() {
-    if (!desktopGit || this.busy || !this.repo || this.stopped) return;
-    this.busy = true;
-    const r = this.repo, files = new Map(this.pending);
-    try {
-      this.status = "\u68C0\u67E5 Git\u2026";
-      this.refresh();
-      await desktopGit.sync(
-        this.root,
-        r,
-        files,
-        () => this.repo === r && !this.stopped
-      );
-      if (r !== this.repo) return;
-      for (const [path, raw] of files)
-        if (this.pending.get(path) === raw) this.pending.delete(path);
-      this.status = this.pending.size ? "\u5F85\u540C\u6B65" : "Git \u5DF2\u68C0\u67E5";
-      if (this.pending.size) this.defer();
-    } catch (e) {
-      this.status = "\u540C\u6B65\u6682\u505C";
-      new import_obsidian8.Notice(String(e), 9e3);
-    } finally {
-      this.busy = false;
-      this.refresh();
     }
   }
   onunload() {
@@ -3383,10 +6752,10 @@ var DailyFolio = class extends import_obsidian8.Plugin {
     this.sourceModal?.close();
     this.catalog.close();
     window.clearTimeout(this.redraw);
-    window.clearTimeout(this.schedule);
+    this.sync.unload();
   }
 };
-var Settings = class extends import_obsidian8.PluginSettingTab {
+var Settings = class extends import_obsidian11.PluginSettingTab {
   constructor(app, p) {
     super(app, p);
     this.p = p;
@@ -3396,9 +6765,9 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
     const c = this.containerEl;
     c.empty();
     for (const group of this.getSettingDefinitions()) {
-      new import_obsidian8.Setting(c).setName(group.heading).setHeading();
+      new import_obsidian11.Setting(c).setName(group.heading).setHeading();
       for (const row of group.items) {
-        const setting = new import_obsidian8.Setting(c).setName(row.name);
+        const setting = new import_obsidian11.Setting(c).setName(row.name);
         if (row.desc) setting.setDesc(row.desc);
         row.render(setting);
       }
@@ -3406,13 +6775,14 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
   }
   getSettingDefinitions() {
     const p = this.p;
-    const journal = [];
+    const mobile = p.sync.mobile;
+    const journal2 = [];
     const groups = [
-      { type: "group", heading: "\u65E5\u8BB0\u4E0E\u5916\u89C2", items: journal }
+      { type: "group", heading: "\u65E5\u8BB0\u4E0E\u5916\u89C2", items: journal2 }
     ];
-    journal.push({
+    journal2.push({
       name: "\u542F\u52A8\u65F6\u6253\u5F00\u62FE\u65E5",
-      desc: "\u53EA\u6253\u5F00\u89C6\u56FE\uFF0C\u4E0D\u521B\u5EFA\u6587\u4EF6",
+      desc: mobile ? "" : "\u53EA\u6253\u5F00\u89C6\u56FE\uFF0C\u4E0D\u521B\u5EFA\u6587\u4EF6",
       render: (setting) => {
         setting.addToggle(
           (t) => t.setValue(p.opts.startup).onChange((v) => {
@@ -3422,9 +6792,9 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
         );
       }
     });
-    journal.push({
+    journal2.push({
       name: "\u4F7F\u7528\u539F\u751F\u7F16\u8F91\u5668",
-      desc: "\u70B9\u5DF2\u6709\u65E5\u8BB0\u7684\u680F\u76EE\u65F6\uFF0C\u5728 Obsidian \u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u539F\u6587\u3002\u672A\u521B\u5EFA\u7684\u65E5\u8BB0\u3001\u7F3A\u5C11\u7684\u680F\u76EE\u548C\u672C\u673A\u8349\u7A3F\u4ECD\u5728\u62FE\u65E5\u5185\u7F16\u8F91\u3002",
+      desc: mobile ? "\u5728 Obsidian \u4E2D\u7F16\u8F91\u5DF2\u6709\u65E5\u8BB0" : "\u70B9\u5DF2\u6709\u65E5\u8BB0\u7684\u680F\u76EE\u65F6\uFF0C\u5728 Obsidian \u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u539F\u6587\u3002\u672A\u521B\u5EFA\u7684\u65E5\u8BB0\u3001\u7F3A\u5C11\u7684\u680F\u76EE\u548C\u672C\u673A\u8349\u7A3F\u4ECD\u5728\u62FE\u65E5\u5185\u7F16\u8F91\u3002",
       render: (setting) => {
         setting.addToggle(
           (t) => t.setValue(p.opts.nativeEditor).onChange((v) => {
@@ -3434,7 +6804,7 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
         );
       }
     });
-    journal.push({
+    journal2.push({
       name: "\u4E3B\u9898",
       desc: "",
       render: (setting) => {
@@ -3446,40 +6816,42 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
         );
       }
     });
-    journal.push({
+    journal2.push({
       name: "\u65E5\u8BB0\u6A21\u677F",
-      desc: "\u7BA1\u7406\u6807\u9898\u3001\u987A\u5E8F\u4E0E\u65B0\u65E5\u8BB0\u6A21\u677F",
+      desc: mobile ? "" : "\u7BA1\u7406\u6807\u9898\u3001\u987A\u5E8F\u4E0E\u65B0\u65E5\u8BB0\u6A21\u677F",
       render: (setting) => {
         setting.addButton(
-          (b) => b.setButtonText("\u7F16\u8F91\u6A21\u677F").onClick(() => p.configureSections())
+          (b) => b.setButtonText(mobile ? "\u7F16\u8F91" : "\u7F16\u8F91\u6A21\u677F").onClick(() => p.configureSections())
         );
       }
     });
-    journal.push({
+    journal2.push({
       name: "\u65E5\u8BB0\u6765\u6E90",
-      desc: "\u9884\u89C8\u5339\u914D\u7684\u65E5\u8BB0\uFF0C\u8BBE\u7F6E\u76EE\u5F55\u548C\u65E5\u671F\u683C\u5F0F",
+      desc: mobile ? "" : "\u9884\u89C8\u5339\u914D\u7684\u65E5\u8BB0\uFF0C\u8BBE\u7F6E\u76EE\u5F55\u548C\u65E5\u671F\u683C\u5F0F",
       render: (setting) => {
         setting.addButton(
-          (b) => b.setButtonText("\u9884\u89C8\u4E0E\u8BBE\u7F6E").onClick(() => p.configureSource())
+          (b) => b.setButtonText(mobile ? "\u8BBE\u7F6E" : "\u9884\u89C8\u4E0E\u8BBE\u7F6E").onClick(() => p.configureSource())
         );
       }
     });
-    journal.push({
-      name: "\u6A21\u677F\u6587\u4EF6",
-      desc: "\u7559\u7A7A\u4F7F\u7528\u5185\u7F6E\u6A21\u677F\u3002\u652F\u6301\u9759\u6001 Markdown \u548C {{date}}\uFF0C\u4E0D\u6267\u884C Templater \u811A\u672C\u3002",
-      render: (setting) => {
-        setting.addText(
-          (t) => t.setPlaceholder("templates/journal.md").setValue(p.opts.template).onChange((v) => {
-            p.opts.template = v.trim();
-            p.save();
-          })
-        );
-      }
-    });
-    journal.push({
+    if (!mobile)
+      journal2.push({
+        name: "\u6A21\u677F\u6587\u4EF6",
+        desc: "\u672A\u8BBE\u7F6E\u6A21\u677F\u548C\u680F\u76EE\u65F6\u53EA\u5199\u5165\u6B63\u6587\u3002\u652F\u6301\u9759\u6001 Markdown \u548C {{date}}\uFF0C\u4E0D\u6267\u884C Templater \u811A\u672C\u3002",
+        render: (setting) => {
+          setting.addText(
+            (t) => t.setPlaceholder("templates/journal.md").setValue(p.opts.template).onChange((v) => {
+              p.opts.template = v.trim();
+              p.save();
+            })
+          );
+        }
+      });
+    journal2.push({
       name: "\u5199\u4F5C\u63D0\u793A",
-      desc: "\u4EC5\u5728\u5199\u4F5C\u65F6\u663E\u793A",
+      desc: mobile ? "" : "\u4EC5\u5728\u5199\u4F5C\u65F6\u663E\u793A",
       render: (setting) => {
+        setting.settingEl.addClass("df-prompt-setting");
         setting.addText(
           (t) => t.setValue(p.opts.prompt).onChange((v) => {
             p.opts.prompt = v;
@@ -3488,79 +6860,29 @@ var Settings = class extends import_obsidian8.PluginSettingTab {
         );
       }
     });
-    if (!desktopGit || !import_obsidian8.Platform.isDesktopApp || !p.root) return groups;
-    const { git, identity } = desktopGit;
-    const repo = [];
-    groups.push({ type: "group", heading: "Git \xB7 \u5F53\u524D\u8BBE\u5907", items: repo });
-    repo.push({
-      name: "\u68C0\u67E5\u672C\u5730\u72B6\u6001",
-      desc: "\u4E0D\u8054\u7F51\uFF0C\u4E0D\u4FEE\u6539\u4ED3\u5E93",
+    journal2.push({
+      name: "\u5929\u6C14",
+      desc: mobile ? "" : "\u65E5\u8BB0\u4E2D\u5DF2\u6709\u7684 weather \u4F1A\u76F4\u63A5\u663E\u793A\u3002\u9009\u62E9\u57CE\u5E02\u540E\u53EF\u67E5\u770B\u5B9E\u65F6\u5929\u6C14\u3002",
       render: (setting) => {
-        setting.addButton(
-          (b) => b.setButtonText("\u68C0\u67E5").onClick(async () => {
-            try {
-              new import_obsidian8.Notice(
-                (await git(p.root, "status", "--short", "--branch")).slice(
-                  0,
-                  400
-                ),
-                8e3
-              );
-            } catch (e) {
-              new import_obsidian8.Notice(String(e));
-            }
-          })
-        );
-      }
-    });
-    repo.push({
-      name: "\u81EA\u52A8\u63D0\u4EA4\u548C\u63A8\u9001",
-      desc: "\u4EC5\u7528\u4E8E\u5DF2\u914D\u7F6E\u4E0A\u6E38\u7684\u79C1\u6709\u65E5\u8BB0\u5E93\u3002\u786E\u8BA4\u8FDC\u7AEF\u8BBF\u95EE\u6743\u9650\uFF0C\u5E76\u5173\u95ED\u5176\u4ED6\u81EA\u52A8\u540C\u6B65\u5DE5\u5177\u3002\u4FDD\u5B58 60 \u79D2\u540E\u5C1D\u8BD5\u63A8\u9001\uFF0C\u9000\u51FA\u5E94\u7528\u4F1A\u53D6\u6D88\u5F85\u6267\u884C\u4EFB\u52A1\u3002",
-      render: (setting) => {
-        const status = setting.descEl.createDiv();
-        const retry = setting.controlEl.createEl("button", {
-          text: "\u7ACB\u5373\u68C0\u67E5\u5E76\u91CD\u8BD5"
-        });
         setting.addButton((b) => {
-          const refresh = () => {
-            b.setButtonText(p.managed ? "\u5173\u95ED" : "\u68C0\u67E5\u4E0A\u6E38");
-            status.setText(p.managed ? p.status : "");
-            retry.hidden = !p.managed;
-          };
-          refresh();
-          retry.onclick = () => {
-            void p.flush().finally(refresh);
-          };
-          b.onClick(async () => {
-            if (p.managed) {
-              p.setRepo();
-              refresh();
-              return;
-            }
-            try {
-              const repo2 = await identity(p.root);
-              if (repo2.url.includes("://") && repo2.url.split("://")[1].split("/")[0].includes("@"))
-                throw Error("\u8BF7\u4F7F\u7528\u4E0D\u542B\u51ED\u636E\u7684\u4ED3\u5E93\u5730\u5740");
-              const m = new import_obsidian8.Modal(this.app);
-              m.setTitle("\u5141\u8BB8\u5C06\u65E5\u8BB0\u63A8\u9001\u81F3\u6B64\u8FDC\u7AEF\uFF1F");
-              m.contentEl.createEl("p", {
-                text: repo2.url + " \xB7 " + repo2.branch
-              });
-              m.contentEl.createEl("p", {
-                text: "\u4EC5\u63A8\u9001\u62FE\u65E5\u5199\u5165\u7684\u65E5\u671F\u6587\u4EF6\uFF0C\u5305\u542B\u5B8C\u6574\u6B63\u6587\u3002\u4E0D\u4F1A\u81EA\u52A8\u62C9\u53D6\u6216\u5408\u5E76\u3002"
-              });
-              m.contentEl.createEl("button", { text: "\u5141\u8BB8\u81EA\u52A8\u63A8\u9001" }).onclick = () => {
-                p.setRepo(repo2);
-                m.close();
-                refresh();
-              };
-              m.open();
-            } catch (e) {
-              new import_obsidian8.Notice(String(e));
-            }
+          const update = () => b.setButtonText(p.opts.city?.name || "\u9009\u62E9\u57CE\u5E02");
+          update();
+          b.onClick(() => {
+            weatherSettings(p, update);
           });
         });
       }
+    });
+    groups.push({
+      type: "group",
+      heading: "GitHub \u540C\u6B65",
+      items: [
+        {
+          name: "\u542F\u7528 GitHub \u540C\u6B65",
+          desc: mobile ? "\u786E\u8BA4\u914D\u7F6E\u540E\u540C\u6B65\u6574\u4E2A\u7B14\u8BB0\u5E93" : "\u4F7F\u7528\u81EA\u5DF1\u7684\u4ED3\u5E93\u540C\u6B65\u6574\u4E2A\u7B14\u8BB0\u5E93\uFF0C\u5B8C\u6210\u914D\u7F6E\u5E76\u786E\u8BA4\u540E\u751F\u6548",
+          render: (setting) => p.sync.renderSetting(setting)
+        }
+      ]
     });
     return groups;
   }

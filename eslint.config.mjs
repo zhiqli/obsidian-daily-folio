@@ -10,6 +10,12 @@ export default defineConfig([
   ]),
   ...obsidianmd.configs.recommended,
   {
+    files: ["build.mjs"],
+    languageOptions: { globals: { process: "readonly" } },
+    // Build script runs under Node only, outside the plugin.
+    rules: { "obsidianmd/no-nodejs-modules": "off" },
+  },
+  {
     files: ["src/**/*.ts"],
     languageOptions: { parserOptions: { projectService: true } },
   },

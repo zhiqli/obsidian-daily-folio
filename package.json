@@ -1,21 +1,22 @@
 {
   "name": "daily-folio",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "private": true,
   "scripts": {
     "lint": "eslint . --max-warnings=0 && tsc --noEmit -p tsconfig.minimum.json",
-    "build": "tsc --noEmit && esbuild src/main.ts --bundle --platform=browser --external:obsidian --target=es2020 --format=cjs --define:COMMUNITY_BUILD=true --outfile=main.js",
+    "build": "tsc --noEmit && node build.mjs",
     "test": "npm run build && node --import tsx --test test/*.test.*",
     "pack:plugin": "npm run build:desktop && cp styles.css dist/daily-folio/ && node -e 'require(\"fs\").writeFileSync(\"dist/daily-folio/manifest.json\",JSON.stringify({...require(\"./manifest.json\"),isDesktopOnly:true},null,2))' && cd dist && zip -q -r daily-folio.zip daily-folio",
     "pack:community": "npm run build && mkdir -p dist/community/daily-folio && cp main.js manifest.json styles.css dist/community/daily-folio/ && cd dist/community && zip -q -r daily-folio.zip daily-folio",
-    "build:desktop": "tsc --noEmit && esbuild src/main.ts --bundle --external:obsidian --external:node:* --platform=node --target=es2020 --format=cjs --outfile=dist/daily-folio/main.js"
+    "build:desktop": "tsc --noEmit && node build.mjs --desktop"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "eslint-plugin-obsidianmd": "^0.6.0",
+    "fake-indexeddb": "6.2.9",
     "jsdom": "^26.1.0",
     "obsidian": "^1.16.0",
     "obsidian-min": "npm:obsidian@1.8.7",
@@ -23,5 +24,9 @@
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.76.0"
+  },
+  "dependencies": {
+    "ignore": "5.3.2",
+    "node-diff3": "3.2.1"
   }
 }

@@ -21,7 +21,11 @@ export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
       .createEl("input", { type: "text", value, attr: { placeholder } });
   const folder = input("日记目录", opts.folder, "留空表示库根目录");
   const format = input("日期格式", opts.dateFormat, "YYYY/YYYY-MM-DD");
-  const templatePath = input("模板文件", opts.template, "留空使用内置模板");
+  const templatePath = input(
+    "模板文件",
+    opts.template,
+    "留空仅使用已配置的栏目",
+  );
 
   const actions = panel.createDiv({ cls: "df-source-actions" });
   const read = actions.createEl("button", {
@@ -71,7 +75,9 @@ export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
       let path = templatePath.value.trim();
       templateInfo.textContent = path
         ? "正在检查模板…"
-        : "模板 · 使用拾日内置模板";
+        : opts.sections.length
+          ? "模板 · 使用已配置的栏目"
+          : "模板 · 仅正文";
       let status = templateInfo.textContent;
       if (path) {
         const file =
@@ -92,13 +98,6 @@ export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
       if (closed || revision !== id) return;
       templateInfo.textContent = status;
       selection = { source, templatePath: path };
-      if (
-        plugin.managed &&
-        (source.folder !== opts.folder || source.format !== opts.dateFormat)
-      )
-        templateInfo.createEl("small", {
-          text: " · 切换日记来源后需重新启用拾日 Git 同步",
-        });
       apply.disabled = false;
     } catch (error) {
       if (closed || revision !== id) return;

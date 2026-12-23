@@ -9,6 +9,7 @@ import {
   TFile,
   Modal,
   Notice,
+  Platform,
 } from "obsidian";
 import {
   clipboardImage,
@@ -18,6 +19,8 @@ import {
   saveImage,
 } from "./images";
 import { coverOf, imagePath } from "./covers";
+import { savedWeather, weatherSlot } from "./weather";
+import { weatherSettings } from "./weather-ui";
 import { pendingTasks } from "./deadlines";
 import { JournalSearch } from "./journal-search";
 import { openTodoComposer } from "./todo";
@@ -85,6 +88,7 @@ export class Folio extends ItemView {
   private todoModal?: Modal;
   private historyModal?: Modal;
   private historyReader?: Modal;
+  private memory?: { key: string; el: HTMLElement; owner: Component };
   private side!: HTMLElement;
   private scroll!: HTMLElement;
   private canvas!: HTMLElement;
@@ -161,6 +165,8 @@ export class Folio extends ItemView {
     this.searchModal?.close();
     this.calendarModal?.close();
     this.todoModal?.close();
+    this.memory?.owner.unload();
+    this.memory = undefined;
     this.historyReader?.close();
     this.historyModal?.close();
     this.contentEl.onclick = null;
@@ -219,6 +225,16 @@ export class Folio extends ItemView {
       button(actions, "历史上的今天", () => this.history(day()), "history");
     }
     button(actions, "今天", () => this.go(day()));
+    if (this.p.sync.active) {
+      const icon = button(
+        actions,
+        "同步状态",
+        () => this.p.sync.ui.panel(),
+        "cloud",
+        "df-sync-icon",
+      );
+      this.p.sync.icon(icon);
+    }
     button(actions, "搜索", () => this.search(), "search");
     button(
       actions,
@@ -360,7 +376,11 @@ export class Folio extends ItemView {
   private stats() {
     const a = this.side;
     a.empty();
-    if (this.mode !== 3 && (this.compact || this.p.opts.focus)) return;
+    if (this.mode !== 3 && (this.compact || this.p.opts.focus)) {
+      this.memory?.owner.unload();
+      this.memory = undefined;
+      return;
+    }
     const { rows, paths } = this.p.catalog;
     const m = this.selected.slice(0, 7),
       today = day();
@@ -384,7 +404,30 @@ export class Folio extends ItemView {
       e.createEl("small", { text: String(l) });
     });
     this.heatmap(card, today);
+    this.memories(a);
+    this.todos(a, today);
+    if (rows.size !== paths.size)
+      a.createEl("small", { text: "已索引 " + rows.size + " / " + paths.size });
+  }
+  private memories(a: HTMLElement) {
+    const earlier = this.earlier(this.selected);
+    const { rows, paths } = this.p.catalog;
+    const key = JSON.stringify([
+      this.selected,
+      this.config,
+      !!this.written.length,
+      earlier.length,
+      earlier.slice(0, 3).map((k) => [k, paths.get(k), rows.get(k)?.stamp]),
+    ]);
+    if (this.memory?.key === key) {
+      a.appendChild(this.memory.el);
+      return;
+    }
+    this.memory?.owner.unload();
+    const owner = new Component();
+    owner.load();
     const memory = a.createDiv({ cls: "df-card df-years" });
+    this.memory = { key, owner, el: memory };
     button(
       memory,
       "历史上的今天",
@@ -403,18 +446,13 @@ export class Folio extends ItemView {
         "shuffle",
         "label df-random",
       );
-    const earlier = this.earlier(this.selected);
-    this.years(memory, earlier.slice(0, 3));
+    this.years(memory, earlier.slice(0, 3), owner);
     if (!earlier.length || earlier.length > 3)
       button(
         memory,
         earlier.length ? "查看全部往年记录" : "看看往年这一周",
         () => this.history(this.selected, !earlier.length),
       );
-    this.todos(a, today);
-    if (rows.size !== paths.size)
-      a.createEl("small", { text: "已索引 " + rows.size + " / " + paths.size });
-    if (this.p.status) a.createEl("small", { text: this.p.status });
   }
   private heatmap(card: HTMLElement, today: string) {
     const days = heatWindow(today, this.selected);
@@ -606,7 +644,7 @@ export class Folio extends ItemView {
           day() !== d
         )
           throw Error("日期或栏目已变化，请重新打开");
-        if (!sections[i]) throw Error("请选择写入栏目");
+        if (sections.length && !sections[i]) throw Error("请选择写入栏目");
         const file = this.app.vault.getAbstractFileByPath(path);
         const base =
           file instanceof TFile ? await this.app.vault.read(file) : null;
@@ -634,6 +672,7 @@ export class Folio extends ItemView {
     d: string;
     el: HTMLElement;
     area: HTMLTextAreaElement;
+    detach?: () => void;
   };
   private pendingEdit = 0;
   private popup?: HTMLElement;
@@ -780,7 +819,12 @@ export class Folio extends ItemView {
       if (this.source === anchor && !this.popup) this.closeHover();
     };
   }
-  private years(host: HTMLElement, dates: string[], exit?: () => void) {
+  private years(
+    host: HTMLElement,
+    dates: string[],
+    owner: Component,
+    exit?: () => void,
+  ) {
     const catalog = this.p.catalog;
     for (const k of dates) {
       const path = catalog.paths.get(k);
@@ -819,12 +863,24 @@ export class Folio extends ItemView {
             )
               return;
             if (!row) addCover(coverOf(raw));
-            const excerpt = monthExcerpt(raw, this.p.opts.sections)
-              .join(" · ")
-              .slice(0, 150);
+            const weather = savedWeather(raw);
+            if (weather)
+              b.after(
+                card.createEl("small", {
+                  cls: "df-weather-saved",
+                  text: weather,
+                }),
+              );
+            const lines = monthExcerpt(raw, this.p.opts.sections, true);
+            let excerpt = lines[0];
+            for (const line of lines.slice(1)) {
+              if (excerpt.length >= 150) break;
+              excerpt += "  \n" + line;
+            }
             if (excerpt !== "暂无正文") {
-              card.createEl("p", { cls: "df-history-excerpt", text: excerpt });
+              const preview = card.createDiv({ cls: "df-history-excerpt" });
               card.appendChild(actions);
+              return this.markdown(preview, excerpt, file.path, owner);
             }
           })
           .catch(() => {});
@@ -897,20 +953,25 @@ export class Folio extends ItemView {
     const same = button(controls, "往年同日", () => render(false));
     const week = button(controls, "往年这一周", () => render(true));
     const cards = panel.createDiv({ cls: "df-history-list" });
+    let owner: Component;
     const render = (range: boolean) => {
       this.closeHover();
       same.setAttribute("aria-pressed", String(!range));
       week.setAttribute("aria-pressed", String(range));
+      owner?.unload();
+      owner = new Component();
+      owner.load();
       cards.empty();
       const dates = this.earlier(d, range);
       if (!dates.length)
         cards.createEl("p", {
           text: range ? "往年前后三天都没有记录" : "这一天还没有往年记录",
         });
-      this.years(cards, dates, () => m.close());
+      this.years(cards, dates, owner, () => m.close());
     };
     m.onClose = () => {
       this.closeHover();
+      owner?.unload();
       this.historyModal = undefined;
     };
     m.open();
@@ -921,13 +982,46 @@ export class Folio extends ItemView {
   }
   writeToday() {
     this.go(day());
-    void this.edit(day(), this.p.opts.sections.length - 1);
+    void this.edit(day(), Math.max(0, this.p.opts.sections.length - 1));
   }
   private endEdit() {
     ++this.pendingEdit;
+    this.active?.detach?.();
     this.active?.el.remove();
     this.active = undefined;
     this.buffered = true;
+  }
+  private fitPhoneEditor(el: HTMLElement, area: HTMLTextAreaElement) {
+    const host = this.contentEl;
+    const viewport = host.ownerDocument.defaultView?.visualViewport;
+    const fit = () => {
+      if (viewport) {
+        const rect = host.getBoundingClientRect();
+        const top = Math.max(0, viewport.offsetTop - rect.top);
+        const bottom = Math.max(
+          0,
+          rect.bottom - viewport.offsetTop - viewport.height,
+        );
+        el.setCssProps({
+          "--df-edit-top": top + "px",
+          "--df-edit-bottom": bottom + "px",
+        });
+      }
+      if (area.selectionStart === area.value.length)
+        area.scrollTop = area.scrollHeight;
+    };
+    host.addClass("df-writing");
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(host);
+    viewport?.addEventListener("resize", fit);
+    viewport?.addEventListener("scroll", fit);
+    return () => {
+      host.toggleClass("df-writing", false);
+      observer.disconnect();
+      viewport?.removeEventListener("resize", fit);
+      viewport?.removeEventListener("scroll", fit);
+    };
   }
   private async edit(d: string, i: number) {
     if (this.active?.d === d) {
@@ -1011,7 +1105,10 @@ export class Folio extends ItemView {
         return;
       }
 
-      const el = this.canvas.createDiv({ cls: "df-entry df-edit" });
+      const phone = this.phone || Platform.isMobile;
+      const el = phone
+        ? this.contentEl.createDiv({ cls: "df-edit df-edit-phone" })
+        : this.canvas.createDiv({ cls: "df-entry df-edit" });
       const head = el.createDiv({ cls: "df-head" });
       head.createEl("b", {
         text: d + " · " + (i === names.length ? "正文" : label(names[i])),
@@ -1026,15 +1123,14 @@ export class Folio extends ItemView {
       area.style.tabSize = String(indent.width);
       const footer = el.createDiv({ cls: "df-editor-footer" });
       const hint = footer.createEl("small", {
-        text: this.phone
-          ? "点保存写入日记，取消会丢弃草稿"
-          : "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
+        text: phone ? "" : "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
       });
       const conflict = saved && saved.initial !== initial;
       area.value = saved?.text ?? initial;
       if (conflict)
         hint.textContent = "原文已变化，旧草稿仅供复制。丢弃草稿后重新编辑。";
       else if (saved) hint.textContent = "已恢复本机草稿";
+      if (phone && hint.textContent) head.after(hint);
       this.active = { config, d, el, area };
       const finish = () => {
         if (this.active?.el === el) {
@@ -1079,7 +1175,7 @@ export class Folio extends ItemView {
         }
       };
       const upload = button(
-        head,
+        phone ? footer : head,
         "插入图片",
         filePicker(el, (file) => void insert(file)),
         "image-plus",
@@ -1129,7 +1225,7 @@ export class Folio extends ItemView {
       const links = wikiSuggest(this.app, area, path, remember);
       const markdown = markdownInput(area, indent, history, links.close);
       let composing = false;
-      if (this.phone && !conflict) {
+      if (phone && !conflict) {
         for (const back of [true, false]) {
           const control = button(
             footer,
@@ -1143,6 +1239,11 @@ export class Folio extends ItemView {
           );
           control.onpointerdown = (event) => event.preventDefault();
         }
+      }
+      if (phone) {
+        footer.createDiv({ cls: "df-spacer" });
+        footer.append(save);
+        save.onpointerdown = (event) => event.preventDefault();
       }
       area.addEventListener("beforeinput", (event) => {
         if (!composing) markdown.beforeinput(event);
@@ -1187,10 +1288,11 @@ export class Folio extends ItemView {
         }
         markdown.keydown(e);
       };
+      area.setSelectionRange(area.value.length, area.value.length);
+      if (phone) this.active.detach = this.fitPhoneEditor(el, area);
       this.paint();
       area.focus({ preventScroll: true });
-      area.setSelectionRange(area.value.length, area.value.length);
-      el.scrollIntoView({ block: "nearest" });
+      if (!phone) el.scrollIntoView({ block: "nearest" });
     } catch (e) {
       new Notice(String(e));
     }
@@ -1221,7 +1323,7 @@ export class Folio extends ItemView {
       const d = this.data[i];
       const height = this.mode
         ? this.size
-        : this.active?.d === d
+        : this.active?.d === d && !this.active.detach
           ? 400
           : this.cells.get(d) || this.size;
       offsets.push(offsets[offsets.length - 1] + height);
@@ -1355,7 +1457,7 @@ export class Folio extends ItemView {
       this.rebuild();
       this.restore(anchor);
     }
-    if (this.active) {
+    if (this.active && !this.active.detach) {
       const j = this.data.indexOf(this.active.d);
       this.active.el.style.top = this.offsets[j] + "px";
     }
@@ -1388,6 +1490,9 @@ export class Folio extends ItemView {
         summary?.cover ??
           (!this.p.catalog.paths.has(d) ? this.p.draftCover(d) : ""),
         this.lastDay,
+        d === this.lastDay && this.p.opts.city
+          ? JSON.stringify([this.p.opts.city, weatherSlot()])
+          : "",
       ].join("/");
       let card = this.cards.get(d);
       if (!card || card.signature !== signature) {
@@ -1552,6 +1657,46 @@ export class Folio extends ItemView {
     modal.open();
     input.focus();
   }
+  private showWeather(line: HTMLElement, d: string, raw: string) {
+    const saved = savedWeather(raw);
+    if (d !== day()) {
+      if (saved)
+        line.createEl("small", { cls: "df-weather-saved", text: saved });
+      return;
+    }
+    const city = this.p.opts.city;
+    const chip = button(
+      line,
+      "天气",
+      () => {
+        weatherSettings(this.p);
+      },
+      "cloud-sun",
+      "df-weather",
+    );
+    if (!city && !saved) return;
+    chip.addClass("has-reading");
+    const label = chip.createSpan({ text: saved || city?.name });
+    chip.title = saved || "正在获取天气";
+    if (!city) return;
+    void this.p.weather
+      .current(city)
+      .then((now) => {
+        if (!chip.isConnected) return;
+        const value = [city.name, now.label, now.temperature + "°C"]
+          .filter(Boolean)
+          .join(" ");
+        chip.empty();
+        setIcon(chip, now.icon);
+        chip.createSpan({ text: value });
+        chip.title = value + " · Open-Meteo";
+        chip.setAttribute("aria-label", "天气 · " + value);
+      })
+      .catch(() => {
+        label.setText(saved || "天气暂不可用");
+        chip.title = "天气暂不可用";
+      });
+  }
   private async renderDay(d: string, row: HTMLElement, owner: Component) {
     const path = this.p.catalog.paths.get(d);
     const mode = this.mode;
@@ -1560,7 +1705,7 @@ export class Folio extends ItemView {
         ? this.go(d)
         : path
           ? void this.original(d)
-          : void this.edit(d, this.p.opts.sections.length - 1);
+          : void this.edit(d, Math.max(0, this.p.opts.sections.length - 1));
     const line = row.createDiv({ cls: "df-head" });
     if (mode === 1) {
       const date = button(line, d, open, "", "df-date");
@@ -1571,11 +1716,12 @@ export class Folio extends ItemView {
       });
     } else
       button(line, d + (d === day() ? " · 今天" : ""), open, "", "df-date");
-    line.createDiv({ cls: "df-spacer" });
     const file = path && this.app.vault.getAbstractFileByPath(path);
     const raw =
       file instanceof TFile ? await this.app.vault.cachedRead(file) : "";
     if (row.parentElement !== this.canvas) return;
+    if (!mode) this.showWeather(line, d, raw);
+    line.createDiv({ cls: "df-spacer" });
     const names = this.p.opts.sections;
     const cover = path ? coverOf(raw) : this.p.draftCover(d);
     const image = this.imageFile(cover, path || "");
@@ -1633,7 +1779,7 @@ export class Folio extends ItemView {
     const renders: Promise<void>[] = [];
     for (let i = 0; i < parts.length; i++) {
       const text = parts[i];
-      if (i === names.length && !text) continue;
+      if (names.length && i === names.length && !text) continue;
       const part = row.createDiv({ cls: "df-part" });
       const edit = () => {
         this.closeHover();

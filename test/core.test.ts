@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   append,
-  builtin,
+  builtinFor,
   day,
   key,
   range,
@@ -85,22 +85,40 @@ test("strict dates and paths", () => {
     assert(!checkFolder(path));
   assert.equal(shift("2024-03-01", -1), "2024-02-29");
 });
+const configured = ["记录", "随想"];
+const builtin = builtinFor(configured);
+test("blank settings write only the body and preserve existing headings", () => {
+  assert.deepEqual(sectionsOf(""), []);
+  assert.equal(
+    append(template(builtinFor([]), day()), 0, "我的日记"),
+    "我的日记\n",
+  );
+  const raw = "## 自定义\n原文\n";
+  assert.deepEqual(previewSections(raw), [raw.trim()]);
+  assert.equal(append(raw, 0, "- [ ] 事项"), raw + "\n- [ ] 事项\n");
+  assert.equal(replacePart(raw, 0, "## 自定义\n补写"), "## 自定义\n补写\n");
+});
 test("empty template, user text and Dataview", () => {
   const base =
     template(builtin, "2026-01-01") +
     '\n## 📸 历史上的今天\n```dataview\nFROM "daily"\n```\n';
-  assert.equal(summarize(base).count, 0);
-  const raw = append(append(base, 1, "Hello"), 0, "[[Book]]");
-  assert.deepEqual(summarize(raw).parts, ["Book", "Hello", ""]);
+  assert.equal(summarize(base, configured).count, 0);
+  const raw = append(
+    append(base, 1, "Hello", configured),
+    0,
+    "[[Book]]",
+    configured,
+  );
+  assert.deepEqual(summarize(raw, configured).parts, ["Book", "Hello", ""]);
   assert(raw.endsWith(base.slice(base.indexOf("## 📸"))));
   assert.throws(() => template("<% include %>", day()));
-  assert.throws(() => append(base, 0, "   "));
-  assert.throws(() => append(base + builtin, 0, "x"));
-  assert.throws(() => append(base + "\n~~~js", 1, "test"));
+  assert.throws(() => append(base, 0, "   ", configured));
+  assert.throws(() => append(base + builtin, 0, "x", configured));
+  assert.throws(() => append(base + "\n~~~js", 1, "test", configured));
 });
 test("legacy content and CRLF survive", () => {
   const orig = "## old\r\n![[x.jpg]]\r\n";
-  const r = append(orig, 1, "first\nsecond");
+  const r = append(orig, 1, "first\nsecond", configured);
   assert(r.startsWith(orig));
   assert(!/(?<!\r)\n/.test(r));
 });
@@ -130,26 +148,26 @@ test("edit only selected body and preserve original whitespace, reminder and que
     'FROM "daily"',
     "```",
   ].join("\r\n");
-  assert.equal(editable(raw, 1)?.value, "- **old**\n- [[Book]]");
+  assert.equal(editable(raw, 1, configured)?.value, "- **old**\n- [[Book]]");
   assert.equal(
-    replacePart(raw, 1, "- updated\n- [[Book]]"),
+    replacePart(raw, 1, "- updated\n- [[Book]]", configured),
     raw.replace("**old**", "updated"),
   );
   assert.equal(
-    replacePart(raw, 0, "new"),
+    replacePart(raw, 0, "new", configured),
     raw.replace("## 📝", "new\r\n\r\n## 📝"),
   );
-  assert.deepEqual(previewSections(raw), ["", "- **old**\r\n- [[Book]]", ""]);
+  assert.deepEqual(previewSections(raw, configured), [
+    "",
+    "- **old**\r\n- [[Book]]",
+    "",
+  ]);
   assert(!readable(raw).includes("FROM"));
-  assert.throws(() => replacePart(raw + "\n## 随想", 1, "test"));
+  assert.throws(() => replacePart(raw + "\n## 随想", 1, "test", configured));
 });
-import { sectionsOf, inferSections, builtinFor, rowAt } from "../src/core";
-test("personal headings are inferred from repeated local headings and fully configurable", () => {
+import { sectionsOf, rowAt } from "../src/core";
+test("personal headings are fully configurable", () => {
   const names = sectionsOf("## 📚 [[Books]]\nWork\nNotes");
-  assert.deepEqual(
-    inferSections([[...names, "📸 历史上的今天"], names, names]),
-    names,
-  );
   const raw = append(
     template(builtinFor(names), "2026-12-19"),
     2,
@@ -184,16 +202,17 @@ test("month view skips headings, properties and empty sections; preserves inline
     templateText,
     1,
     "- **正文**\n- [[双链]]\n- [文章](https://example.com)",
+    configured,
   );
   assert.deepEqual(monthExcerpt(raw), [
     "**正文**",
     "[[双链]]",
     "[文章](https://example.com)",
   ]);
-  assert.deepEqual(monthExcerpt(append(raw, 0, "- 阅读内容")), [
-    "阅读内容",
-    "**正文**",
-  ]);
+  assert.deepEqual(
+    monthExcerpt(append(raw, 0, "- 阅读内容", configured), configured),
+    ["阅读内容", "**正文**"],
+  );
   assert.deepEqual(
     monthExcerpt(
       '## 📖 [[阅读]]\n## 📝 [[想法]]\n- 真的正文\n## 历史上的今天\n```dataview\nFROM "daily"\n```',

@@ -21,6 +21,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run pack:community
+        env:
+          FOLIO_GITHUB_CLIENT_ID: ${{ vars.FOLIO_GITHUB_CLIENT_ID }}
+          FOLIO_GITHUB_APP_SLUG: ${{ vars.FOLIO_GITHUB_APP_SLUG }}
       - run: node --import tsx --test test/*.test.*
         env:
           FOLIO_BUNDLE: dist/community/daily-folio/main.js
@@ -41,7 +44,25 @@ jobs:
       - name: Publish community assets
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: |
+            ## 拾日 0.8.0
+
+            - 手机编辑长日记时自动定位到文末，保存按钮固定在编辑区底部。
+            - 新增可选的 GitHub 全库同步，默认关闭。支持中断后跳过已下载的相同文件，以及在本地处理冲突。
+            - 支持按城市查看天气。往年今日卡片支持 Markdown 预览。
+            - 未配置模板和栏目时，新日记只写入正文。
+
+            GitHub API 同步需要 Obsidian 1.11.4 或更新版本。首次同步前请核对仓库、分支和文件范围，并备份笔记库。iOS 首次下载时请保持应用在前台。
+
+            ## Desktop and mobile
+
+            - Resume writing at the end of long entries on mobile and save from the bottom toolbar.
+            - Optionally sync your vault with GitHub, resume interrupted downloads and resolve conflicts locally.
+            - View weather by city and read Markdown previews of past entries.
+            - New entries use plain Markdown when no template or sections are configured.
+
+            GitHub sync is off by default. It requires Obsidian 1.11.4 or later for credential storage. Back up your vault and review the first comparison before syncing. Keep Obsidian in the foreground on iOS during the initial download.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \
-            --notes "Community build for desktop and mobile. Includes journal editing, monthly views, covers and due-date reminders. Use your own vault sync service."
+            --notes "$RELEASE_NOTES"

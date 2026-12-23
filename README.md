@@ -50,7 +50,7 @@ Use **搜索** to search dates or journal text. You can combine a keyword with a
 
 Set the folder and date format in **日记来源**. Formats like `YYYY/YYYY-MM-DD` and `YYYY/MM/YYYY-MM-DD` find notes in year or month subfolders. The preview shows the number of matching notes, their date range, recent examples, and template compatibility. Applying a source changes where Daily Folio reads and writes. Existing files stay in place.
 
-Set your sections under **Settings → Daily Folio → 日记模板 → 编辑模板**. Enter one level-two heading per line. Headings can include emoji and wikilinks. On first setup, Daily Folio looks for headings shared by the most recent notes and falls back to **记录** (Notes) and **随想** (Thoughts). Section settings apply to new notes and how existing notes are displayed.
+Set your sections under **Settings → Daily Folio → 日记模板 → 编辑模板**. Enter one level-two heading per line. Headings can include emoji and wikilinks. Sections are optional. Leave both sections and the template path blank to write plain Markdown without added headings or frontmatter. Section settings apply to new notes and how existing notes are displayed.
 
 Use **旧标题别名** in the same dialog to include old headings in search and section filters. Enter one mapping per line, for example `随想 = 每日碎碎念`. Editing and new notes use your current section headings.
 
@@ -58,15 +58,25 @@ The built-in template uses your configured section headings. You can also point 
 
 When you write to an existing note, Daily Folio finds the section by heading and appends a missing section at the end. Use Obsidian’s editor for notes with duplicate headings or unclosed code fences. The file count includes empty notes. The streak uses a local text summary to estimate which days contain an entry.
 
+## Weather and memories
+
+The timeline and anniversary cards read the note’s `weather` property. Anniversary excerpts use Obsidian’s Markdown renderer. Select **阅读全文** for the complete entry.
+
+Live weather is off by default. Choose a city from the weather icon next to today’s date or in settings. [Open-Meteo](https://open-meteo.com/) receives search terms and the selected city’s coordinates. The plugin does not request device location or share note content with the weather service. The city stays on this device and readings refresh every half hour. **记录到今日日记** saves a reading only when today’s note exists and has no weather recorded.
+
 ## Storage and sync
 
 Saved entries are ordinary vault files and sync through your existing setup. Daily Folio keeps a rebuildable summary cache in local IndexedDB and stores preferences and unfinished drafts on the current device. Drafts stay on that device. Daily Folio sends no telemetry.
 
-The community release works on mobile and desktop and uses your existing sync service. It excludes the built-in Git integration. Only the separate desktop build from `npm run pack:plugin` includes optional Git sync.
+### Optional GitHub sync
 
-Optional desktop Git sync requires system Git, a repository rooted at the vault, a same-named upstream branch, and working credentials. Use a private remote you control and a repository whose Git configuration and hooks you trust. Disable other automatic Git tools before enabling it.
+Sync is off by default. Enable **Settings → Daily Folio → 启用 GitHub 同步** and select **开始配置** on each device. Confirm the repository, branch, exclusions and first comparison. The scope includes **all non-excluded vault files**, including attachments and changes saved outside Daily Folio. Use a private test repository you control. The previous journal-only permission does not enable this feature.
 
-About a minute after a save, Daily Folio checks the upstream, then attempts to commit and push the dated notes it wrote. Attachments and edits made directly in Obsidian sync through your usual tools. Staged changes, unrelated files, or a branch mismatch can pause the job. A failed run can leave staged files or an unpushed commit. Use your Git client to inspect the state, pull, or merge.
+- Vaults without a Git working tree open the GitHub API sign-in flow directly. [Install Daily Folio](https://github.com/apps/daily-folio/installations/new) on the selected repository and sign in using its device code. Alternatively, skip installation and use a [fine-grained token](https://github.com/settings/personal-access-tokens/new?name=Daily+Folio&contents=write) with Contents read/write on just that repository. API credentials use Obsidian secret storage (1.11.4+), which other plugins may access. Only install trusted plugins.
+- For a Git working tree use the separate desktop build with system Git. It reads the upstream automatically. The vault must be the repository root with a same-named upstream, working credentials, configured commit identity and trusted Git configuration and hooks. Resolve staged changes, pending merges and unpushed local commits in Git first. The community build excludes system Git.
+- Choose a repository and branch from the dropdowns. Review the automatic preview and click **确认同步**. Select the repository name to open sync status, then select the repository and branch to change branches. Choose **合并** to merge. One-sided replacement can delete files unique to the other side. The initial download includes the current snapshot without history. Default exclusions include plugins, workspace and device settings. Additional local rules and .gitignore apply. Git ignore rules alone do not untrack files.
+- Foreground checks default to five minutes. Edits are grouped for 30 seconds on Mac and three seconds on iPhone. Mobile defaults to Wi-Fi only. If network type is unknown, allow one sync or enable mobile data. On iPhone, keep Obsidian in the foreground during the initial download. If interrupted, sync again in the same vault to skip identical files. For GitHub API file transfers, the timeout is the larger of your configured value and a size-based allowance of 30–180 seconds. Up to four small files (512 KiB or less) can download together. A transient download failure retries up to four times with increasing delays before the sync stops. Two consecutive syncs ending in timeout pause automatic retries. Reconnect from the sync icon.
+- Click the sync icon and choose 解决冲突. For each conflict, keep local, remote or both, then edit the merged note before saving. You can also remove Git markers manually in the original file. Confirm delete/edit conflicts and check attachment references before accepting both copies. Unrelated changes continue syncing. The local index and conflict or replacement backups use IndexedDB. Keep an independent backup. Turning sync off does not revoke access on GitHub. Sync skips symlinks tracked upstream and paths with leading or trailing whitespace in any component. Regular target files sync under their own paths. Git LFS and submodules are unsupported.
 
 ## Development
 
@@ -74,6 +84,7 @@ Run the following with Node.js 22 or later.
 
 ```sh
 npm ci
+npm run lint
 npm test
 npm run pack:plugin
 ```

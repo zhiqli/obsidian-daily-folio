@@ -34,6 +34,13 @@ el.addClass = function (s) {
 el.toggleClass = function (s, b) {
   this.classList.toggle(s, b);
 };
+el.setCssProps = function (props) {
+  for (const [key, value] of Object.entries(props))
+    this.style.setProperty(key, value);
+};
+el.setText = function (v) {
+  this.textContent = v;
+};
 el.empty = function () {
   this.replaceChildren();
 };
@@ -111,11 +118,13 @@ const fake = {
   setIcon: (el, n) => (el.textContent = n),
 };
 const exportsObj = {};
-new Function(
-  "module",
-  "require",
-  fs.readFileSync(process.env.FOLIO_BUNDLE || "main.js", "utf8"),
-)(exportsObj, (k) => (k === "obsidian" ? fake : require(k)));
+const bundle = fs.readFileSync(process.env.FOLIO_BUNDLE || "main.js", "utf8");
+test("Obsidian renderer never loads Node built-ins with browser import()", () => {
+  assert.doesNotMatch(bundle, /import\(\s*["']node:/);
+});
+new Function("module", "require", bundle)(exportsObj, (k) =>
+  k === "obsidian" ? fake : require(k),
+);
 test("compiled plugin loads, browses, detects stale writes and saves into Markdown", async (t) => {
   t.after(() => window.close());
   t.mock.timers.enable({
@@ -205,8 +214,16 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     saveLocalStorage: (k, v) => store.set(k, v),
   };
   await p.onload();
+  assert.deepEqual([...p.opts.sections], []);
+  await p.write("2026-12-20", 0, "原文", "daily", null);
+  assert.equal(files.get("daily/2026-12-20.md"), "原文\n");
+  files.delete("daily/2026-12-20.md");
+  p.opts.sections = ["记录", "随想"];
+  p.reset();
   const groups = p.settingsTab.getSettingDefinitions();
-  assert.equal(groups.length, 1);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[1].heading, "GitHub 同步");
+  assert.equal(p.sync.active, false);
   assert.equal(groups[0].heading, "日记与外观");
   assert.deepEqual(
     groups[0].items.map((row) => row.name),
@@ -218,6 +235,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       "日记来源",
       "模板文件",
       "写作提示",
+      "天气",
     ],
   );
   const v = p.factory({ app: p.app });
@@ -529,6 +547,66 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   );
   assert(!c.querySelector("textarea"));
   p.opts.nativeEditor = false;
+  // Open a very long entry below the first row. The keyboard must only resize
+  // the writing surface, never move the footer offscreen or steal a mid-note caret.
+  const longPath = "daily/2026-12-17.md",
+    prior = files.get(longPath);
+  const longText = "一段很长的文字\n".repeat(500) + "最后一行";
+  files.set(longPath, "## 随想\n" + longText);
+  v.phone = true;
+  const viewport = Object.assign(new window.EventTarget(), {
+    height: 800,
+    offsetTop: 0,
+  });
+  Object.defineProperty(window, "visualViewport", {
+    configurable: true,
+    value: viewport,
+  });
+  c.getBoundingClientRect = () => ({ top: 60, bottom: 800 });
+  Object.defineProperty(window.HTMLTextAreaElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => 14000,
+  });
+  await v.edit("2026-12-17", 1);
+  const surface = c.querySelector(":scope > .df-edit-phone");
+  assert(surface && c.classList.contains("df-writing"));
+  assert.equal(surface.style.top, "");
+  const longArea = surface.querySelector("textarea");
+  assert.equal(longArea.selectionStart, longText.length);
+  assert.equal(longArea.scrollTop, 14000);
+  const fixedSave = surface.querySelector(
+    '.df-editor-footer [aria-label="保存"]',
+  );
+  assert(fixedSave);
+  assert.equal(surface.querySelectorAll('[aria-label="保存"]').length, 1);
+  viewport.height = 470;
+  longArea.scrollTop = 13100;
+  viewport.dispatchEvent(new window.Event("resize"));
+  assert.equal(surface.style.getPropertyValue("--df-edit-bottom"), "330px");
+  assert.equal(longArea.scrollTop, 14000);
+  longArea.setSelectionRange(7, 7);
+  longArea.scrollTop = 40;
+  viewport.offsetTop = 80;
+  viewport.dispatchEvent(new window.Event("scroll"));
+  assert.equal(surface.style.getPropertyValue("--df-edit-top"), "20px");
+  assert.equal(longArea.scrollTop, 40);
+  v.update();
+  assert.equal(surface.style.top, "");
+  longArea.value += "\n补写";
+  longArea.oninput();
+  fixedSave.click();
+  await wait();
+  assert.equal(files.get(longPath), "## 随想\n" + longText + "\n补写");
+  assert(!c.classList.contains("df-writing"));
+  assert(!surface.isConnected);
+  viewport.height = 800;
+  viewport.dispatchEvent(new window.Event("resize"));
+  assert.equal(surface.style.getPropertyValue("--df-edit-bottom"), "250px");
+  delete window.visualViewport;
+  delete window.HTMLTextAreaElement.prototype.scrollHeight;
+  delete c.getBoundingClientRect;
+  files.set(longPath, prior);
+  v.phone = false;
   const original = files.get(previousDay);
   c.querySelector(".df-todo input").click();
   await wait();
@@ -619,6 +697,62 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     return e.defaultPrevented;
   };
   const doc = window.document;
+  const weatherCalls = [];
+  fake.requestUrl = async ({ url }) => {
+    weatherCalls.push(url);
+    return {
+      text: JSON.stringify(
+        url.includes("geocoding")
+          ? {
+              results: [
+                {
+                  name: "北京",
+                  country: "中国",
+                  latitude: 39.9,
+                  longitude: 116.4,
+                },
+              ],
+            }
+          : { current: { temperature_2m: 11.7, weather_code: 2, is_day: 1 } },
+      ),
+    };
+  };
+  const weatherButton = () =>
+    c.querySelector('[data-date="2026-12-19"] .df-weather');
+  assert(!p.opts.city);
+  const beforeWeather = files.get(path);
+  weatherButton().click();
+  assert.equal(weatherCalls.length, 0);
+  doc.querySelector(".df-weather-search input").value = "北京";
+  doc.querySelector(".df-weather-search button").click();
+  await wait();
+  doc.querySelector(".df-weather-settings > div:last-of-type button").click();
+  v.update();
+  await wait();
+  assert.match(weatherButton().textContent, /北京 多云 12°C/);
+  assert.equal(files.get(path), beforeWeather);
+  weatherButton().click();
+  await wait();
+  assert.equal(weatherCalls.length, 2);
+  const weatherAction = (title) =>
+    [...doc.querySelectorAll(".df-weather-settings button")].find(
+      (b) => b.textContent === title,
+    );
+  const entry = { weather: null };
+  p.app.fileManager.processFrontMatter = async (f, fn) => {
+    assert.equal(f.path, path);
+    fn(entry);
+  };
+  weatherAction("记录到今日日记").click();
+  await wait();
+  assert.equal(entry.weather, "北京 多云 12°C");
+  assert.equal(notices.pop(), "已记录天气");
+  weatherButton().click();
+  weatherAction("关闭实时天气").click();
+  v.update();
+  await wait();
+  assert.equal(p.opts.city, null);
+  assert.equal(weatherCalls.length, 2);
   c.querySelector('[data-date="2026-12-19"] [aria-label="添加封面"]').click();
   const choose = doc.querySelector('input[type="file"]');
   Object.defineProperty(choose, "files", { value: [png] });
@@ -674,14 +808,30 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   for (const year of [2024, 2025]) {
     const k = year + "-12-19";
     const pth = "daily/" + k + ".md";
-    files.set(pth, "Long ".repeat(400));
+    files.set(
+      pth,
+      "---\nweather: 晴 18°C\n---\nLong " +
+        "text ".repeat(400) +
+        " **end** [[Other]]",
+    );
     p.catalog.paths.set(k, pth);
   }
   v.update();
   const history = c.querySelectorAll(".df-year");
   assert.equal(history.length, 2);
   await wait();
-  assert.match(c.querySelector(".df-history-card p").textContent, /^Long /);
+  const excerpt = c.querySelector(
+    ".df-history-card .df-history-excerpt.markdown-rendered",
+  );
+  assert.match(excerpt.textContent, /^Long /);
+  assert.match(excerpt.textContent, /\*\*end\*\* \[\[Other\]\]$/);
+  assert.equal(excerpt.dataset.source, "daily/2025-12-19.md");
+  assert.equal(
+    c.querySelector(".df-history-card .df-weather-saved").textContent,
+    "晴 18°C",
+  );
+  v.update();
+  assert.equal(c.querySelector(".df-history-excerpt"), excerpt);
   history[0].onmouseenter();
   await new Promise((r) => setTimeout(r, 200));
   assert(window.document.querySelector(".df-hover").textContent.length > 1900);
