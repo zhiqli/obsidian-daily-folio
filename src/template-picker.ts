@@ -1,0 +1,232 @@
+import { Modal, TFile, type App } from "obsidian";
+import { day, template } from "./core";
+import type DailyFolio from "./main";
+
+const missing = "找不到模板，请重新选择。";
+
+export async function readTemplate(app: App, path: string, date = day()) {
+  const vault = app.vault;
+  const file = vault.getAbstractFileByPath(path);
+  if (!(file instanceof TFile) || file.path !== path) {
+    if (
+      vault
+        .getMarkdownFiles()
+        .some((f) => f.path.toLowerCase() === path.toLowerCase())
+    )
+      throw Error("路径大小写不符，请选择实际路径。");
+    throw Error(missing);
+  }
+  if (file.extension.toLowerCase() !== "md")
+    throw Error("请选择 Markdown 文件。");
+  let raw: string;
+  try {
+    raw = await vault.read(file);
+  } catch {
+    throw Error("无法读取模板，请检查文件权限或重新选择。");
+  }
+  if (file.path !== path || vault.getAbstractFileByPath(path)?.path !== path)
+    throw Error(missing);
+  if (!raw.trim()) throw Error("模板内容为空，请填写内容或重新选择。");
+  return template(raw, date);
+}
+
+async function templateFolder(app: App) {
+  const { adapter, configDir } = app.vault;
+  try {
+    const config = JSON.parse(
+      await adapter.read(configDir + "/templates.json"),
+    ) as { folder?: unknown };
+    return typeof config.folder === "string"
+      ? config.folder.replace(/^\/+|\/+$/g, "")
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function action(parent: HTMLElement, text: string, fn: () => void) {
+  const button = parent.createEl("button", { text, type: "button" });
+  button.onclick = fn;
+  return button;
+}
+
+export function confirmClear(app: App, clear: () => void) {
+  const m = new Modal(app);
+  m.setTitle("清除模板路径？");
+  m.contentEl.createEl("p", {
+    text: "仅清除本机路径，保留文件、栏目和已有日记。",
+  });
+  const row = m.contentEl.createDiv({ cls: "df-template-actions" });
+  action(row, "取消", () => m.close());
+  action(row, "确认清除", () => {
+    m.close();
+    clear();
+  });
+  m.open();
+}
+
+export function pickTemplate(app: App, accept: (path: string) => void) {
+  const m = new Modal(app);
+  m.setTitle("选择模板");
+  const panel = m.contentEl;
+  panel.addClass("df-template-picker");
+  let revision = 0;
+  let closed = false;
+  m.onClose = () => {
+    closed = true;
+    revision++;
+  };
+  const bar = panel.createDiv({ cls: "df-template-actions" });
+  const cancel = action(bar, "取消", () => m.close());
+  const query = bar.createEl("input", {
+    type: "search",
+    attr: { placeholder: "搜索文件名或路径", "aria-label": "搜索文件名或路径" },
+  });
+  action(bar, "清空", () => {
+    query.value = "";
+    render();
+  });
+  const status = panel.createDiv({ attr: { role: "status" } });
+  const list = panel.createDiv({ cls: "df-template-list" });
+  let files: string[] = [];
+  let prefix = "";
+  function select(path: string) {
+    const id = ++revision;
+    status.textContent = "正在检查模板…";
+    void readTemplate(app, path).then(
+      () => {
+        if (id !== revision) return;
+        m.close();
+        accept(path);
+      },
+      (error: Error) => {
+        if (id === revision) status.textContent = error.message;
+      },
+    );
+  }
+  function render() {
+    revision++;
+    status.textContent = "";
+    list.empty();
+    const key = query.value.toLowerCase();
+    const matches = files.filter((path) => path.toLowerCase().includes(key));
+    if (!matches.length) {
+      status.textContent = files.length
+        ? "没有搜索结果，请清空搜索。"
+        : "请先在库内创建 Markdown 文件";
+      return;
+    }
+    let offset = 0;
+    function more() {
+      const end = Math.min(matches.length, offset + 80);
+      for (; offset < end; offset++) {
+        const path = matches[offset];
+        const preferred = prefix && path.startsWith(prefix);
+        if (
+          !offset ||
+          (!preferred && prefix && matches[offset - 1].startsWith(prefix))
+        )
+          list.createEl("h4", {
+            text: preferred ? "模板目录" : "全部 Markdown",
+          });
+        const row = action(list, "", () => select(path));
+        row.createEl("strong", { text: path.slice(path.lastIndexOf("/") + 1) });
+        row.createEl("small", { text: path });
+      }
+      if (offset < matches.length) {
+        const next = action(list, "显示更多", () => {
+          next.remove();
+          more();
+        });
+      }
+    }
+    more();
+    list.scrollTop = 0;
+  }
+  query.oninput = render;
+  m.open();
+  cancel.focus();
+  void templateFolder(app).then((folder) => {
+    if (closed) return;
+    prefix = folder ? folder + "/" : "";
+    files = app.vault
+      .getMarkdownFiles()
+      .map((f) => f.path)
+      .sort(
+        (a, b) =>
+          Number(b.startsWith(prefix)) - Number(a.startsWith(prefix)) ||
+          a.localeCompare(b),
+      );
+    render();
+  });
+}
+
+export function templateControls(
+  host: HTMLElement,
+  p: DailyFolio,
+  onChange?: () => void,
+) {
+  host.addClass("df-template-file");
+  let revision = 0;
+  function save(path: string) {
+    p.opts.template = path;
+    p.save();
+    onChange?.();
+    draw();
+  }
+  function draw() {
+    host.empty();
+    const path = p.opts.template;
+    revision++;
+    host.createDiv({
+      text: "仅本机生效，手机和电脑需分别选择。外部模板优先于栏目",
+    });
+    host.createDiv({
+      text: "下次新建生效。新日记会复制所选文件内容，支持静态 Markdown 和 {{date}}。",
+    });
+    if (path) {
+      host.createEl("strong", { text: path.slice(path.lastIndexOf("/") + 1) });
+      host.createEl("small", { text: path });
+      const warning = host.createDiv({ attr: { role: "alert" } });
+      void readTemplate(p.app, path).catch((e: Error) => {
+        warning.textContent = e.message;
+      });
+    }
+    const row = host.createDiv({ cls: "df-template-actions" });
+    action(row, path ? "更换" : "选择模板", () => {
+      revision++;
+      pickTemplate(p.app, save);
+    });
+    if (path)
+      action(row, "清除", () => {
+        revision++;
+        confirmClear(p.app, () => save(""));
+      });
+    const advanced = host.createEl("details");
+    advanced.createEl("summary", { text: "高级 · 手动输入路径" });
+    const form = advanced.createDiv({ cls: "df-template-actions" });
+    const input = form.createEl("input", {
+      type: "text",
+      value: path,
+      attr: { "aria-label": "模板路径", placeholder: "templates/journal.md" },
+    });
+    const error = advanced.createDiv({ attr: { role: "alert" } });
+    input.oninput = () => {
+      revision++;
+      error.textContent = "";
+    };
+    action(form, "应用", () => {
+      const candidate = input.value.trim();
+      const request = ++revision;
+      void readTemplate(p.app, candidate).then(
+        () => {
+          if (request === revision && input.isConnected) save(candidate);
+        },
+        (e: Error) => {
+          if (request === revision) error.textContent = e.message;
+        },
+      );
+    });
+  }
+  draw();
+}

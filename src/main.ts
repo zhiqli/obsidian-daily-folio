@@ -26,6 +26,7 @@ import {
 import { Folio, TYPE, themes } from "./view";
 import { tasksApi } from "./todo";
 import { defaultDateFormat, JournalSource } from "./journal-source";
+import { readTemplate, templateControls } from "./template-picker";
 import { openSourcePreview } from "./source-preview";
 import { SyncController } from "./sync/controller";
 import {
@@ -156,9 +157,9 @@ export default class DailyFolio extends Plugin {
   path(d: string) {
     return this.catalog.source.path(d);
   }
-  configureSource(detect = false) {
+  configureSource(detect = false, onApply?: () => void) {
     this.sourceModal?.close();
-    this.sourceModal = openSourcePreview(this, detect);
+    this.sourceModal = openSourcePreview(this, detect, onApply);
   }
   previewSourceOnce() {
     if (this.opts.sourceReviewed) return;
@@ -177,7 +178,7 @@ export default class DailyFolio extends Plugin {
     this.save();
     if (changed) this.reset();
   }
-  configureSections() {
+  configureSections(onTemplateChange?: () => void) {
     const m = new Modal(this.app);
     m.setTitle("日记模板");
     m.contentEl.createEl("p", {
@@ -196,19 +197,8 @@ export default class DailyFolio extends Plugin {
     aliases.value = this.opts.aliases
       .map(([name, alias]) => name + " = " + alias)
       .join("\n");
-    const templateFile = m.contentEl
-      .createEl("label", {
-        cls: "df-template-file",
-        text: "模板文件（选填）",
-      })
-      .createEl("input", {
-        type: "text",
-        value: this.opts.template,
-        attr: {
-          placeholder: "留空仅使用已配置的栏目",
-          "aria-label": "模板文件",
-        },
-      });
+    m.contentEl.createEl("h4", { text: "模板文件（选择后立即保存）" });
+    templateControls(m.contentEl.createDiv(), this, onTemplateChange);
     const save = m.contentEl.createEl("button", {
       text: "保存模板",
       cls: "mod-cta",
@@ -219,7 +209,6 @@ export default class DailyFolio extends Plugin {
         const mapping = aliasesOf(aliases.value, list);
         this.opts.sections = list;
         this.opts.aliases = mapping;
-        this.opts.template = templateFile.value.trim();
         this.save();
         this.reset();
         m.close();
@@ -392,15 +381,11 @@ export default class DailyFolio extends Plugin {
         });
       } else {
         if (f || base !== null) throw Error("文件状态已改变，请重新打开草稿");
-        let raw = builtinFor(sections);
-        if (templatePath) {
-          const t = v.getAbstractFileByPath(templatePath);
-          if (!(t instanceof TFile) || t.extension !== "md")
-            throw Error("未找到模板");
-          raw = await v.read(t);
-        }
+        const raw = templatePath
+          ? await readTemplate(this.app, templatePath, d)
+          : template(builtinFor(sections), d);
         check();
-        written = append(template(raw, d), i, text, sections);
+        written = append(raw, i, text, sections);
         const cover = this.draftCover(d);
         if (cover) written = withCover(written, cover);
         let parent = "";
@@ -456,6 +441,10 @@ class Settings extends PluginSettingTab {
   getSettingDefinitions() {
     const p = this.p;
     const mobile = p.sync.mobile;
+    let templateHost: HTMLElement | undefined;
+    const updateTemplate = () => {
+      if (templateHost) templateControls(templateHost, p);
+    };
     type Row = {
       name: string;
       desc?: string;
@@ -513,7 +502,7 @@ class Settings extends PluginSettingTab {
         setting.addButton((b) =>
           b
             .setButtonText(mobile ? "编辑" : "编辑模板")
-            .onClick(() => p.configureSections()),
+            .onClick(() => p.configureSections(updateTemplate)),
         );
       },
     });
@@ -524,26 +513,18 @@ class Settings extends PluginSettingTab {
         setting.addButton((b) =>
           b
             .setButtonText(mobile ? "设置" : "预览与设置")
-            .onClick(() => p.configureSource()),
+            .onClick(() => p.configureSource(false, updateTemplate)),
         );
       },
     });
-    if (!mobile)
-      journal.push({
-        name: "模板文件",
-        desc: "未设置模板和栏目时只写入正文。支持静态 Markdown 和 {{date}}，不执行 Templater 脚本。",
-        render: (setting) => {
-          setting.addText((t) =>
-            t
-              .setPlaceholder("templates/journal.md")
-              .setValue(p.opts.template)
-              .onChange((v) => {
-                p.opts.template = v.trim();
-                p.save();
-              }),
-          );
-        },
-      });
+    journal.push({
+      name: "模板文件",
+      render: (setting) => {
+        setting.settingEl.addClass("df-template-setting");
+        templateHost = setting.controlEl.createDiv();
+        updateTemplate();
+      },
+    });
     journal.push({
       name: "写作提示",
       desc: mobile ? "" : "仅在写作时显示",

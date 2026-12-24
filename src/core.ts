@@ -128,12 +128,11 @@ export function builtinFor(names: string[]) {
   ].join("\n");
 }
 export function template(raw: string, d: string) {
-  if (
-    !valid(d) ||
-    raw.includes("<%") ||
-    raw.replaceAll("{{date}}", "").includes("{{")
-  )
-    throw Error("仅支持静态 Markdown 和 {{date}}。请使用内置模板或移除脚本。");
+  if (!valid(d)) throw Error("日期无效");
+  if (raw.includes("<%") || /<script\b/i.test(raw))
+    throw Error("模板包含脚本标记，请移除脚本或重新选择。");
+  if (/\{\{|\}\}/.test(raw.replaceAll("{{date}}", "")))
+    throw Error("模板包含不支持的双花括号变量，仅支持 {{date}}。");
   return raw.replaceAll("{{date}}", d);
 }
 type Line = {

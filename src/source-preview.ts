@@ -1,5 +1,6 @@
-import { Modal, TFile } from "obsidian";
-import { day, template } from "./core";
+import { Modal } from "obsidian";
+import { confirmClear, pickTemplate, readTemplate } from "./template-picker";
+import { day } from "./core";
 import {
   JournalSource,
   defaultDateFormat,
@@ -7,7 +8,11 @@ import {
 } from "./journal-source";
 import type DailyFolio from "./main";
 
-export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
+export function openSourcePreview(
+  plugin: DailyFolio,
+  detect: boolean,
+  onApply?: () => void,
+) {
   const { app, opts } = plugin;
   const modal = new Modal(app);
   modal.setTitle("日记来源");
@@ -28,6 +33,11 @@ export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
   );
 
   const actions = panel.createDiv({ cls: "df-source-actions" });
+  actions.createEl("button", { text: "选择模板" }).onclick = () =>
+    pickTemplate(app, (path) => {
+      templatePath.value = path;
+      void preview();
+    });
   const read = actions.createEl("button", {
     text: "读取官方 Daily Notes 设置",
   });
@@ -80,19 +90,16 @@ export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
           : "模板 · 仅正文";
       let status = templateInfo.textContent;
       if (path) {
-        const file =
-          app.vault.getAbstractFileByPath(path) ||
-          app.vault.getAbstractFileByPath(path + ".md");
-        if (!(file instanceof TFile) || file.extension !== "md")
-          throw Error("找不到模板文件。请检查路径或使用内置模板。");
+        if (!/\.md$/i.test(path) && !app.vault.getAbstractFileByPath(path))
+          path += ".md";
         try {
-          template(await app.vault.cachedRead(file), day());
-        } catch {
+          await readTemplate(app, path);
+        } catch (error) {
           throw Error(
-            "模板不可直接使用。拾日支持静态 Markdown 和 {{date}}，可改用内置模板。",
+            "模板不可直接使用。" +
+              (error instanceof Error ? error.message : String(error)),
           );
         }
-        path = file.path;
         status = "模板 · 可直接使用 · " + path;
       }
       if (closed || revision !== id) return;
@@ -131,8 +138,26 @@ export function openSourcePreview(plugin: DailyFolio, detect: boolean) {
   };
   apply.onclick = () => {
     if (!selection) return;
-    plugin.applySource(selection.source, selection.templatePath);
-    modal.close();
+    const current = selection;
+    const commit = () => {
+      if (closed || current !== selection) return;
+      plugin.applySource(current.source, current.templatePath);
+      onApply?.();
+      modal.close();
+    };
+    if (!current.templatePath && opts.template) confirmClear(app, commit);
+    else if (current.templatePath) {
+      apply.disabled = true;
+      void readTemplate(app, current.templatePath).then(
+        commit,
+        (error: Error) => {
+          if (current === selection) {
+            templateInfo.textContent = error.message;
+            selection = undefined;
+          }
+        },
+      );
+    } else commit();
   };
   modal.open();
   if (detect) void readSettings();

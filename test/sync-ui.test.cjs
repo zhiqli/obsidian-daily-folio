@@ -479,7 +479,7 @@ async function run(method, t) {
   );
   p.sync.ui.dialog.close();
   const mobileRows = p.settings.getSettingDefinitions()[0].items;
-  assert(!mobileRows.some((r) => r.name === "模板文件"));
+  assert(mobileRows.some((r) => r.name === "模板文件"));
   assert(mobileRows.some((r) => r.name === "日记模板"));
   change({ path: "phone.md" });
   assert.equal(due(3000).length, 1);
