@@ -294,6 +294,98 @@ test("template picker validates vault files, preserves local choices and recheck
   host.remove();
 });
 for (const blank of ["", " \t\n"]) {
+  for (const failure of [
+    "null",
+    "stamp",
+    "silent",
+    "silentStamp",
+    "guard",
+    "guardStamp",
+    "all",
+    "interrupted",
+  ]) {
+    test(
+      "legacy storage recovery " + failure + " " + JSON.stringify(blank),
+      async () => {
+        const key = "daily-folio-settings",
+          path = "work.md";
+        const store = new Map([[key, { template: path, sections: ["日志"] }]]);
+        const file = new TFile(path);
+        let raw = failure === "null" || failure === "silent" ? "OK" : blank;
+        let broken = true,
+          created;
+        const vault = {
+          on() {},
+          getMarkdownFiles: () => [file],
+          getAbstractFileByPath: (k) => (k === path ? file : null),
+          read: async () => raw,
+          createFolder: async () => {},
+          create: async (k, v) => {
+            created = v;
+          },
+        };
+        async function boot() {
+          const p = new exportsObj.exports.default();
+          p.app = {
+            vault: failure === "all" ? vault : { ...vault },
+            workspace: {
+              onLayoutReady(fn) {
+                if (!broken || failure !== "interrupted") fn();
+              },
+              getLeavesOfType: () => [],
+            },
+            loadLocalStorage: (k) => structuredClone(store.get(k)),
+            saveLocalStorage: (k, v) => {
+              if (broken) {
+                if (failure === "all") throw Error("full");
+                if (k === "daily-folio-blank-migration-v1") {
+                  if (failure === "guard") return;
+                  if (failure === "guardStamp" && v !== "blocked")
+                    throw Error("full");
+                }
+                if (k === key) {
+                  if (failure === "silentStamp" && v.legacyBlank) return;
+                  if (failure === "null" && v.legacyBlank === null)
+                    throw Error("full");
+                  if (failure === "stamp" && v.legacyBlank) throw Error("full");
+                  if (failure === "silent") return;
+                }
+              }
+              store.set(k, structuredClone(v));
+            },
+          };
+          await p.onload();
+          await new Promise((resolve) => setImmediate(resolve));
+          return p;
+        }
+        const save = (p) => p.write("2026-11-10", 0, "正文", "daily", null);
+        let p = await boot();
+        if (failure === "all") assert.match(notices.pop(), /重启后可能丢失/);
+        if (["null", "silent", "guard"].includes(failure))
+          assert.match(notices.pop(), /已停用兼容/);
+        if (failure !== "interrupted" && raw === blank)
+          await assert.rejects(save(p), /模板内容为空/);
+        assert.equal(p.opts.legacyBlank, null);
+        assert.equal(created, undefined);
+        p.onunload();
+        raw = blank;
+        broken = false;
+        p = await boot();
+        await assert.rejects(save(p), /模板内容为空/);
+        assert.equal(created, undefined);
+        assert.equal(store.get(key).legacyBlank, null);
+        p.onunload();
+        p = await boot();
+        await assert.rejects(save(p), /模板内容为空/);
+        raw = "OK {{date}}";
+        await save(p);
+        assert.match(created, /OK 2026-11-10/);
+        p.onunload();
+      },
+    );
+  }
+}
+for (const blank of ["", " \t\n"]) {
   test("upgrade blank template " + JSON.stringify(blank), async () => {
     const key = "daily-folio-settings",
       path = "Templates/Old.md";
@@ -334,6 +426,7 @@ for (const blank of ["", " \t\n"]) {
       p?.onunload();
       host?.remove();
       if (reset) {
+        store.clear();
         store.set(key, structuredClone(initial));
         files.clear();
         refs.clear();

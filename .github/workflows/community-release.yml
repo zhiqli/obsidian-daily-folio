@@ -49,11 +49,11 @@ jobs:
 
             - 搜索结果新增「定位此段」「定位此块」。通常会在新标签页打开原文，有唯一可确认的未保存编辑时复用该标签页。点「返回搜索结果」继续阅读。内容变化导致无法确认位置时，只打开原文。
             - 在「模板文件」中按文件名或路径搜索库内 Markdown，也可手输路径。选择前和新建日记前都会检查模板。支持静态 Markdown 和 `{{date}}`。
-            - 保留升级时已配置空模板的原有行为，可继续仅保存正文。新选模板须有内容，已有模板后来变空时会提醒并暂停建档。
+            - 空模板兼容仅适用于新建日记。请在升级后首次打开库前下载原模板。只有本机存储正常，且首次库就绪时能确认此前已配置的模板为空或纯空白，才可继续仅写正文并保留栏目设置。新选模板必须有内容。
 
             ### 升级提示
 
-            模板路径仅在本机生效，手机和电脑请分别检查。升级后首次打开库时，请确保原模板已下载且可读。旧空模板每次保存后会提示，栏目设置仍保留。修改、替换模板或成功重新选择后不再享受空模板兼容。确认清除路径可恢复使用栏目，不会删除模板文件。已有日记无需迁移。
+            模板路径仅在本机生效，手机和电脑请分别检查。检测到模板修改或替换、成功重新选择或清除路径后，空模板兼容会失效。停用期间的变化和部分同名替换可能无法检测。模板为空且不符合兼容条件时会暂停建档。若提示检查结果无法保存，请先恢复本机存储并确认模板内容，或清除路径，重启可能丢失检查结果。清除路径可恢复使用栏目，不会删除文件。
 
             定位不会主动改写日记。Obsidian 打开原文时可能将 CRLF 换行统一为 LF。手机端尚未实机验证。
 
@@ -61,9 +61,11 @@ jobs:
 
             - Jump from a search result to a paragraph or block, then return to your results. A uniquely matching unsaved editor can be reused. If the position is uncertain, the original note opens without a jump.
             - Search vault Markdown templates by name or path, or enter the path manually. Templates are checked before selection and note creation. Static Markdown and `{{date}}` are supported.
-            - An existing blank template verified on upgrade can still save body text alone. New selections must have content. A template that becomes blank later pauses note creation.
+            - Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content.
 
-            Template settings are local to each device. Make the original template available before opening the vault after upgrading. Clearing the path restores configured sections. Obsidian may normalize CRLF to LF when opening a note. Mobile hardware testing is pending.
+            Template paths are local to each device. Check your phone and computer separately. Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. The check result may be lost on restart. Clearing the path restores configured sections and keeps the file.
+
+            Obsidian may normalize CRLF to LF when opening a note. Mobile hardware testing is pending.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \

@@ -4492,6 +4492,12 @@ function stamp(file) {
   const { ctime, mtime, size } = file.stat;
   return JSON.stringify([file.path, ctime, mtime, size]);
 }
+var guardKey = "daily-folio-blank-migration-v1";
+var settingsKey = "daily-folio-settings";
+var blocked = "blocked";
+var failureKey = /* @__PURE__ */ Symbol.for("daily-folio.blank-migration.failed-vaults");
+var session = window;
+var failedVaults = session[failureKey] ?? (session[failureKey] = /* @__PURE__ */ new WeakSet());
 var LegacyTemplate = class {
   constructor(plugin) {
     this.plugin = plugin;
@@ -4503,7 +4509,26 @@ var LegacyTemplate = class {
     const { opts } = this.plugin;
     const path = opts.template;
     if (!path || previous === null) return;
-    if (previous === void 0 && !this.persist(null)) return;
+    const { app } = this.plugin;
+    let guard;
+    try {
+      guard = app.loadLocalStorage(guardKey);
+    } catch {
+      this.deny();
+      return;
+    }
+    if (failedVaults.has(app.vault) || (previous === void 0 ? guard != null : guard !== previous)) {
+      this.deny();
+      return;
+    }
+    if (previous === void 0) {
+      const claimed = this.guard(blocked);
+      const recorded = this.persist(null);
+      if (!claimed || !recorded) {
+        this.warn(claimed || recorded);
+        return;
+      }
+    }
     this.pending = true;
     this.ready = new Promise((resolve) => {
       this.begin = () => resolve(
@@ -4515,12 +4540,38 @@ var LegacyTemplate = class {
     this.begin?.();
     this.begin = void 0;
   }
+  guard(value) {
+    const { app } = this.plugin;
+    try {
+      app.saveLocalStorage(guardKey, value);
+      return app.loadLocalStorage(guardKey) === value;
+    } catch {
+      return false;
+    }
+  }
+  warn(durable) {
+    if (!durable) failedVaults.add(this.plugin.app.vault);
+    new import_obsidian9.Notice(
+      durable ? "\u65E0\u6CD5\u786E\u8BA4\u65E7\u7A7A\u6A21\u677F\uFF0C\u5DF2\u505C\u7528\u517C\u5BB9\u3002\u8BF7\u68C0\u67E5\u672C\u673A\u5B58\u50A8\u5E76\u91CD\u65B0\u9009\u62E9\u6709\u5185\u5BB9\u7684\u6A21\u677F\uFF0C\u6216\u6E05\u9664\u6A21\u677F\u8DEF\u5F84\u3002" : "\u672C\u673A\u65E0\u6CD5\u4FDD\u5B58\u6A21\u677F\u68C0\u67E5\u7ED3\u679C\uFF0C\u672C\u6B21\u7981\u7528\u7A7A\u6A21\u677F\u517C\u5BB9\u3002\u91CD\u542F\u540E\u53EF\u80FD\u4E22\u5931\u6B64\u72B6\u6001\uFF0C\u8BF7\u5148\u6062\u590D\u5B58\u50A8\u5E76\u786E\u8BA4\u6A21\u677F\u5185\u5BB9\u6216\u6E05\u9664\u8DEF\u5F84\u3002",
+      0
+    );
+  }
+  deny() {
+    const claimed = this.guard(blocked);
+    const recorded = this.persist(null);
+    if (!claimed || !recorded) this.warn(claimed || recorded);
+    else failedVaults.delete(this.plugin.app.vault);
+  }
   persist(value) {
     const { opts, app } = this.plugin;
     opts.legacyBlank = value;
     try {
-      app.saveLocalStorage("daily-folio-settings", opts);
-      return true;
+      app.saveLocalStorage(settingsKey, opts);
+      const saved = app.loadLocalStorage(settingsKey);
+      if (saved?.template === opts.template && saved?.legacyBlank === value)
+        return true;
+      opts.legacyBlank = null;
+      return false;
     } catch {
       opts.legacyBlank = null;
       return false;
@@ -4539,7 +4590,11 @@ var LegacyTemplate = class {
       if (raw.trim() || vault.getAbstractFileByPath(path) !== file || stamp(file) !== id)
         return this.revoke();
       this.pending = false;
-      if (previous !== void 0 || this.persist(id)) this.file = file;
+      if (previous === void 0 && (!this.persist(id) || !this.guard(id))) {
+        this.deny();
+        return;
+      }
+      this.file = file;
     } catch {
       this.revoke();
     }
@@ -4556,7 +4611,7 @@ var LegacyTemplate = class {
     if (this.closed) return;
     this.pending = false;
     this.file = void 0;
-    if (this.plugin.opts.legacyBlank !== null) this.persist(null);
+    if (this.plugin.opts.legacyBlank !== null) this.deny();
   }
   close() {
     this.closed = true;

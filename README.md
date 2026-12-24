@@ -67,7 +67,11 @@ Use **旧标题别名** in the same dialog to include old headings in search and
 
 The built-in template uses your configured section headings. You can also point **模板文件** at a static Markdown template in the vault. It accepts `{{date}}`. Unsupported placeholders, including Templater expressions, stop note creation.
 
-Search **模板文件** by name or path, or enter the path under **高级**. Choose separately on each device. Make the original template available before first opening the vault after upgrading. A verified, unchanged blank template can still save body text alone. New selections require content. After modification, replacement or reselection, a blank template blocks creation. Clearing the path restores configured sections and keeps the file.
+Search **模板文件** by name or path, or enter the path under **高级**. Choose separately on each device.
+
+Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content.
+
+Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. The check result may be lost on restart. Clearing the path restores configured sections and keeps the file.
 
 When you write to an existing note, Daily Folio finds the section by heading and appends a missing section at the end. Use Obsidian’s editor for notes with duplicate headings or unclosed code fences. The file count includes empty notes. The streak uses a local text summary to estimate which days contain an entry.
 
