@@ -1834,3 +1834,52 @@ textarea.df-aliases {
   font-size: var(--font-ui-small);
   color: var(--text-muted);
 }
+
+.df-template-setting.setting-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.df-template-setting .setting-item-control,
+.df-template-file,
+.df-template-picker {
+  min-width: 0;
+  width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.df-template-file [role="alert"],
+.df-template-picker [role="status"] {
+  color: var(--text-error);
+}
+.df-template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 6px;
+}
+.df-template-actions input {
+  flex: 1 1 10em;
+  min-width: 0;
+}
+.df-template-list {
+  max-height: 55vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.df-template-list button {
+  display: grid;
+  justify-items: start;
+  justify-content: stretch;
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  padding: 10px;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+  margin-bottom: 4px;
+}
+.df-template-list small {
+  color: var(--text-muted);
+}
