@@ -69,9 +69,11 @@ The built-in template uses your configured section headings. You can also point 
 
 Search **模板文件** by name or path, or enter the path under **高级**. Choose separately on each device.
 
-Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content.
+Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content. Each time you successfully save a new note using a compatible blank template, you’ll see “日记已保存。旧模板为空，本次仅写入正文。” (“Note saved. The previous template is blank, so only the body was written.”)
 
-Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. The check result may be lost on restart. Clearing the path restores configured sections and keeps the file.
+Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. Clearing the path restores configured sections and keeps the file.
+
+If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. If none of the migration check results were saved locally and you fully quit Obsidian, the next launch may mistake a template that became blank later for one that was already blank at upgrade. If the template changes between the final check and note creation, Daily Folio may use the content it checked.
 
 When you write to an existing note, Daily Folio finds the section by heading and appends a missing section at the end. Use Obsidian’s editor for notes with duplicate headings or unclosed code fences. The file count includes empty notes. The streak uses a local text summary to estimate which days contain an entry.
 

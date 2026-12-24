@@ -49,11 +49,13 @@ jobs:
 
             - 搜索结果新增「定位此段」「定位此块」。通常会在新标签页打开原文，有唯一可确认的未保存编辑时复用该标签页。点「返回搜索结果」继续阅读。内容变化导致无法确认位置时，只打开原文。
             - 在「模板文件」中按文件名或路径搜索库内 Markdown，也可手输路径。选择前和新建日记前都会检查模板。支持静态 Markdown 和 `{{date}}`。
-            - 空模板兼容仅适用于新建日记。请在升级后首次打开库前下载原模板。只有本机存储正常，且首次库就绪时能确认此前已配置的模板为空或纯空白，才可继续仅写正文并保留栏目设置。新选模板必须有内容。
+            - 空模板兼容仅适用于新建日记。请在升级后首次打开库前下载原模板。只有本机存储正常，且首次库就绪时能确认此前已配置的模板为空或纯空白，才可继续仅写正文并保留栏目设置。新选模板必须有内容。使用兼容的旧空模板时，每次成功保存新建日记都会提示「日记已保存。旧模板为空，本次仅写入正文。」
 
             ### 升级提示
 
-            模板路径仅在本机生效，手机和电脑请分别检查。检测到模板修改或替换、成功重新选择或清除路径后，空模板兼容会失效。停用期间的变化和部分同名替换可能无法检测。模板为空且不符合兼容条件时会暂停建档。若提示检查结果无法保存，请先恢复本机存储并确认模板内容，或清除路径，重启可能丢失检查结果。清除路径可恢复使用栏目，不会删除文件。
+            模板路径仅在本机生效，手机和电脑请分别检查。检测到模板修改或替换、成功重新选择或清除路径后，空模板兼容会失效。停用期间的变化和部分同名替换可能无法检测。模板为空且不符合兼容条件时会暂停建档。清除路径可恢复使用栏目，不会删除文件。
+
+            若提示检查结果无法保存，请先恢复本机存储并确认模板内容，或清除路径。若所有迁移检查结果均未能保存到本机，完全退出 Obsidian 后，下次启动可能把后来变空的模板误认为升级时已空。若模板恰在最后核验与实际建档之间被修改，拾日可能按核验时的内容创建日记。
 
             定位不会主动改写日记。Obsidian 打开原文时可能将 CRLF 换行统一为 LF。手机端尚未实机验证。
 
@@ -61,9 +63,11 @@ jobs:
 
             - Jump from a search result to a paragraph or block, then return to your results. A uniquely matching unsaved editor can be reused. If the position is uncertain, the original note opens without a jump.
             - Search vault Markdown templates by name or path, or enter the path manually. Templates are checked before selection and note creation. Static Markdown and `{{date}}` are supported.
-            - Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content.
+            - Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content. Each time you successfully save a new note using a compatible blank template, you’ll see “日记已保存。旧模板为空，本次仅写入正文。” (“Note saved. The previous template is blank, so only the body was written.”)
 
-            Template paths are local to each device. Check your phone and computer separately. Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. The check result may be lost on restart. Clearing the path restores configured sections and keeps the file.
+            Template paths are local to each device. Check your phone and computer separately. Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. Clearing the path restores configured sections and keeps the file.
+
+            If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. If none of the migration check results were saved locally and you fully quit Obsidian, the next launch may mistake a template that became blank later for one that was already blank at upgrade. If the template changes between the final check and note creation, Daily Folio may use the content it checked.
 
             Obsidian may normalize CRLF to LF when opening a note. Mobile hardware testing is pending.
         run: |
