@@ -4,10 +4,18 @@ import type DailyFolio from "./main";
 
 const missing = "找不到模板，请重新选择。";
 
-export async function readTemplate(app: App, path: string, date = day()) {
-  const vault = app.vault;
+export async function readTemplate(
+  plugin: DailyFolio,
+  path: string,
+  date = day(),
+  allowLegacy = false,
+) {
+  const vault = plugin.app.vault;
+  const legacy = plugin.legacy;
+  await legacy.ready;
   const file = vault.getAbstractFileByPath(path);
   if (!(file instanceof TFile) || file.path !== path) {
+    legacy.changed(path);
     if (
       vault
         .getMarkdownFiles()
@@ -24,9 +32,15 @@ export async function readTemplate(app: App, path: string, date = day()) {
   } catch {
     throw Error("无法读取模板，请检查文件权限或重新选择。");
   }
-  if (file.path !== path || vault.getAbstractFileByPath(path)?.path !== path)
+  if (file.path !== path || vault.getAbstractFileByPath(path)?.path !== path) {
+    legacy.changed(path);
     throw Error(missing);
-  if (!raw.trim()) throw Error("模板内容为空，请填写内容或重新选择。");
+  }
+  if (raw.trim() || !legacy.allows(file)) legacy.changed(path);
+  if (!raw.trim()) {
+    if (allowLegacy && legacy.allows(file)) return null;
+    throw Error("模板内容为空，请补充内容或更换模板");
+  }
   return template(raw, date);
 }
 
@@ -65,7 +79,11 @@ export function confirmClear(app: App, clear: () => void) {
   m.open();
 }
 
-export function pickTemplate(app: App, accept: (path: string) => void) {
+export function pickTemplate(
+  plugin: DailyFolio,
+  accept: (path: string) => void,
+) {
+  const { app } = plugin;
   const m = new Modal(app);
   m.setTitle("选择模板");
   const panel = m.contentEl;
@@ -93,7 +111,7 @@ export function pickTemplate(app: App, accept: (path: string) => void) {
   function select(path: string) {
     const id = ++revision;
     status.textContent = "正在检查模板…";
-    void readTemplate(app, path).then(
+    void readTemplate(plugin, path).then(
       () => {
         if (id !== revision) return;
         m.close();
@@ -169,6 +187,7 @@ export function templateControls(
   host.addClass("df-template-file");
   let revision = 0;
   function save(path: string) {
+    p.legacy.revoke();
     p.opts.template = path;
     p.save();
     onChange?.();
@@ -188,14 +207,19 @@ export function templateControls(
       host.createEl("strong", { text: path.slice(path.lastIndexOf("/") + 1) });
       host.createEl("small", { text: path });
       const warning = host.createDiv({ attr: { role: "alert" } });
-      void readTemplate(p.app, path).catch((e: Error) => {
-        warning.textContent = e.message;
-      });
+      void readTemplate(p, path, day(), true)
+        .then((raw) => {
+          if (raw === null)
+            warning.textContent = "旧模板为空，新建日记时仅写入正文。";
+        })
+        .catch((e: Error) => {
+          warning.textContent = e.message;
+        });
     }
     const row = host.createDiv({ cls: "df-template-actions" });
     action(row, path ? "更换" : "选择模板", () => {
       revision++;
-      pickTemplate(p.app, save);
+      pickTemplate(p, save);
     });
     if (path)
       action(row, "清除", () => {
@@ -218,7 +242,7 @@ export function templateControls(
     action(form, "应用", () => {
       const candidate = input.value.trim();
       const request = ++revision;
-      void readTemplate(p.app, candidate).then(
+      void readTemplate(p, candidate).then(
         () => {
           if (request === revision && input.isConnected) save(candidate);
         },

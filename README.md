@@ -55,6 +55,8 @@ New cover imports and pastes default to `file/daily-cover/`. Change **题图保�
 
 Use **搜索** to search dates or journal text. You can combine a keyword with a section and a date range. Leave the keyword blank to read all matching sections, or expand a highlighted search result to read the matching paragraph in Markdown. Closing search returns you to the same reading position. The palette menu offers five built-in color palettes that adapt to Obsidian’s light or dark appearance, a fully native option, and a focus mode.
 
+Use **定位此段** or **定位此块** to jump to the source, usually in a new tab. A uniquely matching unsaved editor can be reused. Choose **返回搜索结果** to return to the filtered results. Obsidian may normalize CRLF to LF when opening a note.
+
 ## Files and templates
 
 Set the folder and date format in **日记来源**. Formats like `YYYY/YYYY-MM-DD` and `YYYY/MM/YYYY-MM-DD` find notes in year or month subfolders. The preview shows the number of matching notes, their date range, recent examples, and template compatibility. Applying a source changes where Daily Folio reads and writes. Existing files stay in place.
@@ -64,6 +66,8 @@ Set your sections under **Settings → Daily Folio → 日记模板 → 编辑�
 Use **旧标题别名** in the same dialog to include old headings in search and section filters. Enter one mapping per line, for example `随想 = 每日碎碎念`. Editing and new notes use your current section headings.
 
 The built-in template uses your configured section headings. You can also point **模板文件** at a static Markdown template in the vault. It accepts `{{date}}`. Unsupported placeholders, including Templater expressions, stop note creation.
+
+Search **模板文件** by name or path, or enter the path under **高级**. Choose separately on each device. Make the original template available before first opening the vault after upgrading. A verified, unchanged blank template can still save body text alone. New selections require content. After modification, replacement or reselection, a blank template blocks creation. Clearing the path restores configured sections and keeps the file.
 
 When you write to an existing note, Daily Folio finds the section by heading and appends a missing section at the end. Use Obsidian’s editor for notes with duplicate headings or unclosed code fences. The file count includes empty notes. The streak uses a local text summary to estimate which days contain an entry.
 

@@ -45,17 +45,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.3
+            ## 拾日 0.8.4
 
-            - 选择城市后，在拾日保存今日日记时默认自动记录城市、天气和温度，已有天气不会覆盖。天气会随日记同步，可在设置中关闭自动记录。
-            - 新题图默认存入 `file/daily-cover/`，可自定义目录。首次上传或粘贴时自动创建缺少的目录，历史图片和引用保持原样。
-            - 在拾日正文中插入图片时，如果 Obsidian 附件位置是库根目录，图片会改存到 `file/`。
+            - 搜索结果新增「定位此段」「定位此块」。通常会在新标签页打开原文，有唯一可确认的未保存编辑时复用该标签页。点「返回搜索结果」继续阅读。内容变化导致无法确认位置时，只打开原文。
+            - 在「模板文件」中按文件名或路径搜索库内 Markdown，也可手输路径。选择前和新建日记前都会检查模板。支持静态 Markdown 和 `{{date}}`。
+            - 保留升级时已配置空模板的原有行为，可继续仅保存正文。新选模板须有内容，已有模板后来变空时会提醒并暂停建档。
 
-            ## Daily Folio 0.8.3
+            ### 升级提示
 
-            - After you select a city, saving today’s entry in Daily Folio fills in missing weather with the city, conditions and temperature. This syncs with the note. You can disable automatic recording in settings.
-            - New covers default to `file/daily-cover/`. Choose a custom folder in settings. Missing folders are created on import or paste. Existing images and links stay in place.
-            - Inline images now use `file/` when Obsidian would otherwise save them at the vault root.
+            模板路径仅在本机生效，手机和电脑请分别检查。升级后首次打开库时，请确保原模板已下载且可读。旧空模板每次保存后会提示，栏目设置仍保留。修改、替换模板或成功重新选择后不再享受空模板兼容。确认清除路径可恢复使用栏目，不会删除模板文件。已有日记无需迁移。
+
+            定位不会主动改写日记。Obsidian 打开原文时可能将 CRLF 换行统一为 LF。手机端尚未实机验证。
+
+            ## Daily Folio 0.8.4
+
+            - Jump from a search result to a paragraph or block, then return to your results. A uniquely matching unsaved editor can be reused. If the position is uncertain, the original note opens without a jump.
+            - Search vault Markdown templates by name or path, or enter the path manually. Templates are checked before selection and note creation. Static Markdown and `{{date}}` are supported.
+            - An existing blank template verified on upgrade can still save body text alone. New selections must have content. A template that becomes blank later pauses note creation.
+
+            Template settings are local to each device. Make the original template available before opening the vault after upgrading. Clearing the path restores configured sections. Obsidian may normalize CRLF to LF when opening a note. Mobile hardware testing is pending.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \

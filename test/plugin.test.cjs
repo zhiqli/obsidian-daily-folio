@@ -293,6 +293,216 @@ test("template picker validates vault files, preserves local choices and recheck
   p.onunload();
   host.remove();
 });
+for (const blank of ["", " \t\n"]) {
+  test("upgrade blank template " + JSON.stringify(blank), async () => {
+    const key = "daily-folio-settings",
+      path = "Templates/Old.md";
+    const initial = {
+      template: path,
+      sections: ["日志", "读书"],
+      prompt: "保留",
+    };
+    const files = new Map(),
+      refs = new Map(),
+      events = new Map();
+    const store = new Map();
+    const doc = window.document;
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    const vault = {
+      on(k, fn) {
+        events.set(k, fn);
+      },
+      getMarkdownFiles: () => [...refs.values()],
+      getAbstractFileByPath: (k) => refs.get(k),
+      read: async (f) => {
+        const raw = files.get(f.path);
+        if (raw === null) throw Error("denied");
+        return raw;
+      },
+      createFolder: async () => {},
+      create: async (k, v) => {
+        assert(!files.has(k));
+        files.set(k, v);
+      },
+    };
+    let p,
+      host,
+      layout,
+      failStamp = false,
+      beforeLayout;
+    async function boot(raw, reset = true) {
+      p?.onunload();
+      host?.remove();
+      if (reset) {
+        store.set(key, structuredClone(initial));
+        files.clear();
+        refs.clear();
+        if (raw !== undefined) {
+          files.set(path, raw);
+          refs.set(path, new TFile(path));
+        }
+        for (const k of ["Blank.md", "Good.md"]) refs.set(k, new TFile(k));
+        files.set("Blank.md", blank);
+        files.set("Good.md", "新 {{date}}");
+      }
+      p = new exportsObj.exports.default();
+      p.app = {
+        vault,
+        workspace: {
+          onLayoutReady(fn) {
+            layout = fn;
+          },
+          getLeavesOfType: () => [],
+        },
+        loadLocalStorage: (k) => structuredClone(store.get(k)),
+        saveLocalStorage: (k, v) => {
+          if (failStamp && k === key && v.legacyBlank) throw Error("full");
+          store.set(k, structuredClone(v));
+        },
+      };
+      await p.onload();
+      beforeLayout?.();
+      layout();
+      await tick();
+      host = doc.body.createDiv();
+      p.settingsTab
+        .getSettingDefinitions()[0]
+        .items.find((r) => r.name === "模板文件")
+        .render({ settingEl: host, controlEl: host });
+      await tick();
+    }
+    const click = (root, label) =>
+      [...root.querySelectorAll("button")]
+        .find((b) => b.textContent === label)
+        .click();
+    async function manual(k) {
+      const input = host.querySelector("input");
+      input.value = k;
+      input.oninput();
+      click(host, "应用");
+      await tick();
+    }
+    const save = async (n) => {
+      const d = "2026-11-" + n;
+      await p.write(d, 1, "正文", "daily", null);
+      return files.get("daily/" + d + ".md");
+    };
+    const body = async (n) => {
+      assert.equal(await save(n), "正文\n");
+      assert.equal(notices.pop(), "日记已保存。旧模板为空，本次仅写入正文。");
+      assert.deepEqual(store.get(key).sections, initial.sections);
+      assert.equal(store.get(key).prompt, "保留");
+    };
+    const blocked = async (n) => {
+      await assert.rejects(save(n), /模板内容为空，请补充内容或更换模板/);
+      assert(!files.has("daily/2026-11-" + n + ".md"));
+    };
+    await boot(blank);
+    await body(10);
+    await body(11);
+    await boot(undefined, false);
+    for (const k of [path, "Blank.md", "Templates"]) {
+      await manual(k);
+      assert.equal(p.opts.template, path);
+    }
+    click(host, "更换");
+    await tick();
+    const picker = doc.querySelector(".df-template-picker");
+    [...picker.querySelectorAll("small")]
+      .find((e) => e.textContent === path)
+      .click();
+    await tick();
+    assert.match(picker.textContent, /模板内容为空/);
+    click(picker, "取消");
+    click(host, "清除");
+    click(doc, "取消");
+    p.configureSource();
+    await tick();
+    const preview = doc.querySelector(".df-source-preview");
+    assert.match(preview.textContent, /模板内容为空/);
+    assert(preview.querySelector(".mod-cta").disabled);
+    click(preview, "选择模板");
+    await tick();
+    const nested = doc.querySelector(".df-template-picker");
+    assert.equal(doc.activeElement.textContent, "取消");
+    click(nested, "取消");
+    assert(preview.isConnected);
+    assert(!nested.isConnected);
+    await body(12);
+    files.set(path, "日期 {{date}}");
+    assert.match(await save(13), /日期 2026-11-13/);
+    files.set(path, blank);
+    await blocked(14);
+    await boot(undefined, false);
+    await blocked(15);
+    await boot(blank);
+    click(host, "清除");
+    click(doc, "确认清除");
+    await manual(path);
+    assert.equal(p.opts.template, "");
+    assert.match(await save(16), /## 读书/);
+    await boot(blank);
+    await manual("Good.md");
+    await manual(path);
+    assert.equal(p.opts.template, "Good.md");
+    assert.match(await save(17), /新 2026-11-17/);
+    files.set("Good.md", blank);
+    await blocked(18);
+    await boot(blank);
+    files.set(path, "{{time}}");
+    await assert.rejects(save(19), /双花括号/);
+    files.set(path, blank);
+    await blocked(19);
+    await boot(blank);
+    files.set(path, "普通");
+    await manual(path);
+    files.set(path, blank);
+    await blocked(20);
+    for (const raw of ["普通", null, undefined]) {
+      await boot(raw);
+      files.set(path, blank);
+      refs.set(path, new TFile(path));
+      await blocked(21);
+    }
+    await boot(blank);
+    events.get("modify")(refs.get(path));
+    await blocked(22);
+    await boot(blank);
+    refs.set(path, new TFile(path));
+    await blocked(23);
+    await boot(blank);
+    refs.get(path).stat.mtime++;
+    await boot(undefined, false);
+    await blocked(24);
+    failStamp = true;
+    await boot(blank);
+    failStamp = false;
+    await blocked(25);
+    await boot(undefined, false);
+    await blocked(25);
+    beforeLayout = () => {
+      assert.equal(store.get(key).legacyBlank, null);
+      refs.set(path, new TFile(path));
+      files.set(path, blank);
+    };
+    await boot(undefined);
+    beforeLayout = undefined;
+    await body(26);
+    await boot("有效 {{date}}");
+    assert.match(await save(27), /有效 2026-11-27/);
+    files.set(path, blank);
+    await blocked(28);
+    await boot(blank);
+    files.set(path, null);
+    await assert.rejects(save(29), /无法读取/);
+    assert(!files.has("daily/2026-11-29.md"));
+    await boot(blank);
+    events.get("rename")(new TFile("Moved.md"), path);
+    await blocked(30);
+    p.onunload();
+    host.remove();
+  });
+}
 test("compiled plugin loads, browses, detects stale writes and saves into Markdown", async (t) => {
   t.after(() => window.close());
   t.mock.timers.enable({

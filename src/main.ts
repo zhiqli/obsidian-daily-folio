@@ -26,6 +26,7 @@ import {
 import { Folio, TYPE, themes } from "./view";
 import { tasksApi } from "./todo";
 import { defaultDateFormat, JournalSource } from "./journal-source";
+import { LegacyTemplate } from "./legacy-template";
 import { readTemplate, templateControls } from "./template-picker";
 import { openSourcePreview } from "./source-preview";
 import { SyncController } from "./sync/controller";
@@ -50,11 +51,13 @@ const defaults = {
   startup: false,
   nativeEditor: false,
   template: "",
+  legacyBlank: null as string | null,
   prompt: "",
   focus: false,
 };
 export default class DailyFolio extends Plugin {
   opts = { ...defaults };
+  legacy = new LegacyTemplate(this);
   weather = new Weather(weatherRequest);
   catalog!: Catalog;
   sync!: SyncController;
@@ -72,6 +75,7 @@ export default class DailyFolio extends Plugin {
       ...saved,
       sourceReviewed: saved?.sourceReviewed ?? !!saved,
     };
+    this.legacy.prepare(saved?.legacyBlank);
     let source: JournalSource;
     try {
       source = new JournalSource(this.opts.folder, this.opts.dateFormat);
@@ -112,14 +116,19 @@ export default class DailyFolio extends Plugin {
     const vault = this.app.vault;
     this.app.workspace.onLayoutReady(() => {
       if (this.stopped) return;
+      this.legacy.start();
       void this.catalog.start();
       for (const event of ["create", "modify", "delete"] as const) {
-        const callback = (f: { path: string }) =>
+        const callback = (f: { path: string }) => {
+          this.legacy.changed(f.path, f instanceof TFolder);
           this.catalog.change(f.path, event === "delete");
+        };
         this.registerEvent(vault.on(event as "create", callback));
       }
       this.registerEvent(
         vault.on("rename", (f, old) => {
+          this.legacy.changed(old, f instanceof TFolder);
+          this.legacy.changed(f.path, f instanceof TFolder);
           if (f instanceof TFolder) {
             this.reset();
             return;
@@ -173,6 +182,7 @@ export default class DailyFolio extends Plugin {
       source.format !== this.opts.dateFormat;
     this.opts.folder = source.folder;
     this.opts.dateFormat = source.format;
+    this.legacy.revoke();
     this.opts.template = templatePath;
     this.opts.sourceReviewed = true;
     this.save();
@@ -382,10 +392,13 @@ export default class DailyFolio extends Plugin {
       } else {
         if (f || base !== null) throw Error("文件状态已改变，请重新打开草稿");
         const raw = templatePath
-          ? await readTemplate(this.app, templatePath, d)
+          ? await readTemplate(this, templatePath, d, true)
           : template(builtinFor(sections), d);
         check();
-        written = append(raw, i, text, sections);
+        written =
+          raw === null
+            ? append("", 0, text, [])
+            : append(raw, i, text, sections);
         const cover = this.draftCover(d);
         if (cover) written = withCover(written, cover);
         let parent = "";
@@ -400,7 +413,14 @@ export default class DailyFolio extends Plugin {
           }
           check();
         }
+        if (raw === null) {
+          const current = v.getAbstractFileByPath(templatePath);
+          if (!(current instanceof TFile) || !this.legacy.allows(current))
+            throw Error("模板已变化，请重新保存");
+        }
         await v.create(path, written);
+        if (raw === null)
+          new Notice("日记已保存。旧模板为空，本次仅写入正文。");
         if (cover) this.app.saveLocalStorage("daily-folio-cover:" + path, null);
       }
       this.catalog.change(path);
@@ -412,6 +432,7 @@ export default class DailyFolio extends Plugin {
   }
   onunload() {
     this.stopped = true;
+    this.legacy.close();
     this.sourceModal?.close();
     this.catalog.close();
     window.clearTimeout(this.redraw);

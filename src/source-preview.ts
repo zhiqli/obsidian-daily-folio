@@ -34,7 +34,7 @@ export function openSourcePreview(
 
   const actions = panel.createDiv({ cls: "df-source-actions" });
   actions.createEl("button", { text: "选择模板" }).onclick = () =>
-    pickTemplate(app, (path) => {
+    pickTemplate(plugin, (path) => {
       templatePath.value = path;
       void preview();
     });
@@ -93,7 +93,7 @@ export function openSourcePreview(
         if (!/\.md$/i.test(path) && !app.vault.getAbstractFileByPath(path))
           path += ".md";
         try {
-          await readTemplate(app, path);
+          await readTemplate(plugin, path);
         } catch (error) {
           throw Error(
             "模板不可直接使用。" +
@@ -148,7 +148,7 @@ export function openSourcePreview(
     if (!current.templatePath && opts.template) confirmClear(app, commit);
     else if (current.templatePath) {
       apply.disabled = true;
-      void readTemplate(app, current.templatePath).then(
+      void readTemplate(plugin, current.templatePath).then(
         commit,
         (error: Error) => {
           if (current === selection) {
