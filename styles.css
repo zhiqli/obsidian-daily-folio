@@ -1910,3 +1910,19 @@ textarea.df-aliases {
 .df-template-picker .df-template-actions button {
   min-height: 44px;
 }
+
+.df-template-diagnostic {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-align: start;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.df-template-feedback button {
+  min-height: 44px;
+  white-space: normal;
+  height: auto;
+}

@@ -67,6 +67,18 @@ Use **旧标题别名** in the same dialog to include old headings in search and
 
 The built-in template uses your configured section headings. You can also point **模板文件** at a static Markdown template in the vault. It accepts `{{date}}`. Unsupported placeholders, including Templater expressions, stop note creation.
 
+**Static compatibility mode (0.8.6)** is opt-in for either or both of these exact top-level YAML values. Choose **使用静态兼容模式** in the picker. This choice stays on this device and resets when you replace or clear the path.
+
+```yaml
+---
+type: 日记
+date: <% moment(tp.file.title,'YYYY-MM-DD').format("dddd, MMMM DD, YYYY") %>
+weather: <%tp.file.include("[[weather]]")%>
+---
+```
+
+Daily Folio rereads the template before creation and substitutes the journal date (YYYY-MM-DD) and a blank weather field in memory. It leaves the original and existing entries alone, runs no commands and never includes the weather note. Existing automatic weather settings may fill today’s field after saving, never a past date. Duplicate keys, other commands and unsupported variables block conversion. Select the diagnostic text or copy it with its vault-relative path, available line numbers and suggestions. Check the path before sharing.
+
 Browse folders under **模板文件**, search the entire vault by name or path, or enter the path under **高级**. The picker starts in the saved template’s folder, then tries the core Templates folder and a unique top-level Template or Templates folder (case-insensitive). Canceling preserves the previous selection. Choose separately on each device. Restricted markers in examples and code blocks also block creation. Keep the original and edit a static copy using the reported line numbers.
 
 Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content. Each time you successfully save a new note using a compatible blank template, you’ll see “日记已保存。旧模板为空，本次仅写入正文。” (“Note saved. The previous template is blank, so only the body was written.”)

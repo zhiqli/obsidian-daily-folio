@@ -1,7 +1,9 @@
 import { Modal, TFile, type App } from "obsidian";
-import { day, template } from "./core";
+import { day } from "./core";
+import { renderTemplate, StaticOffer } from "./static-template";
 import type DailyFolio from "./main";
 
+export const storageFailure = "无法保存模板设置，请检查本机存储后重试。";
 const missing = "找不到模板，请重新选择。";
 
 export async function readTemplate(
@@ -9,10 +11,12 @@ export async function readTemplate(
   path: string,
   date = day(),
   allowLegacy = false,
+  enabled = false,
 ) {
   const vault = plugin.app.vault;
   const legacy = plugin.legacy;
   await legacy.ready;
+  if (!relativePath(path)) throw Error("请输入库内相对路径。");
   const file = vault.getAbstractFileByPath(path);
   if (!(file instanceof TFile) || file.path !== path) {
     legacy.changed(path);
@@ -41,7 +45,7 @@ export async function readTemplate(
     if (allowLegacy && legacy.allows(file)) return null;
     throw Error("模板内容为空，请补充内容或更换模板");
   }
-  return template(raw, date);
+  return renderTemplate(raw, date, enabled);
 }
 
 async function templateFolder(app: App) {
@@ -81,7 +85,7 @@ export function confirmClear(app: App, clear: () => void) {
 
 export function pickTemplate(
   plugin: DailyFolio,
-  accept: (path: string) => void,
+  accept: (path: string, enabled: boolean) => boolean | void,
 ) {
   const { app } = plugin;
   const m = new Modal(app);
@@ -124,18 +128,22 @@ export function pickTemplate(
   const up = action(nav, "上级", () => go(parent(current)));
   const location = nav.createEl("strong");
   panel.append(status, list);
-  function select(path: string) {
+  function select(path: string, enabled = false) {
     const id = ++revision;
     status.textContent = "正在检查模板…";
-    void readTemplate(plugin, path).then(
+    void readTemplate(plugin, path, day(), false, enabled).then(
       () => {
         if (id !== revision) return;
+        if (accept(path, enabled) === false) {
+          diagnostic(status, path, Error(storageFailure));
+          action(status, "重试", () => select(path, enabled));
+          return;
+        }
         m.close();
-        accept(path);
       },
       (error: Error) => {
         if (id === revision) {
-          status.textContent = error.message;
+          diagnostic(status, path, error, () => select(path, true));
           action(status, "重试", () => select(path));
           action(status, "更换", () => go(parent(path)));
         }
@@ -231,12 +239,11 @@ export function templateControls(
 ) {
   host.addClass("df-template-file");
   let revision = 0;
-  function save(path: string) {
-    p.legacy.revoke();
-    p.opts.template = path;
-    p.save();
+  function save(path: string, enabled = false) {
+    if (!p.saveTemplate(path, enabled)) return false;
     onChange?.();
     draw();
+    return true;
   }
   function draw() {
     host.empty();
@@ -251,14 +258,21 @@ export function templateControls(
     if (path) {
       host.createEl("strong", { text: path.slice(path.lastIndexOf("/") + 1) });
       host.createEl("small", { text: path });
+      if (p.opts.staticTemplate) host.createDiv({ text: "已启用静态兼容模式" });
       const warning = host.createDiv({ attr: { role: "alert" } });
-      void readTemplate(p, path, day(), true)
+      void readTemplate(p, path, day(), true, p.opts.staticTemplate)
         .then((raw) => {
           if (raw === null)
-            warning.textContent = "旧模板为空，新建日记时仅写入正文。";
+            diagnostic(
+              warning,
+              path,
+              Error("旧模板为空，新建日记时仅写入正文。"),
+              undefined,
+              true,
+            );
         })
         .catch((e: Error) => {
-          warning.textContent = e.message;
+          diagnostic(warning, path, e);
         });
     }
     const row = host.createDiv({ cls: "df-template-actions" });
@@ -269,8 +283,11 @@ export function templateControls(
     if (path)
       action(row, "清除", () => {
         revision++;
-        confirmClear(p.app, () => save(""));
+        confirmClear(p.app, () => {
+          if (!save("")) diagnostic(saveError, path, Error(storageFailure));
+        });
       });
+    const saveError = host.createDiv({ attr: { role: "alert" } });
     const advanced = host.createEl("details");
     advanced.createEl("summary", { text: "高级 · 手动输入路径" });
     const form = advanced.createDiv({ cls: "df-template-actions" });
@@ -284,18 +301,69 @@ export function templateControls(
       revision++;
       error.textContent = "";
     };
-    action(form, "应用", () => {
+    function apply(enabled = false) {
       const candidate = input.value.trim();
       const request = ++revision;
-      void readTemplate(p, candidate).then(
+      void readTemplate(p, candidate, day(), false, enabled).then(
         () => {
-          if (request === revision && input.isConnected) save(candidate);
+          if (
+            request === revision &&
+            input.isConnected &&
+            !save(candidate, enabled)
+          )
+            diagnostic(error, candidate, Error(storageFailure));
         },
         (e: Error) => {
-          if (request === revision) error.textContent = e.message;
+          if (request === revision)
+            diagnostic(error, candidate, e, () => apply(true));
         },
       );
-    });
+    }
+    action(form, "应用", () => apply());
   }
   draw();
+}
+
+function relativePath(path: string) {
+  return (
+    !!path &&
+    !/^(?:[\\/]|~[\\/]|[a-z]+:)|(?:^|[\\/])\.\.(?:[\\/]|$)|[\r\n]/i.test(path)
+  );
+}
+export function diagnostic(
+  host: HTMLElement,
+  path: string,
+  error: Error,
+  enable?: () => void,
+  warning = false,
+) {
+  host.empty();
+  const offer = error instanceof StaticOffer;
+  const text = [
+    relativePath(path) ? "模板路径 · " + path : "",
+    error.message,
+    offer
+      ? "请使用静态兼容模式或更换模板。"
+      : "请核对模板文件和路径，修改后重试或更换模板。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  host.createDiv({ cls: "df-template-diagnostic", text });
+  const row = host.createDiv({
+    cls: "df-template-actions df-template-feedback",
+  });
+  if (offer && enable) action(row, "使用静态兼容模式", enable);
+  action(row, offer || warning ? "复制警告信息" : "复制错误信息", () => {
+    void (async () => {
+      try {
+        await host.ownerDocument.defaultView!.navigator.clipboard.writeText(
+          text,
+        );
+        feedback.textContent = "已复制";
+      } catch {
+        feedback.textContent = "复制失败，请长按选择文字手动复制。";
+      }
+    })();
+  });
+  const feedback = row.createSpan({ attr: { role: "status" } });
 }

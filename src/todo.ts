@@ -1,3 +1,5 @@
+import { TemplateFailure } from "./static-template";
+import { diagnostic } from "./template-picker";
 import { App, Modal, setIcon } from "obsidian";
 import { label } from "./core";
 import { taskDates, taskLine } from "./task-line";
@@ -147,8 +149,11 @@ export function openTodoComposer(
       await write(Number(section.value), line);
       modal.close();
     } catch (error) {
-      message.textContent =
-        error instanceof Error ? error.message : String(error);
+      if (error instanceof TemplateFailure)
+        diagnostic(message, error.path, error);
+      else
+        message.textContent =
+          error instanceof Error ? error.message : String(error);
     } finally {
       saving = save.disabled = false;
       if (advanced) advanced.disabled = false;

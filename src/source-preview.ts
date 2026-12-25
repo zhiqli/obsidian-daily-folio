@@ -1,5 +1,11 @@
 import { Modal } from "obsidian";
-import { confirmClear, pickTemplate, readTemplate } from "./template-picker";
+import {
+  diagnostic,
+  storageFailure,
+  confirmClear,
+  pickTemplate,
+  readTemplate,
+} from "./template-picker";
 import { day } from "./core";
 import {
   JournalSource,
@@ -32,9 +38,11 @@ export function openSourcePreview(
     "留空仅使用已配置的栏目",
   );
 
+  let enabled = opts.staticTemplate;
   const actions = panel.createDiv({ cls: "df-source-actions" });
   actions.createEl("button", { text: "选择模板" }).onclick = () =>
-    pickTemplate(plugin, (path) => {
+    pickTemplate(plugin, (path, mode) => {
+      enabled = mode;
       templatePath.value = path;
       void preview();
     });
@@ -50,7 +58,9 @@ export function openSourcePreview(
   const apply = panel.createEl("button", { cls: "mod-cta", text: "应用来源" });
   let closed = false;
   let revision = 0;
-  let selection: { source: JournalSource; templatePath: string } | undefined;
+  let selection:
+    | { source: JournalSource; templatePath: string; enabled: boolean }
+    | undefined;
   modal.onClose = () => {
     closed = true;
   };
@@ -93,18 +103,23 @@ export function openSourcePreview(
         if (!/\.md$/i.test(path) && !app.vault.getAbstractFileByPath(path))
           path += ".md";
         try {
-          await readTemplate(plugin, path);
+          await readTemplate(plugin, path, day(), false, enabled);
         } catch (error) {
-          throw Error(
-            "模板不可直接使用。" +
-              (error instanceof Error ? error.message : String(error)),
-          );
+          if (closed || revision !== id) return;
+          const e = error instanceof Error ? error : Error("检查失败");
+          e.message = "模板不可直接使用。" + e.message;
+          diagnostic(templateInfo, path, e, () => {
+            enabled = true;
+            void preview();
+          });
+          return;
         }
-        status = "模板 · 可直接使用 · " + path;
+        status =
+          "模板 · " + (enabled ? "静态兼容模式" : "可直接使用") + " · " + path;
       }
       if (closed || revision !== id) return;
       templateInfo.textContent = status;
-      selection = { source, templatePath: path };
+      selection = { source, templatePath: path, enabled };
       apply.disabled = false;
     } catch (error) {
       if (closed || revision !== id) return;
@@ -124,15 +139,21 @@ export function openSourcePreview(
     if (options) {
       folder.value = options.folder;
       format.value = options.format;
+      enabled = false;
       templatePath.value = options.template;
     }
     await preview();
     if (!options && !closed && revision === id + 1)
       detectionInfo.textContent = "未读取到官方 Daily Notes 设置，可手动填写。";
   };
-  folder.oninput = format.oninput = templatePath.oninput = () => void preview();
+  folder.oninput = format.oninput = () => void preview();
+  templatePath.oninput = () => {
+    enabled = false;
+    void preview();
+  };
   read.onclick = () => void readSettings();
   builtin.onclick = () => {
+    enabled = false;
     templatePath.value = "";
     void preview();
   };
@@ -141,22 +162,38 @@ export function openSourcePreview(
     const current = selection;
     const commit = () => {
       if (closed || current !== selection) return;
-      plugin.applySource(current.source, current.templatePath);
+      if (
+        !plugin.saveTemplate(
+          current.templatePath,
+          current.enabled,
+          current.source,
+        )
+      ) {
+        diagnostic(templateInfo, current.templatePath, Error(storageFailure));
+        apply.disabled = false;
+        return;
+      }
       onApply?.();
       modal.close();
     };
     if (!current.templatePath && opts.template) confirmClear(app, commit);
     else if (current.templatePath) {
       apply.disabled = true;
-      void readTemplate(plugin, current.templatePath).then(
-        commit,
-        (error: Error) => {
-          if (current === selection) {
-            templateInfo.textContent = error.message;
-            selection = undefined;
-          }
-        },
-      );
+      void readTemplate(
+        plugin,
+        current.templatePath,
+        day(),
+        false,
+        current.enabled,
+      ).then(commit, (error: Error) => {
+        if (current === selection) {
+          diagnostic(templateInfo, current.templatePath, error, () => {
+            enabled = true;
+            void preview();
+          });
+          selection = undefined;
+        }
+      });
     } else commit();
   };
   modal.open();

@@ -1,3 +1,5 @@
+import { TemplateFailure } from "./static-template";
+import { diagnostic } from "./template-picker";
 import {
   ItemView,
   Component,
@@ -81,6 +83,7 @@ export class Folio extends ItemView {
       this.p.opts.dateFormat,
       this.p.opts.sections,
       this.p.opts.template,
+      this.p.opts.staticTemplate,
     ]);
   }
   private searchModal?: JournalSearch;
@@ -1122,6 +1125,7 @@ export class Folio extends ItemView {
       });
       area.style.tabSize = String(indent.width);
       const footer = el.createDiv({ cls: "df-editor-footer" });
+      const errors = el.createDiv({ attr: { role: "alert" } });
       const hint = footer.createEl("small", {
         text: phone ? "" : "⌘ / Ctrl + Enter 保存 · Esc 收起并保留草稿",
       });
@@ -1205,6 +1209,8 @@ export class Folio extends ItemView {
               this.app.saveLocalStorage(draft, null);
             finish();
           } catch (err) {
+            if (err instanceof TemplateFailure)
+              diagnostic(errors, err.path, err);
             new Notice(String(err), 8000);
           } finally {
             save.disabled = discard.disabled = area.disabled = false;

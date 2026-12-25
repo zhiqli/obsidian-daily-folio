@@ -226,6 +226,118 @@ test("template picker validates vault files, preserves local choices and recheck
     click(host, "应用");
     await tick();
   };
+  const sample = [
+    "---",
+    "type: 日记",
+    `date: <% moment(tp.file.title,'YYYY-MM-DD').format("dddd, MMMM DD, YYYY") %>`,
+    'weather: <%tp.file.include("[[weather]]")%>',
+    "---",
+    "## 日志",
+    "",
+    "```dataview",
+    "TABLE date, weather",
+    "```",
+  ].join("\n");
+  files.set(a, sample);
+  const offer = async () => {
+    panel = await picker();
+    panel.querySelector("small").click();
+    await tick();
+    assert(
+      panel.textContent.includes(
+        "第 3、4 行使用了 Templater。兼容模式会将日期写为日记日期（YYYY-MM-DD），天气留空，不引用 weather 笔记。原模板保持不变。",
+      ),
+    );
+  };
+  let copied;
+  Object.defineProperty(window.navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text) => {
+        copied = text;
+      },
+    },
+  });
+  await offer();
+  click(panel, "复制警告信息");
+  await tick();
+  assert.equal(
+    copied,
+    panel.querySelector(".df-template-diagnostic").textContent,
+  );
+  assert(copied.includes(a) && panel.textContent.includes("已复制"));
+  click(panel, "取消");
+  assert.deepEqual(desktop.get(key), original);
+  await offer();
+  click(panel, "使用静态兼容模式");
+  await tick();
+  assert.equal(desktop.get(key).staticTemplate, true);
+  p.onunload();
+  host.remove();
+  ({ p, host } = await boot(desktop));
+  assert.match(host.textContent, /已启用静态兼容模式/);
+  const created = "daily/2024-02-29.md";
+  await p.write("2024-02-29", 0, "补写", "daily", null);
+  const note = files.get(created);
+  assert.match(note, /date: 2024-02-29\nweather:\n---/);
+  assert(
+    note.includes("补写") &&
+      note.includes("```dataview\nTABLE date, weather\n```") &&
+      !note.includes("<%"),
+  );
+  assert.equal(files.get(a), sample);
+  files.set(
+    a,
+    sample +
+      "\n" +
+      Array(120).fill("<% tp.file.title %>").join("\n") +
+      "\n{{time}}\n<script>",
+  );
+  await assert.rejects(
+    p.write("2024-03-01", 0, "草稿", "daily", null),
+    /第 11、12/,
+  );
+  assert(!files.has("daily/2024-03-01.md"));
+  vault.process = async (file, change) =>
+    files.set(file.path, change(files.get(file.path)));
+  await p.write("2024-02-29", 0, "更新", "daily", note);
+  assert(files.get(created).includes("更新"));
+  files.delete(created);
+  panel = await picker();
+  panel.querySelector("small").click();
+  await tick();
+  click(panel, "复制错误信息");
+  await tick();
+  const diagnostic = panel.querySelector(".df-template-diagnostic");
+  assert.equal(copied, diagnostic.textContent);
+  assert(
+    copied.includes(a) &&
+      copied.includes("129、130 行") &&
+      copied.includes("第 132 行") &&
+      !copied.includes("tp.file"),
+  );
+  window.navigator.clipboard.writeText = async () => {
+    throw Error("denied");
+  };
+  click(panel, "复制错误信息");
+  await tick();
+  assert.match(panel.textContent, /手动复制/);
+  const range = doc.createRange();
+  range.selectNodeContents(diagnostic);
+  assert.equal(range.toString(), copied);
+  delete window.navigator.clipboard;
+  click(panel, "取消");
+  files.set(a, sample);
+  await manual(a);
+  click(host, "使用静态兼容模式");
+  await tick();
+  assert.equal(p.opts.staticTemplate, true);
+  files.set(a, "模板");
+  await manual(a);
+  assert.deepEqual(desktop.get(key), original);
+  await manual("/private/tmp/secret.md");
+  assert(!host.textContent.includes("secret.md"));
+  assert.match(host.textContent, /相对路径/);
   await manual(b.toLowerCase());
   assert.match(host.textContent, /大小写/);
   for (const [raw, reason] of [
@@ -566,6 +678,11 @@ for (const blank of ["", " \t\n"]) {
     click(nested, "取消");
     assert(preview.isConnected);
     assert(!nested.isConnected);
+    const persist = p.app.saveLocalStorage;
+    p.app.saveLocalStorage = () => {};
+    await manual("Good.md");
+    assert.match(host.textContent, /无法保存模板设置/);
+    p.app.saveLocalStorage = persist;
     await body(12);
     files.set(path, "日期 {{date}}");
     assert.match(await save(13), /日期 2026-11-13/);
@@ -908,6 +1025,10 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   c.querySelector(".df-edit .active").click();
   await new Promise((r) => setTimeout(r, 20));
   assert.match(notices.pop(), /找不到模板/);
+  assert.match(
+    c.querySelector(".df-edit .df-template-diagnostic").textContent,
+    /moved.md/,
+  );
   assert.equal(noticeDuration, 8000);
   assert.equal(c.querySelector("textarea").value, "test");
   assert([...store.values()].some((value) => value?.text === "test"));
@@ -1574,8 +1695,25 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.deepEqual(files, beforePreview);
   assert.deepEqual(folders, beforeFolders);
   assert.equal(p.opts.folder, "daily");
-  files.set(templatePath, "可用 {{date}}");
   const sourceInput = preview.querySelectorAll("input")[2];
+  files.set(
+    templatePath,
+    '---\nweather: <%tp.file.include("[[weather]]")%>\n---',
+  );
+  sourceInput.oninput();
+  await wait();
+  Array.from(preview.querySelectorAll("button"))
+    .find((btn) => btn.textContent === "使用静态兼容模式")
+    .click();
+  await wait();
+  assert.equal(preview.querySelector(".mod-cta").disabled, false);
+  assert.equal(p.opts.staticTemplate, false);
+  files.set(templatePath, "{{time}}");
+  preview.querySelector(".mod-cta").click();
+  await wait();
+  assert.match(preview.textContent, /双花括号/);
+  assert.equal(p.opts.template, "");
+  files.set(templatePath, "可用 {{date}}");
   sourceInput.oninput();
   await wait();
   assert.match(preview.textContent, /可直接使用/);

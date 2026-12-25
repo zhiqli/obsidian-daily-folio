@@ -1,3 +1,4 @@
+import { TemplateFailure } from "./static-template";
 import {
   App,
   Modal,
@@ -51,6 +52,7 @@ const defaults = {
   startup: false,
   nativeEditor: false,
   template: "",
+  staticTemplate: false,
   legacyBlank: null as string | null,
   prompt: "",
   focus: false,
@@ -73,6 +75,7 @@ export default class DailyFolio extends Plugin {
     this.opts = {
       ...defaults,
       ...saved,
+      staticTemplate: saved?.staticTemplate === true && !!saved.template,
       sourceReviewed: saved?.sourceReviewed ?? !!saved,
     };
     this.legacy.prepare(saved?.legacyBlank);
@@ -176,17 +179,46 @@ export default class DailyFolio extends Plugin {
     this.save();
     this.configureSource(true);
   }
-  applySource(source: JournalSource, templatePath: string) {
+  saveTemplate(path: string, enabled: boolean, source?: JournalSource) {
+    const next = {
+      ...this.opts,
+      template: path,
+      staticTemplate: !!path && enabled,
+      legacyBlank: null,
+      ...(source
+        ? {
+            folder: source.folder,
+            dateFormat: source.format,
+            sourceReviewed: true,
+          }
+        : {}),
+    };
+    // Preserve the previous choice and blank-template eligibility until the
+    // complete new settings have been written and read back.
+    try {
+      this.app.saveLocalStorage("daily-folio-settings", next);
+      const saved = this.app.loadLocalStorage("daily-folio-settings") as
+        typeof next | null;
+      if (
+        !saved ||
+        saved.template !== path ||
+        saved.staticTemplate !== next.staticTemplate ||
+        saved.legacyBlank !== null ||
+        saved.folder !== next.folder ||
+        saved.dateFormat !== next.dateFormat
+      )
+        return false;
+    } catch {
+      return false;
+    }
     const changed =
-      source.folder !== this.opts.folder ||
-      source.format !== this.opts.dateFormat;
-    this.opts.folder = source.folder;
-    this.opts.dateFormat = source.format;
+      next.folder !== this.opts.folder ||
+      next.dateFormat !== this.opts.dateFormat;
+    Object.assign(this.opts, next);
     this.legacy.revoke();
-    this.opts.template = templatePath;
-    this.opts.sourceReviewed = true;
-    this.save();
+    this.refresh();
     if (changed) this.reset();
+    return true;
   }
   configureSections(onTemplateChange?: () => void) {
     const m = new Modal(this.app);
@@ -362,13 +394,14 @@ export default class DailyFolio extends Plugin {
     if (!valid(d) || !text.trim() || folder !== this.opts.folder)
       throw Error("请检查日期、目录和内容");
     const path = this.path(d);
-    const { sections, template: templatePath } = this.opts;
+    const { sections, template: templatePath, staticTemplate } = this.opts;
     const check = () => {
       if (
         this.stopped ||
         this.path(d) !== path ||
         (expectedPath !== undefined && expectedPath !== path) ||
         sections !== this.opts.sections ||
+        staticTemplate !== this.opts.staticTemplate ||
         templatePath !== this.opts.template
       )
         throw Error("日记来源或模板已变化，请重新打开草稿");
@@ -392,7 +425,15 @@ export default class DailyFolio extends Plugin {
       } else {
         if (f || base !== null) throw Error("文件状态已改变，请重新打开草稿");
         const raw = templatePath
-          ? await readTemplate(this, templatePath, d, true)
+          ? await readTemplate(
+              this,
+              templatePath,
+              d,
+              true,
+              staticTemplate,
+            ).catch((e: unknown) => {
+              throw new TemplateFailure(templatePath, e);
+            })
           : template(builtinFor(sections), d);
         check();
         written =

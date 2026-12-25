@@ -45,10 +45,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.4
+            ## 拾日 0.8.6
 
-            - 搜索结果新增「定位此段」「定位此块」。通常会在新标签页打开原文，有唯一可确认的未保存编辑时复用该标签页。点「返回搜索结果」继续阅读。内容变化导致无法确认位置时，只打开原文。
-            - 在「模板文件」中按文件名或路径搜索库内 Markdown，也可手输路径。选择前和新建日记前都会检查模板。支持静态 Markdown 和 `{{date}}`。
+            - 选择模板时可启用本机静态兼容模式，仅匹配 README 中的两种顶层属性。日期写为日记日期，天气留空。拾日不执行宏、不引用 weather 笔记、不修改原模板。今日天气仍按原设置尝试记录。
+            - 模板提示可选中和复制，包含库内路径、可用行号和处理建议。分享前请检查路径。
             - 空模板兼容仅适用于新建日记。请在升级后首次打开库前下载原模板。只有本机存储正常，且首次库就绪时能确认此前已配置的模板为空或纯空白，才可继续仅写正文并保留栏目设置。新选模板必须有内容。使用兼容的旧空模板时，每次成功保存新建日记都会提示「日记已保存。旧模板为空，本次仅写入正文。」
 
             ### 升级提示
@@ -57,19 +57,19 @@ jobs:
 
             若提示检查结果无法保存，请先恢复本机存储并确认模板内容，或清除路径。若所有迁移检查结果均未能保存到本机，完全退出 Obsidian 后，下次启动可能把后来变空的模板误认为升级时已空。若模板恰在最后核验与实际建档之间被修改，拾日可能按核验时的内容创建日记。
 
-            定位不会主动改写日记。Obsidian 打开原文时可能将 CRLF 换行统一为 LF。手机端尚未实机验证。
+            手机端尚未实机验证。
 
-            ## Daily Folio 0.8.4
+            ## Daily Folio 0.8.6
 
-            - Jump from a search result to a paragraph or block, then return to your results. A uniquely matching unsaved editor can be reused. If the position is uncertain, the original note opens without a jump.
-            - Search vault Markdown templates by name or path, or enter the path manually. Templates are checked before selection and note creation. Static Markdown and `{{date}}` are supported.
+            - Opt in per device to map the exact YAML fields documented in the README to the journal date and blank weather. Daily Folio runs no macros, reads no weather note and leaves the template untouched. Existing automatic weather settings still apply today.
+            - Select or copy diagnostics with vault-relative paths, available line numbers and guidance. Check paths before sharing.
             - Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content. Each time you successfully save a new note using a compatible blank template, you’ll see “日记已保存。旧模板为空，本次仅写入正文。” (“Note saved. The previous template is blank, so only the body was written.”)
 
             Template paths are local to each device. Check your phone and computer separately. Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. Clearing the path restores configured sections and keeps the file.
 
             If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. If none of the migration check results were saved locally and you fully quit Obsidian, the next launch may mistake a template that became blank later for one that was already blank at upgrade. If the template changes between the final check and note creation, Daily Folio may use the content it checked.
 
-            Obsidian may normalize CRLF to LF when opening a note. Mobile hardware testing is pending.
+            Mobile hardware testing is pending.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \
