@@ -292,6 +292,26 @@ test("template picker validates vault files, preserves local choices and recheck
   click(panel, "取消");
   for (let i = 0; i < 81; i++) files.delete("Notes/Batch/" + i + ".md");
   const write = () => p.write("2026-12-20", 0, "正文", "daily", null);
+  const guidance =
+    "，拾日无法套用。请保留原件，另存静态副本。仅日记日期可改用 {{date}}。原设置已保留。";
+  for (const [raw, reason] of [
+    ["标题\n<ScRiPt>\n</sCrIPT>", "第 2、3 行含 script 脚本标记"],
+    ["标题\n<%*\nconst a = 2\n%>", "第 2 行含 Templater 标记"],
+    ["<% tp.date.now() %> #example", "第 1 行含 Templater 标记"],
+  ]) {
+    files.set(b, raw);
+    panel = await picker();
+    panel.querySelector("small").click();
+    await tick();
+    assert(panel.textContent.includes(reason + guidance), panel.textContent);
+    click(panel, "取消");
+    await manual(b);
+    assert(host.textContent.includes(reason + guidance));
+    await assert.rejects(write(), { message: reason + guidance });
+    assert.equal(files.get(b), raw);
+    assert.equal(files.size, 2);
+    assert.equal(desktop.get(key).template, b);
+  }
   files.set(b, "{{time}}");
   await assert.rejects(write(), /双花括号/);
   files.delete(b);
@@ -1986,3 +2006,10 @@ async function checkSearchNavigation(Search) {
   assert.equal(doc.activeElement, input());
   modal.dispose();
 }
+
+test("distributed bundle does not reference dependencies outside the project", () => {
+  assert.doesNotMatch(
+    bundle,
+    /(?:\.\.\/)+(?:[^"\n]*\/)?node_modules\/|\/(?:Users|home|private\/tmp)\/[^/\n]+\/[^\n]*node_modules\//,
+  );
+});

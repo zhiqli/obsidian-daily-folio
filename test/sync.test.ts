@@ -547,3 +547,59 @@ test("bulk review boundaries, merged thresholds and changed snapshot", async () 
   await sync();
   assert.equal(asks, 2);
 });
+
+test("review compares each category without mutating display order", async () => {
+  const { matches } = await import("../src/sync/run");
+  const a = {
+    head: "same",
+    here: new Map([["one", "id"]]),
+    report: {
+      local: ["z", "a"],
+      remote: ["y", "b"],
+      both: ["2", "1"],
+      equal: ["4", "3"],
+      removed: ["z", "y"],
+      excluded: ["9", "8"],
+    },
+  };
+  const b = structuredClone(a);
+  for (const paths of Object.values(b.report)) paths.reverse();
+  const before = structuredClone([a, b]);
+  assert(matches(a, b));
+  assert.deepEqual([a, b], before);
+  for (const paths of Object.values(b.report)) {
+    const old = paths[0];
+    paths[0] = "other";
+    assert(!matches(a, b));
+    paths[0] = old;
+  }
+});
+
+test("content, head, path set and exclusion changes each require a fresh decision before publishing", async () => {
+  for (const change of ["content", "head", "paths", "scope"]) {
+    const { run, disk, sync, commits } = fixture();
+    disk.set("one", "v1");
+    disk.set("private/a", "secret");
+    let asks = 0;
+    run.confirm = async (_report, _first, _plan, changed) => {
+      assert.equal(commits(), 0);
+      assert.equal(changed, asks > 0);
+      if (++asks === 1) {
+        if (change === "content") disk.set("one", "v2");
+        if (change === "paths") disk.set("two", "v1");
+        if (change === "scope") disk.set("private/b", "hidden");
+        if (change === "head") {
+          const snapshot = run.remote.snapshot;
+          run.remote.snapshot = async () => ({
+            ...(await snapshot())!,
+            head: "new",
+          });
+        }
+      }
+      return "merge";
+    };
+    await sync();
+    assert.equal(asks, 2, change);
+    assert.equal(commits(), 1);
+  }
+});

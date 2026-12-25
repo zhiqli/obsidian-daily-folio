@@ -437,3 +437,25 @@ test("template diagnostics distinguish examples from macros without executing ei
   for (const raw of ["{{time}}", "{{ date }}"])
     assert.throws(() => template(raw, day()), /双花括号/);
 });
+
+test("macro diagnostics retain opening lines across multiline bodies and distinguish literal examples", () => {
+  const real =
+    "日记\r\n<%*\r\nconst a = 2\r\n%>\r\n<%\r\ntp.date.now()\r\n%> #example\r\n#example <% tp.date.now() %>";
+  assert.throws(() => template(real, day()), /第 2、5、8 行含 Templater 标记/);
+  for (const text of [
+    "Example: <% tp.date.now() %>",
+    "示例 <%*\nconst a = 2\n%>",
+    "<%*",
+    "<% tp.date.now()",
+    "<% foo %>",
+  ]) {
+    assert.throws(
+      () => template(text, day()),
+      /第 1 行发现受限标记，示例也会触发/,
+    );
+  }
+  assert.throws(
+    () => template("<%\n<% tp.date.now() %>", day()),
+    /第 1 行发现受限标记[\s\S]*第 2 行含 Templater/,
+  );
+});

@@ -104,9 +104,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// ../../../Users/zhiqli/github/daily/node_modules/ignore/index.js
+// node_modules/ignore/index.js
 var require_ignore = __commonJS({
-  "../../../Users/zhiqli/github/daily/node_modules/ignore/index.js"(exports, module2) {
+  "node_modules/ignore/index.js"(exports, module2) {
     function makeArray(subject) {
       return Array.isArray(subject) ? subject : [subject];
     }
@@ -1004,10 +1004,17 @@ function builtinFor(names) {
 function template(raw, d) {
   if (!valid(d)) throw Error("\u65E5\u671F\u65E0\u6548");
   const issues = /* @__PURE__ */ new Map();
+  const source = raw.replace(/\r\n?/g, "\n");
+  const macros = /* @__PURE__ */ new Set();
+  for (const match of source.matchAll(/<%((?:(?!<%|%>)[\s\S])*)%>/g)) {
+    if (/^[-_+]?\s*(?:tp\.\w|\*\s*\S|await\s+\S)/.test(match[1]))
+      macros.add(match.index);
+  }
+  let offset = 0;
   let fence = "";
-  for (const [i, line] of raw.split(/\r\n?|\n/).entries()) {
+  for (const [i, line] of source.split("\n").entries()) {
     const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    const example = fence || delimiter || /`|示例|例子|例如|example|样例/i.test(line);
+    const example = fence || delimiter || /`|示例|例子|例如|样例|(?:^|\s)examples?\s*[:：]/i.test(line);
     if (delimiter) {
       if (!fence) fence = delimiter;
       else if (delimiter.startsWith(fence) && line.trim() === delimiter)
@@ -1020,14 +1027,14 @@ function template(raw, d) {
     };
     const ambiguous = "\u53D1\u73B0\u53D7\u9650\u6807\u8BB0\uFF0C\u793A\u4F8B\u4E5F\u4F1A\u89E6\u53D1\u3002\u8BF7\u5728\u526F\u672C\u4E2D\u8F6C\u4E49\u6216\u6539\u5199\u540E\u91CD\u8BD5\u3002";
     const suffix = "\uFF0C\u62FE\u65E5\u65E0\u6CD5\u5957\u7528\u3002\u8BF7\u4FDD\u7559\u539F\u4EF6\uFF0C\u53E6\u5B58\u9759\u6001\u526F\u672C\u3002\u4EC5\u65E5\u8BB0\u65E5\u671F\u53EF\u6539\u7528 {{date}}\u3002\u539F\u8BBE\u7F6E\u5DF2\u4FDD\u7559\u3002";
-    if (line.includes("<%"))
+    for (const marker2 of line.matchAll(/<%/g)) {
       add(
-        !example && /<%[-_+]?\s*(?:tp\.|\*\s*\S|await\s+).+?%>/.test(line) ? "\u542B Templater \u6807\u8BB0" + suffix : ambiguous
+        !example && macros.has(offset + marker2.index) ? "\u542B Templater \u6807\u8BB0" + suffix : ambiguous
       );
+    }
+    offset += line.length + 1;
     if (/<\/?script\b/i.test(line))
-      add(
-        example ? ambiguous : "\u542B script \u811A\u672C\u6807\u8BB0\uFF0C\u62FE\u65E5\u65E0\u6CD5\u5957\u7528\u3002\u8BF7\u4FDD\u7559\u539F\u4EF6\uFF0C\u53E6\u5B58\u9759\u6001\u526F\u672C\u3002\u539F\u8BBE\u7F6E\u5DF2\u4FDD\u7559\u3002"
-      );
+      add(example ? ambiguous : "\u542B script \u811A\u672C\u6807\u8BB0" + suffix);
     const rest = line.replaceAll("{{date}}", "");
     if (/\{\{|\}\}/.test(rest))
       add(
@@ -5555,7 +5562,7 @@ var Policy = class {
   }
 };
 
-// ../../../Users/zhiqli/github/daily/node_modules/node-diff3/dist/diff3.mjs
+// node_modules/node-diff3/dist/diff3.mjs
 function LCS(buffer1, buffer2) {
   let equivalenceClasses = /* @__PURE__ */ Object.create(null);
   for (let j = 0; j < buffer2.length; j++) {
@@ -5897,7 +5904,11 @@ function sibling(path, taken) {
 function matches(a, b) {
   if (a.head !== b.head || a.here.size !== b.here.size) return false;
   for (const [p, id] of a.here) if (b.here.get(p) !== id) return false;
-  return JSON.stringify(a.report) === JSON.stringify(b.report);
+  return Object.keys(a.report).every((category) => {
+    const left = [...a.report[category]].sort();
+    const right = [...b.report[category]].sort();
+    return left.length === right.length && left.every((path, i) => path === right[i]);
+  });
 }
 async function scan2(run) {
   const { local, remote, state, check } = run;

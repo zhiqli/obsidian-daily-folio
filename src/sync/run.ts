@@ -79,7 +79,14 @@ export type Review = { head: string; here: Tree; report: Report };
 export function matches(a: Review, b: Review) {
   if (a.head !== b.head || a.here.size !== b.here.size) return false;
   for (const [p, id] of a.here) if (b.here.get(p) !== id) return false;
-  return JSON.stringify(a.report) === JSON.stringify(b.report);
+  // Vault enumeration order is unstable. Preserve the UI order in both reports.
+  return (Object.keys(a.report) as (keyof Report)[]).every((category) => {
+    const left = [...a.report[category]].sort();
+    const right = [...b.report[category]].sort();
+    return (
+      left.length === right.length && left.every((path, i) => path === right[i])
+    );
+  });
 }
 
 export async function scan(

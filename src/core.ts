@@ -130,11 +130,21 @@ export function builtinFor(names: string[]) {
 export function template(raw: string, d: string) {
   if (!valid(d)) throw Error("日期无效");
   const issues = new Map<string, number[]>();
+  // Classify complete expressions by their opening line. Never evaluate them.
+  const source = raw.replace(/\r\n?/g, "\n");
+  const macros = new Set<number>();
+  for (const match of source.matchAll(/<%((?:(?!<%|%>)[\s\S])*)%>/g)) {
+    if (/^[-_+]?\s*(?:tp\.\w|\*\s*\S|await\s+\S)/.test(match[1]))
+      macros.add(match.index);
+  }
+  let offset = 0;
   let fence = "";
-  for (const [i, line] of raw.split(/\r\n?|\n/).entries()) {
+  for (const [i, line] of source.split("\n").entries()) {
     const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
     const example =
-      fence || delimiter || /`|示例|例子|例如|example|样例/i.test(line);
+      fence ||
+      delimiter ||
+      /`|示例|例子|例如|样例|(?:^|\s)examples?\s*[:：]/i.test(line);
     if (delimiter) {
       if (!fence) fence = delimiter;
       else if (delimiter.startsWith(fence) && line.trim() === delimiter)
@@ -149,18 +159,16 @@ export function template(raw: string, d: string) {
       "发现受限标记，示例也会触发。请在副本中转义或改写后重试。";
     const suffix =
       "，拾日无法套用。请保留原件，另存静态副本。仅日记日期可改用 {{date}}。原设置已保留。";
-    if (line.includes("<%"))
+    for (const marker of line.matchAll(/<%/g)) {
       add(
-        !example && /<%[-_+]?\s*(?:tp\.|\*\s*\S|await\s+).+?%>/.test(line)
+        !example && macros.has(offset + marker.index)
           ? "含 Templater 标记" + suffix
           : ambiguous,
       );
+    }
+    offset += line.length + 1;
     if (/<\/?script\b/i.test(line))
-      add(
-        example
-          ? ambiguous
-          : "含 script 脚本标记，拾日无法套用。请保留原件，另存静态副本。原设置已保留。",
-      );
+      add(example ? ambiguous : "含 script 脚本标记" + suffix);
     const rest = line.replaceAll("{{date}}", "");
     if (/\{\{|\}\}/.test(rest))
       add(

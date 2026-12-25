@@ -493,6 +493,15 @@ async function run(method, t) {
   fire(30000);
   await wait(() => !p.sync.busy);
   // A simulated slow scan on each side of one bulk review. Both limits fire.
+  const adapter = p.app.vault.adapter;
+  const originalList = adapter.list;
+  let reverse = false;
+  adapter.list = async (dir) => {
+    const listing = await originalList(dir);
+    reverse = !reverse;
+    if (reverse) listing.files.reverse();
+    return listing;
+  };
   const savedState = p.sync.state;
   const originalConnection = p.sync.connection;
   const base = new Map(savedState.base);
@@ -555,11 +564,12 @@ async function run(method, t) {
   p.sync.ui.dialog.close();
   fake.Platform.isMobile = false;
   const beforeManual = opened;
-  commands.get("sync")();
+  doc.querySelector(".df-sync-icon").click();
   await slow();
   await click("确认同步");
   await slow();
   await wait(() => !p.sync.busy);
+  adapter.list = originalList;
   assert.equal(opened, beforeManual + 1);
   assert.equal(writes, 1);
   assert.equal(notices.length, 0);
