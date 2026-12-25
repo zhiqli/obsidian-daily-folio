@@ -53,7 +53,6 @@ function link(el: HTMLElement, title: string, href: string) {
   });
 }
 export class SyncUI {
-  private wait?: Modal;
   private dialog?: Modal;
   private draw?: () => void;
   private setting?: HTMLElement;
@@ -81,15 +80,10 @@ export class SyncUI {
   cancel() {
     this.cancelled = true;
     this.s.screen.stop();
-    this.endWait();
   }
-  endWait() {
-    this.wait?.close();
-    this.wait = undefined;
-  }
+
   refresh() {
-    if (this.setting?.isConnected)
-      this.setting.setText(this.s.busy ? this.s.c.branch : this.s.label);
+    if (this.setting?.isConnected) this.setting.setText(this.s.label);
     if (this.manual?.isConnected) this.updateManual(this.manual);
     this.draw?.();
   }
@@ -116,7 +110,7 @@ export class SyncUI {
     );
     status.createSpan({ text: c.repo });
     this.setting = status.createEl("small", {
-      text: s.busy ? c.branch : s.label,
+      text: s.label,
     });
     this.manual = this.manualButton(el);
   }
@@ -151,9 +145,32 @@ export class SyncUI {
       binding: crypto.randomUUID(),
       secret: "daily-folio-" + crypto.randomUUID(),
     };
-    const hasGit = await s.app.vault.adapter.exists(".git");
+
     if (!s.c.enabled) return;
     const m = this.modal("连接 GitHub");
+    const detectVault = async () => {
+      let hasGit: boolean;
+      try {
+        hasGit = await s.app.vault.adapter.exists(".git");
+      } catch {
+        m.contentEl.empty();
+        m.contentEl.createEl("p", { text: "无法检查库目录，请检查读取权限。" });
+        button(m.contentEl, "重新检测", detectVault);
+        return;
+      }
+      if (this.dialog !== m || !s.c.enabled) return;
+      m.contentEl.empty();
+      await this.configureDialog(m, c, hasGit, reuse);
+    };
+    await detectVault();
+  }
+  private async configureDialog(
+    m: Modal,
+    c: Config,
+    hasGit: boolean,
+    reuse: boolean,
+  ) {
+    const s = this.s;
     const el = m.contentEl;
     let once = false;
     let live = true,
@@ -168,6 +185,22 @@ export class SyncUI {
       this.dialog = undefined;
       if (!keep && stored && c.secret !== s.c.secret)
         s.credentials(c).write({ access_token: "" });
+    };
+    const retryNetwork = (target: HTMLElement, task: () => Promise<void>) => {
+      once = false;
+      if (s.network) {
+        button(target, "重试", task);
+        return;
+      }
+      button(target, "仅允许本次重试和首次同步", () => {
+        once = true;
+        return task();
+      });
+      button(target, "允许移动网络同步并继续", () => {
+        s.c.mobileData = c.mobileData = true;
+        s.persist();
+        return task();
+      });
     };
     const bind = (approval?: { review: Review; strategy: Strategy }) => {
       check();
@@ -329,7 +362,7 @@ export class SyncUI {
             preview.createEl("small", {
               text: error instanceof Error ? error.message : "加载失败",
             });
-            button(preview, "重试", () => load(task));
+            retryNetwork(preview, () => load(task));
           }
         };
         const inspect = async (guard: () => void) => {
@@ -404,7 +437,13 @@ export class SyncUI {
         repo.onchange = () => void load(selectRepo);
         branch.onchange = () => void load(inspect);
         if (c.secret === s.c.secret)
-          button(help, "重新登录 GitHub", () => this.setup());
+          button(help, "重新登录 GitHub", () => {
+            revision++;
+            reuse = false;
+            c.secret = "daily-folio-" + crypto.randomUUID();
+            once = false;
+            show();
+          });
         button(help, "刷新仓库列表", () => load(list));
         await load(list);
       };
@@ -425,6 +464,10 @@ export class SyncUI {
         body,
         "使用 GitHub 登录",
         async () => {
+          if (!once && !s.network) {
+            show();
+            return;
+          }
           c.client = client.value.trim();
           if (!c.client)
             throw Error("尚未配置 GitHub App Client ID，可使用下方个人令牌");
@@ -444,6 +487,14 @@ export class SyncUI {
               );
             });
             await choose();
+          } catch (error) {
+            if (!live) return;
+            code.empty();
+            code.createEl("small", {
+              text: error instanceof Error ? error.message : "登录失败",
+            });
+            once = false;
+            if (!s.network) button(code, "重试", show);
           } finally {
             if (!stored) {
               useToken.disabled = false;
@@ -477,6 +528,10 @@ export class SyncUI {
         text: "选择 Only select repositories，指定笔记仓库并授予 Contents 读写权限。密钥存储可由其他插件访问，请仅使用可信插件。",
       });
       const useToken = button(body, "使用令牌", async () => {
+        if (!once && !s.network) {
+          show();
+          return;
+        }
         if (!token.value.trim()) throw Error("请输入令牌");
         c.client = "";
         s.credentials(c).write({ access_token: token.value.trim() });
@@ -568,6 +623,12 @@ export class SyncUI {
   }
   allowNetwork() {
     const m = this.modal("未确认 Wi-Fi");
+    button(m.contentEl, "始终允许移动网络同步", () => {
+      this.s.c.mobileData = true;
+      this.s.persist();
+      m.close();
+      this.s.trigger("manual");
+    });
     m.contentEl.createEl("p", {
       text: "本次同步可能使用移动流量，之后仍仅在 Wi-Fi 下自动同步。",
     });
@@ -680,17 +741,33 @@ export class SyncUI {
     button(actions, "取消", () => m.close());
     button(
       actions,
-      this.s.policy.offline ? "保存到本地" : "保存并同步",
+      this.s.policy.offline ||
+        this.s.awaitingUser ||
+        !this.s.network ||
+        window.navigator.onLine === false ||
+        this.s.state.conflicts.size > 1
+        ? "保存到本地"
+        : "保存并同步",
       async () => {
         await draft.save(editor.value);
         m.close();
-        new Notice("已保存合并结果");
       },
       true,
     );
   }
   panel() {
     const s = this.s;
+    if (
+      s.awaitingUser &&
+      !s.busy &&
+      !s.policy.auth &&
+      Date.now() >= s.policy.retryAt &&
+      window.navigator.onLine !== false
+    ) {
+      s.trigger("manual");
+      return;
+    }
+    if (this.draw && this.dialog) return;
     const m = this.modal("同步状态");
     const el = m.contentEl;
     const label = el.createEl("strong");
@@ -699,7 +776,10 @@ export class SyncUI {
     const paths = el.createDiv();
     const manual = this.manualButton(el, () => m.close());
     button(el, "同步设置", () => this.advanced());
+    button(el, "收起", () => m.close());
+    const cancel = button(el, "取消本次同步", () => this.cancel());
     this.draw = () => {
+      cancel.hidden = !s.busy;
       label.setText(s.busy ? "同步进度" : s.label);
       const count = s.state.conflicts.size;
       message.setText(
@@ -736,19 +816,6 @@ export class SyncUI {
       }
     };
     this.draw();
-  }
-  waiting() {
-    if (this.dialog || this.wait) return;
-    const m = (this.wait = new Modal(this.s.app));
-    m.setTitle("正在同步笔记库");
-    const progress = m.contentEl.createEl("p", { text: this.s.progress });
-    this.draw = () => progress.setText(this.s.progress);
-    button(m.contentEl, "稍后同步", () => this.cancel());
-    m.onClose = () => {
-      this.wait = undefined;
-      this.draw = undefined;
-    };
-    m.open();
   }
   private reviewControls(
     el: HTMLElement,
@@ -815,7 +882,6 @@ export class SyncUI {
     );
   }
   confirm(report: Report, first: boolean, changed = false) {
-    this.endWait();
     const m = this.modal(first ? "首次同步确认" : "确认批量变更"),
       el = m.contentEl;
     el.createEl("p", { text: this.s.c.repo + " · " + this.s.c.branch });

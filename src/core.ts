@@ -129,10 +129,53 @@ export function builtinFor(names: string[]) {
 }
 export function template(raw: string, d: string) {
   if (!valid(d)) throw Error("日期无效");
-  if (raw.includes("<%") || /<script\b/i.test(raw))
-    throw Error("模板包含脚本标记，请移除脚本或重新选择。");
-  if (/\{\{|\}\}/.test(raw.replaceAll("{{date}}", "")))
-    throw Error("模板包含不支持的双花括号变量，仅支持 {{date}}。");
+  const issues = new Map<string, number[]>();
+  let fence = "";
+  for (const [i, line] of raw.split(/\r\n?|\n/).entries()) {
+    const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    const example =
+      fence || delimiter || /`|示例|例子|例如|example|样例/i.test(line);
+    if (delimiter) {
+      if (!fence) fence = delimiter;
+      else if (delimiter.startsWith(fence) && line.trim() === delimiter)
+        fence = "";
+    }
+    const add = (message: string) => {
+      const lines = issues.get(message) ?? [];
+      if (lines[lines.length - 1] !== i + 1) lines.push(i + 1);
+      issues.set(message, lines);
+    };
+    const ambiguous =
+      "发现受限标记，示例也会触发。请在副本中转义或改写后重试。";
+    const suffix =
+      "，拾日无法套用。请保留原件，另存静态副本。仅日记日期可改用 {{date}}。原设置已保留。";
+    if (line.includes("<%"))
+      add(
+        !example && /<%[-_+]?\s*(?:tp\.|\*\s*\S|await\s+).+?%>/.test(line)
+          ? "含 Templater 标记" + suffix
+          : ambiguous,
+      );
+    if (/<\/?script\b/i.test(line))
+      add(
+        example
+          ? ambiguous
+          : "含 script 脚本标记，拾日无法套用。请保留原件，另存静态副本。原设置已保留。",
+      );
+    const rest = line.replaceAll("{{date}}", "");
+    if (/\{\{|\}\}/.test(rest))
+      add(
+        !example && /\{\{[^{}]+\}\}/.test(rest)
+          ? "含不支持的双花括号变量" + suffix
+          : ambiguous,
+      );
+  }
+  if (issues.size)
+    throw Error(
+      Array.from(
+        issues,
+        ([message, lines]) => "第 " + lines.join("、") + " 行" + message,
+      ).join("\n"),
+    );
   return raw.replaceAll("{{date}}", d);
 }
 type Line = {

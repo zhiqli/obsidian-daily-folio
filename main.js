@@ -104,9 +104,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// node_modules/ignore/index.js
+// ../../../Users/zhiqli/github/daily/node_modules/ignore/index.js
 var require_ignore = __commonJS({
-  "node_modules/ignore/index.js"(exports, module2) {
+  "../../../Users/zhiqli/github/daily/node_modules/ignore/index.js"(exports, module2) {
     function makeArray(subject) {
       return Array.isArray(subject) ? subject : [subject];
     }
@@ -1003,10 +1003,44 @@ function builtinFor(names) {
 }
 function template(raw, d) {
   if (!valid(d)) throw Error("\u65E5\u671F\u65E0\u6548");
-  if (raw.includes("<%") || /<script\b/i.test(raw))
-    throw Error("\u6A21\u677F\u5305\u542B\u811A\u672C\u6807\u8BB0\uFF0C\u8BF7\u79FB\u9664\u811A\u672C\u6216\u91CD\u65B0\u9009\u62E9\u3002");
-  if (/\{\{|\}\}/.test(raw.replaceAll("{{date}}", "")))
-    throw Error("\u6A21\u677F\u5305\u542B\u4E0D\u652F\u6301\u7684\u53CC\u82B1\u62EC\u53F7\u53D8\u91CF\uFF0C\u4EC5\u652F\u6301 {{date}}\u3002");
+  const issues = /* @__PURE__ */ new Map();
+  let fence = "";
+  for (const [i, line] of raw.split(/\r\n?|\n/).entries()) {
+    const delimiter = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    const example = fence || delimiter || /`|示例|例子|例如|example|样例/i.test(line);
+    if (delimiter) {
+      if (!fence) fence = delimiter;
+      else if (delimiter.startsWith(fence) && line.trim() === delimiter)
+        fence = "";
+    }
+    const add = (message) => {
+      const lines = issues.get(message) ?? [];
+      if (lines[lines.length - 1] !== i + 1) lines.push(i + 1);
+      issues.set(message, lines);
+    };
+    const ambiguous = "\u53D1\u73B0\u53D7\u9650\u6807\u8BB0\uFF0C\u793A\u4F8B\u4E5F\u4F1A\u89E6\u53D1\u3002\u8BF7\u5728\u526F\u672C\u4E2D\u8F6C\u4E49\u6216\u6539\u5199\u540E\u91CD\u8BD5\u3002";
+    const suffix = "\uFF0C\u62FE\u65E5\u65E0\u6CD5\u5957\u7528\u3002\u8BF7\u4FDD\u7559\u539F\u4EF6\uFF0C\u53E6\u5B58\u9759\u6001\u526F\u672C\u3002\u4EC5\u65E5\u8BB0\u65E5\u671F\u53EF\u6539\u7528 {{date}}\u3002\u539F\u8BBE\u7F6E\u5DF2\u4FDD\u7559\u3002";
+    if (line.includes("<%"))
+      add(
+        !example && /<%[-_+]?\s*(?:tp\.|\*\s*\S|await\s+).+?%>/.test(line) ? "\u542B Templater \u6807\u8BB0" + suffix : ambiguous
+      );
+    if (/<\/?script\b/i.test(line))
+      add(
+        example ? ambiguous : "\u542B script \u811A\u672C\u6807\u8BB0\uFF0C\u62FE\u65E5\u65E0\u6CD5\u5957\u7528\u3002\u8BF7\u4FDD\u7559\u539F\u4EF6\uFF0C\u53E6\u5B58\u9759\u6001\u526F\u672C\u3002\u539F\u8BBE\u7F6E\u5DF2\u4FDD\u7559\u3002"
+      );
+    const rest = line.replaceAll("{{date}}", "");
+    if (/\{\{|\}\}/.test(rest))
+      add(
+        !example && /\{\{[^{}]+\}\}/.test(rest) ? "\u542B\u4E0D\u652F\u6301\u7684\u53CC\u82B1\u62EC\u53F7\u53D8\u91CF" + suffix : ambiguous
+      );
+  }
+  if (issues.size)
+    throw Error(
+      Array.from(
+        issues,
+        ([message, lines]) => "\u7B2C " + lines.join("\u3001") + " \u884C" + message
+      ).join("\n")
+    );
   return raw.replaceAll("{{date}}", d);
 }
 function scan(raw, names = defaults) {
@@ -4699,7 +4733,10 @@ function pickTemplate(plugin, accept) {
   const cancel = action(bar, "\u53D6\u6D88", () => m.close());
   const query = bar.createEl("input", {
     type: "search",
-    attr: { placeholder: "\u641C\u7D22\u6587\u4EF6\u540D\u6216\u8DEF\u5F84", "aria-label": "\u641C\u7D22\u6587\u4EF6\u540D\u6216\u8DEF\u5F84" }
+    attr: {
+      placeholder: "\u5168\u5E93\u641C\u7D22\u6587\u4EF6\u540D\u6216\u8DEF\u5F84",
+      "aria-label": "\u641C\u7D22\u6587\u4EF6\u540D\u6216\u8DEF\u5F84"
+    }
   });
   action(bar, "\u6E05\u7A7A", () => {
     query.value = "";
@@ -4708,7 +4745,20 @@ function pickTemplate(plugin, accept) {
   const status = panel.createDiv({ attr: { role: "status" } });
   const list = panel.createDiv({ cls: "df-template-list" });
   let files = [];
-  let prefix = "";
+  const folders = /* @__PURE__ */ new Set();
+  const parent = (path) => path.substring(0, path.lastIndexOf("/"));
+  const children = /* @__PURE__ */ new Map();
+  let current = "";
+  const nav = panel.createDiv({ cls: "df-template-actions" });
+  const go = (path) => {
+    current = path;
+    query.value = "";
+    render();
+  };
+  action(nav, "\u5E93\u6839", () => go(""));
+  const up = action(nav, "\u4E0A\u7EA7", () => go(parent(current)));
+  const location = nav.createEl("strong");
+  panel.append(status, list);
   function select(path) {
     const id = ++revision;
     status.textContent = "\u6B63\u5728\u68C0\u67E5\u6A21\u677F\u2026";
@@ -4719,7 +4769,11 @@ function pickTemplate(plugin, accept) {
         accept(path);
       },
       (error) => {
-        if (id === revision) status.textContent = error.message;
+        if (id === revision) {
+          status.textContent = error.message;
+          action(status, "\u91CD\u8BD5", () => select(path));
+          action(status, "\u66F4\u6362", () => go(parent(path)));
+        }
       }
     );
   }
@@ -4728,9 +4782,11 @@ function pickTemplate(plugin, accept) {
     status.textContent = "";
     list.empty();
     const key = query.value.toLowerCase();
-    const matches2 = files.filter((path) => path.toLowerCase().includes(key));
+    location.textContent = key ? "\u5168\u5E93\u641C\u7D22" : "/" + current;
+    up.disabled = !current;
+    const matches2 = key ? files.filter((path) => path.toLowerCase().includes(key)) : children.get(current) ?? [];
     if (!matches2.length) {
-      status.textContent = files.length ? "\u6CA1\u6709\u641C\u7D22\u7ED3\u679C\uFF0C\u8BF7\u6E05\u7A7A\u641C\u7D22\u3002" : "\u8BF7\u5148\u5728\u5E93\u5185\u521B\u5EFA Markdown \u6587\u4EF6";
+      status.textContent = files.length ? key ? "\u6CA1\u6709\u641C\u7D22\u7ED3\u679C\uFF0C\u8BF7\u6E05\u7A7A\u641C\u7D22\u3002" : "\u5F53\u524D\u76EE\u5F55\u6CA1\u6709\u53EF\u9009\u6587\u4EF6\u3002" : "\u8BF7\u5148\u5728\u5E93\u5185\u521B\u5EFA Markdown \u6587\u4EF6";
       return;
     }
     let offset = 0;
@@ -4738,11 +4794,14 @@ function pickTemplate(plugin, accept) {
       const end = Math.min(matches2.length, offset + 80);
       for (; offset < end; offset++) {
         const path = matches2[offset];
-        const preferred = prefix && path.startsWith(prefix);
-        if (!offset || !preferred && prefix && matches2[offset - 1].startsWith(prefix))
-          list.createEl("h4", {
-            text: preferred ? "\u6A21\u677F\u76EE\u5F55" : "\u5168\u90E8 Markdown"
-          });
+        if (folders.has(path)) {
+          action(
+            list,
+            "\u{1F4C1} " + path.slice(path.lastIndexOf("/") + 1),
+            () => go(path)
+          );
+          continue;
+        }
         const row = action(list, "", () => select(path));
         row.createEl("strong", { text: path.slice(path.lastIndexOf("/") + 1) });
         row.createEl("small", { text: path });
@@ -4762,10 +4821,27 @@ function pickTemplate(plugin, accept) {
   cancel.focus();
   void templateFolder(app).then((folder) => {
     if (closed) return;
-    prefix = folder ? folder + "/" : "";
-    files = app.vault.getMarkdownFiles().map((f) => f.path).sort(
-      (a, b) => Number(b.startsWith(prefix)) - Number(a.startsWith(prefix)) || a.localeCompare(b)
+    files = app.vault.getMarkdownFiles().map((f) => f.path).sort();
+    for (const f of app.vault.getAllFolders?.() ?? [])
+      if (f.path !== "/") folders.add(f.path);
+    for (const file of files) {
+      for (let dir = parent(file); dir && !folders.has(dir); dir = parent(dir))
+        folders.add(dir);
+    }
+    const candidates = Array.from(folders).filter(
+      (path) => /^templates?$/i.test(path)
     );
+    const priority = (path) => candidates.includes(path) ? 0 : 1;
+    const dirs = Array.from(folders).sort(
+      (a, b) => priority(a) - priority(b) || a.localeCompare(b)
+    );
+    for (const path of [...dirs, ...files]) {
+      const dir = parent(path);
+      const rows = children.get(dir) ?? [];
+      rows.push(path);
+      children.set(dir, rows);
+    }
+    current = files.includes(plugin.opts.template) ? parent(plugin.opts.template) : folders.has(folder) ? folder : candidates.length === 1 ? candidates[0] : "";
     render();
   });
 }
@@ -5479,7 +5555,7 @@ var Policy = class {
   }
 };
 
-// node_modules/node-diff3/dist/diff3.mjs
+// ../../../Users/zhiqli/github/daily/node_modules/node-diff3/dist/diff3.mjs
 function LCS(buffer1, buffer2) {
   let equivalenceClasses = /* @__PURE__ */ Object.create(null);
   for (let j = 0; j < buffer2.length; j++) {
@@ -5951,24 +6027,35 @@ async function scan2(run) {
 }
 async function synchronize(run) {
   const { local, remote, state, check, save } = run;
-  const plan = await scan2(run);
+  let plan = await scan2(run);
   if (!plan) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  const {
-    head,
-    here,
-    report,
-    first,
-    initial,
-    links,
-    paths,
-    upstream,
-    taken,
-    mark
-  } = plan;
-  const choice = first || report.removed.length > 10 || paths.length > 100 ? await run.confirm(report, first, plan) : "merge";
+  let choice = "merge";
+  if (run.reviewPending || plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
+    let changed = false;
+    for (; ; ) {
+      const strategy = await run.confirm(
+        plan.report,
+        plan.first,
+        plan,
+        changed
+      );
+      choice = plan.first ? strategy : "merge";
+      check();
+      state.stamps.clear();
+      const next = await scan2({ ...run, quick: false });
+      check();
+      if (!next) throw Error("\u65E0\u6CD5\u91CD\u65B0\u6838\u5BF9\u540C\u6B65\u8303\u56F4");
+      const same = matches(plan, next);
+      plan = next;
+      if (same) break;
+      changed = true;
+    }
+    run.approved?.();
+  }
+  const { head, here, report, initial, links, paths, upstream, taken, mark } = plan;
   check();
   for (const [p, id] of initial) state.base.set(p, id);
   state.links = links;
@@ -6298,15 +6385,9 @@ var SyncUI = class {
   cancel() {
     this.cancelled = true;
     this.s.screen.stop();
-    this.endWait();
-  }
-  endWait() {
-    this.wait?.close();
-    this.wait = void 0;
   }
   refresh() {
-    if (this.setting?.isConnected)
-      this.setting.setText(this.s.busy ? this.s.c.branch : this.s.label);
+    if (this.setting?.isConnected) this.setting.setText(this.s.label);
     if (this.manual?.isConnected) this.updateManual(this.manual);
     this.draw?.();
   }
@@ -6332,7 +6413,7 @@ var SyncUI = class {
     );
     status.createSpan({ text: c.repo });
     this.setting = status.createEl("small", {
-      text: s.busy ? c.branch : s.label
+      text: s.label
     });
     this.manual = this.manualButton(el);
   }
@@ -6361,9 +6442,26 @@ var SyncUI = class {
       binding: crypto.randomUUID(),
       secret: "daily-folio-" + crypto.randomUUID()
     };
-    const hasGit = await s.app.vault.adapter.exists(".git");
     if (!s.c.enabled) return;
     const m = this.modal("\u8FDE\u63A5 GitHub");
+    const detectVault = async () => {
+      let hasGit;
+      try {
+        hasGit = await s.app.vault.adapter.exists(".git");
+      } catch {
+        m.contentEl.empty();
+        m.contentEl.createEl("p", { text: "\u65E0\u6CD5\u68C0\u67E5\u5E93\u76EE\u5F55\uFF0C\u8BF7\u68C0\u67E5\u8BFB\u53D6\u6743\u9650\u3002" });
+        button2(m.contentEl, "\u91CD\u65B0\u68C0\u6D4B", detectVault);
+        return;
+      }
+      if (this.dialog !== m || !s.c.enabled) return;
+      m.contentEl.empty();
+      await this.configureDialog(m, c, hasGit, reuse);
+    };
+    await detectVault();
+  }
+  async configureDialog(m, c, hasGit, reuse) {
+    const s = this.s;
     const el = m.contentEl;
     let once = false;
     let live = true, keep = false, stored = false;
@@ -6376,6 +6474,22 @@ var SyncUI = class {
       this.dialog = void 0;
       if (!keep && stored && c.secret !== s.c.secret)
         s.credentials(c).write({ access_token: "" });
+    };
+    const retryNetwork = (target, task) => {
+      once = false;
+      if (s.network) {
+        button2(target, "\u91CD\u8BD5", task);
+        return;
+      }
+      button2(target, "\u4EC5\u5141\u8BB8\u672C\u6B21\u91CD\u8BD5\u548C\u9996\u6B21\u540C\u6B65", () => {
+        once = true;
+        return task();
+      });
+      button2(target, "\u5141\u8BB8\u79FB\u52A8\u7F51\u7EDC\u540C\u6B65\u5E76\u7EE7\u7EED", () => {
+        s.c.mobileData = c.mobileData = true;
+        s.persist();
+        return task();
+      });
     };
     const bind = (approval) => {
       check();
@@ -6513,7 +6627,7 @@ var SyncUI = class {
             preview.createEl("small", {
               text: error instanceof Error ? error.message : "\u52A0\u8F7D\u5931\u8D25"
             });
-            button2(preview, "\u91CD\u8BD5", () => load(task));
+            retryNetwork(preview, () => load(task));
           }
         };
         const inspect = async (guard) => {
@@ -6578,7 +6692,13 @@ var SyncUI = class {
         repo.onchange = () => void load(selectRepo);
         branch.onchange = () => void load(inspect);
         if (c.secret === s.c.secret)
-          button2(help, "\u91CD\u65B0\u767B\u5F55 GitHub", () => this.setup());
+          button2(help, "\u91CD\u65B0\u767B\u5F55 GitHub", () => {
+            revision++;
+            reuse = false;
+            c.secret = "daily-folio-" + crypto.randomUUID();
+            once = false;
+            show();
+          });
         button2(help, "\u5237\u65B0\u4ED3\u5E93\u5217\u8868", () => load(list));
         await load(list);
       };
@@ -6599,6 +6719,10 @@ var SyncUI = class {
         body,
         "\u4F7F\u7528 GitHub \u767B\u5F55",
         async () => {
+          if (!once && !s.network) {
+            show();
+            return;
+          }
           c.client = client.value.trim();
           if (!c.client)
             throw Error("\u5C1A\u672A\u914D\u7F6E GitHub App Client ID\uFF0C\u53EF\u4F7F\u7528\u4E0B\u65B9\u4E2A\u4EBA\u4EE4\u724C");
@@ -6620,6 +6744,14 @@ var SyncUI = class {
               );
             });
             await choose();
+          } catch (error) {
+            if (!live) return;
+            code.empty();
+            code.createEl("small", {
+              text: error instanceof Error ? error.message : "\u767B\u5F55\u5931\u8D25"
+            });
+            once = false;
+            if (!s.network) button2(code, "\u91CD\u8BD5", show);
           } finally {
             if (!stored) {
               useToken.disabled = false;
@@ -6649,6 +6781,10 @@ var SyncUI = class {
         text: "\u9009\u62E9 Only select repositories\uFF0C\u6307\u5B9A\u7B14\u8BB0\u4ED3\u5E93\u5E76\u6388\u4E88 Contents \u8BFB\u5199\u6743\u9650\u3002\u5BC6\u94A5\u5B58\u50A8\u53EF\u7531\u5176\u4ED6\u63D2\u4EF6\u8BBF\u95EE\uFF0C\u8BF7\u4EC5\u4F7F\u7528\u53EF\u4FE1\u63D2\u4EF6\u3002"
       });
       const useToken = button2(body, "\u4F7F\u7528\u4EE4\u724C", async () => {
+        if (!once && !s.network) {
+          show();
+          return;
+        }
         if (!token.value.trim()) throw Error("\u8BF7\u8F93\u5165\u4EE4\u724C");
         c.client = "";
         s.credentials(c).write({ access_token: token.value.trim() });
@@ -6737,6 +6873,12 @@ var SyncUI = class {
   }
   allowNetwork() {
     const m = this.modal("\u672A\u786E\u8BA4 Wi-Fi");
+    button2(m.contentEl, "\u59CB\u7EC8\u5141\u8BB8\u79FB\u52A8\u7F51\u7EDC\u540C\u6B65", () => {
+      this.s.c.mobileData = true;
+      this.s.persist();
+      m.close();
+      this.s.trigger("manual");
+    });
     m.contentEl.createEl("p", {
       text: "\u672C\u6B21\u540C\u6B65\u53EF\u80FD\u4F7F\u7528\u79FB\u52A8\u6D41\u91CF\uFF0C\u4E4B\u540E\u4ECD\u4EC5\u5728 Wi-Fi \u4E0B\u81EA\u52A8\u540C\u6B65\u3002"
     });
@@ -6845,17 +6987,21 @@ var SyncUI = class {
     button2(actions, "\u53D6\u6D88", () => m.close());
     button2(
       actions,
-      this.s.policy.offline ? "\u4FDD\u5B58\u5230\u672C\u5730" : "\u4FDD\u5B58\u5E76\u540C\u6B65",
+      this.s.policy.offline || this.s.awaitingUser || !this.s.network || window.navigator.onLine === false || this.s.state.conflicts.size > 1 ? "\u4FDD\u5B58\u5230\u672C\u5730" : "\u4FDD\u5B58\u5E76\u540C\u6B65",
       async () => {
         await draft.save(editor.value);
         m.close();
-        new import_obsidian12.Notice("\u5DF2\u4FDD\u5B58\u5408\u5E76\u7ED3\u679C");
       },
       true
     );
   }
   panel() {
     const s = this.s;
+    if (s.awaitingUser && !s.busy && !s.policy.auth && Date.now() >= s.policy.retryAt && window.navigator.onLine !== false) {
+      s.trigger("manual");
+      return;
+    }
+    if (this.draw && this.dialog) return;
     const m = this.modal("\u540C\u6B65\u72B6\u6001");
     const el = m.contentEl;
     const label2 = el.createEl("strong");
@@ -6864,7 +7010,10 @@ var SyncUI = class {
     const paths = el.createDiv();
     const manual = this.manualButton(el, () => m.close());
     button2(el, "\u540C\u6B65\u8BBE\u7F6E", () => this.advanced());
+    button2(el, "\u6536\u8D77", () => m.close());
+    const cancel = button2(el, "\u53D6\u6D88\u672C\u6B21\u540C\u6B65", () => this.cancel());
     this.draw = () => {
+      cancel.hidden = !s.busy;
       label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.label);
       const count = s.state.conflicts.size;
       message.setText(
@@ -6897,19 +7046,6 @@ var SyncUI = class {
       }
     };
     this.draw();
-  }
-  waiting() {
-    if (this.dialog || this.wait) return;
-    const m = this.wait = new import_obsidian12.Modal(this.s.app);
-    m.setTitle("\u6B63\u5728\u540C\u6B65\u7B14\u8BB0\u5E93");
-    const progress = m.contentEl.createEl("p", { text: this.s.progress });
-    this.draw = () => progress.setText(this.s.progress);
-    button2(m.contentEl, "\u7A0D\u540E\u540C\u6B65", () => this.cancel());
-    m.onClose = () => {
-      this.wait = void 0;
-      this.draw = void 0;
-    };
-    m.open();
   }
   reviewControls(el, report, first, submit) {
     const summary = el.createEl("details", { cls: "df-sync-summary" });
@@ -6967,7 +7103,6 @@ var SyncUI = class {
     );
   }
   confirm(report, first, changed = false) {
-    this.endWait();
     const m = this.modal(first ? "\u9996\u6B21\u540C\u6B65\u786E\u8BA4" : "\u786E\u8BA4\u6279\u91CF\u53D8\u66F4"), el = m.contentEl;
     el.createEl("p", { text: this.s.c.repo + " \xB7 " + this.s.c.branch });
     if (changed)
@@ -7009,6 +7144,7 @@ var SyncController = class {
     this.lastStart = 0;
     this.ready = false;
     this.awaitingUser = false;
+    this.failuresShown = /* @__PURE__ */ new Set();
     this.c = {
       ...defaults2(this.app.vault.configDir),
       ...this.app.loadLocalStorage(configKey)
@@ -7030,7 +7166,7 @@ var SyncController = class {
     return !!import_obsidian13.Platform.isMobile;
   }
   get label() {
-    return this.busy ? "\u540C\u6B65\u4E2D" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81" : this.status;
+    return this.busy ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.awaitingUser ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
   }
   get network() {
     const nav = window.navigator;
@@ -7099,7 +7235,8 @@ var SyncController = class {
       });
       safe = (path) => git.safePath(root, path);
     } else {
-      if (isGit) throw Error("\u68C0\u6D4B\u5230 Git \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5728\u684C\u9762\u7AEF\u91CD\u65B0\u914D\u7F6E\u540C\u6B65\u4EE5\u4F7F\u7528\u7CFB\u7EDF Git");
+      if (isGit)
+        throw Error("\u68C0\u6D4B\u5230 Git \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5728\u684C\u9762\u7AEF\u91CD\u65B0\u914D\u7F6E\u540C\u6B65\u4EE5\u4F7F\u7528\u7CFB\u7EDF Git");
       remote = this.github(c, check);
     }
     return { remote, safe };
@@ -7127,6 +7264,7 @@ var SyncController = class {
     this.state = emptyState();
     this.counts = "";
     this.lastError = "";
+    this.failuresShown.clear();
     this.status = "\u5F85\u540C\u6B65";
     this.changed.clear();
     this.last = "";
@@ -7138,6 +7276,9 @@ var SyncController = class {
     if (!this.active && !preview || this.stopped || this.store) return;
     const id = this.session;
     const sessionKey = "daily-folio-queue-" + this.c.binding;
+    this.awaitingUser = !!this.app.loadLocalStorage(
+      "daily-folio-review-" + this.c.binding
+    );
     this.changed = new Set(
       this.app.loadLocalStorage(sessionKey)
     );
@@ -7153,7 +7294,7 @@ var SyncController = class {
       if (id !== this.session) return;
       this.ready = true;
       if (this.active) this.watch();
-      if (this.policy.manual && !preview) this.paint();
+      if ((this.policy.manual || this.awaitingUser) && !preview) this.paint();
       else this.trigger(preview ? "manual" : "start", once);
     })().catch(() => {
       if (id === this.session) this.warn("\u65E0\u6CD5\u8BFB\u53D6\u672C\u673A\u540C\u6B65\u8BB0\u5F55");
@@ -7244,6 +7385,10 @@ var SyncController = class {
         this.mobile ? 3e3 : 3e4
       );
   }
+  pending(value) {
+    this.awaitingUser = value;
+    this.app.saveLocalStorage("daily-folio-review-" + this.c.binding, value);
+  }
   stop() {
     this.screen.stop();
     this.session++;
@@ -7328,10 +7473,14 @@ var SyncController = class {
     else this.state.base.delete(path);
     this.state.head = void 0;
     this.state.conflicts.delete(path);
+    const session2 = this.session;
     await this.store.save(this.state);
+    if (session2 !== this.session) return;
     this.status = "\u5F85\u540C\u6B65";
     this.paint();
-    if (!this.policy.offline) this.trigger("manual");
+    window.clearTimeout(this.timer);
+    if (!this.state.conflicts.size && !this.policy.offline && !this.awaitingUser && window.navigator.onLine !== false)
+      this.trigger("change");
   }
   toggleOffline() {
     this.policy.manual = !this.policy.offline;
@@ -7345,13 +7494,16 @@ var SyncController = class {
   }
   icon(el) {
     const name = this.label;
-    const icon = this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" ? "cloud-check" : "cloud-upload";
+    const icon = this.awaitingUser && !this.busy ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" ? "cloud-check" : "cloud-upload";
     el.empty();
     (0, import_obsidian13.setIcon)(el, icon);
     el.setAttribute("aria-label", name);
     el.title = [name, this.last, this.lastError].filter(Boolean).join(" \xB7 ");
     el.toggleClass("is-syncing", this.busy);
-    el.toggleClass("has-conflicts", !!this.state.conflicts.size);
+    el.toggleClass(
+      "has-conflicts",
+      this.awaitingUser || !!this.state.conflicts.size
+    );
   }
   paint() {
     if (this.bar) this.icon(this.bar);
@@ -7366,9 +7518,10 @@ var SyncController = class {
     this.log.length = Math.min(this.log.length, 30);
     this.app.saveLocalStorage("daily-folio-log-" + this.c.binding, this.log);
   }
-  warn(message) {
+  warn(message, key = message) {
     this.status = "\u5F85\u540C\u6B65";
-    if (this.lastError !== message) {
+    if (!this.failuresShown.has(key)) {
+      this.failuresShown.add(key);
       new import_obsidian13.Notice(message, 7e3);
       this.record(message);
     }
@@ -7382,7 +7535,6 @@ var SyncController = class {
     }
     if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
     if (why !== "manual" && (!this.active || this.awaitingUser)) return;
-    this.awaitingUser = false;
     if (!this.policy.allow(why)) {
       if (why === "manual")
         new import_obsidian13.Notice(
@@ -7408,7 +7560,9 @@ var SyncController = class {
       return;
     }
     const id = this.session;
+    window.clearTimeout(this.timer);
     this.lastStart = Date.now();
+    this.ui.cancelled = false;
     this.busy = true;
     this.progress = "\u68C0\u67E5\u8FDC\u7AEF\u66F4\u65B0";
     this.paint();
@@ -7428,12 +7582,11 @@ var SyncController = class {
         throw new Paused("\u5DF2\u6682\u505C");
       if (!once && !this.network) throw new Paused("\u7B49\u5F85 Wi-Fi");
     };
-    ui.cancelled = false;
     const keepAwake = () => {
       if (this.mobile)
         this.screen.start(this.app.workspace.containerEl.ownerDocument);
     };
-    let waiting = ["manual", "start", "focus"].includes(why) ? window.setTimeout(() => ui.waiting(), 5e3) : void 0;
+    const before = state.conflicts.size;
     const dirty = this.changed;
     this.changed = /* @__PURE__ */ new Set();
     if (dirty.has("*")) state.stamps.clear();
@@ -7442,9 +7595,9 @@ var SyncController = class {
       keepAwake();
       const { remote, safe } = await this.connection(c, check);
       const local = localVault(this.app, store, check, safe);
-      const before = state.conflicts.size;
       const result = await synchronize({
         state,
+        reviewPending: this.awaitingUser,
         quick: why === "focus" && !dirty.size,
         local,
         remote,
@@ -7454,17 +7607,23 @@ var SyncController = class {
         branch: c.branch,
         daily: (path) => !!this.plugin.catalog.source.key(path),
         save: () => store.save(state),
-        confirm: async (report, first, current) => {
-          window.clearTimeout(waiting);
+        confirm: async (report, first, current, changed) => {
+          check();
+          if (!this.awaitingUser) this.pending(true);
+          if (why !== "manual") throw new Paused("\u7B49\u5F85\u786E\u8BA4");
           let strategy;
-          if (first && approval && matches(approval.review, current)) {
+          if (first && !changed && approval && matches(approval.review, current)) {
             strategy = approval.strategy;
           } else {
             this.screen.stop();
-            strategy = await ui.confirm(report, first, !!approval);
+            strategy = await ui.confirm(report, first, changed || !!approval);
             check();
             keepAwake();
           }
+          check();
+          return strategy;
+        },
+        approved: () => {
           check();
           if (!c.confirmed) {
             c.confirmed = true;
@@ -7473,22 +7632,21 @@ var SyncController = class {
             ui.connected();
             this.plugin.refresh();
           }
-          waiting = window.setTimeout(() => ui.waiting(), 5e3);
-          return strategy;
+          this.pending(false);
         },
         checking: (checked, total) => {
           this.progress = "\u6838\u5BF9\u672C\u5730\u6587\u4EF6 " + checked + " / " + total;
-          ui.refresh();
+          this.paint();
         },
         progress: (done, total, up, down, path, skipped = 0) => {
           this.progress = (skipped ? "\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u76F8\u540C\u6587\u4EF6 \xB7 " : "") + "\u5269\u4F59 " + (total - done) + " \u4E2A\u6587\u4EF6" + (path ? " \xB7 " + path : "");
           this.counts = "\u2191 " + up + "   \u2193 " + down;
-          if (done % 10 === 0 || done === total) ui.refresh();
+          if (done % 10 === 0 || done === total) this.paint();
         }
       });
       check();
+      if (this.awaitingUser) this.pending(false);
       policy.success();
-      this.lastError = "";
       this.last = (/* @__PURE__ */ new Date()).toLocaleString();
       for (const path of this.changed) {
         check();
@@ -7506,13 +7664,14 @@ var SyncController = class {
         this.record(
           "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + " \u9879\uFF0C\u51B2\u7A81 " + result.conflicts + " \u9879"
         );
+      this.lastError = "";
+      this.failuresShown.clear();
       if (state.conflicts.size > before)
-        new import_obsidian13.Notice("\u6709\u6587\u4EF6\u9700\u8981\u5904\u7406\uFF0C\u8BF7\u67E5\u770B\u540C\u6B65\u72B6\u6001");
+        new import_obsidian13.Notice(state.conflicts.size + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406\uFF0C\u8BF7\u67E5\u770B\u540C\u6B65\u72B6\u6001");
     } catch (error) {
       if (id !== this.session) return;
       for (const p of dirty) this.changed.add(p);
       if (error instanceof Paused) {
-        this.awaitingUser = error.message === "\u7B49\u5F85\u786E\u8BA4";
         this.status = error.message;
         return;
       }
@@ -7520,18 +7679,18 @@ var SyncController = class {
       else if (!policy.offline) policy.failures = 0;
       if (error instanceof AuthError) policy.auth = true;
       if (error instanceof RetryAfter) policy.retryAt = error.until;
+      const reason = error instanceof Error ? error.message : "\u540C\u6B65\u5931\u8D25";
       this.warn(
-        policy.offline ? "\u8FDE\u7EED\u4E24\u6B21\u8D85\u65F6\uFF0C\u5DF2\u79BB\u7EBF\u4F7F\u7528" + (error instanceof Timeout ? " \xB7 " + error.message : "") : error instanceof Error ? error.message : "\u540C\u6B65\u5931\u8D25"
+        (state.conflicts.size > before ? state.conflicts.size + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406 \xB7 " : "") + (policy.offline ? "\u8FDE\u7EED\u4E24\u6B21\u8D85\u65F6\uFF0C\u5DF2\u79BB\u7EBF\u4F7F\u7528" + (error instanceof Timeout ? " \xB7 " + error.message : "") : reason),
+        reason
       );
     } finally {
       this.screen.stop();
-      window.clearTimeout(waiting);
       if (id === this.session) {
         this.app.saveLocalStorage("daily-folio-queue-" + c.binding, [
           ...this.changed
         ]);
         this.busy = false;
-        ui.endWait();
         this.paint();
       }
     }

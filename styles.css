@@ -1899,3 +1899,14 @@ textarea.df-aliases {
 .df-template-list small {
   color: var(--text-muted);
 }
+.df-template-picker .df-template-actions strong,
+.df-template-picker [role="status"] {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.df-template-list {
+  touch-action: pan-y;
+}
+.df-template-picker .df-template-actions button {
+  min-height: 44px;
+}

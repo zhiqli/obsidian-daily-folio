@@ -418,3 +418,22 @@ test("rematching never infers which duplicate survived or follows text into anot
     );
   }
 });
+
+test("template diagnostics distinguish examples from macros without executing either", () => {
+  assert.throws(
+    () =>
+      template("a\r\nb\r\n<% tp.date.now() %>\r\n<%* await foo() %>", day()),
+    /第 3、4 行含 Templater 标记，拾日无法套用。请保留原件，另存静态副本。仅日记日期可改用 {{date}}。原设置已保留。/,
+  );
+  for (const raw of [
+    "<%",
+    "示例 <% tp.date.now() %>",
+    "~~~js\n<% tp.date.now() %>\n~~~",
+    "`<script>`",
+  ])
+    assert.throws(() => template(raw, day()), /发现受限标记，示例也会触发/);
+  for (const raw of ["<ScRiPt src='x'>", "</SCRIPT>"])
+    assert.throws(() => template(raw, day()), /script 脚本/);
+  for (const raw of ["{{time}}", "{{ date }}"])
+    assert.throws(() => template(raw, day()), /双花括号/);
+});

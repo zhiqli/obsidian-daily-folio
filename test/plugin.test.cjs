@@ -199,11 +199,13 @@ test("template picker validates vault files, preserves local choices and recheck
   files.set(b, "普通 {{date}}");
   files.set(a, "模板");
   panel = await picker();
-  assert.deepEqual(
-    [...panel.querySelectorAll("small")].map((el) => el.textContent),
-    [a, b],
-  );
-  assert.match(panel.textContent, /全部 Markdown/);
+  assert.match(panel.textContent, /\/Templates/);
+  assert(!panel.querySelector("small"));
+  click(panel, "📁 Sub");
+  assert.equal(panel.querySelector("small").textContent, a);
+  click(panel, "上级");
+  click(panel, "库根");
+  assert(!panel.querySelector("small"));
   const search = panel.querySelector("input");
   search.value = "zzz";
   search.oninput();
@@ -228,7 +230,7 @@ test("template picker validates vault files, preserves local choices and recheck
   assert.match(host.textContent, /大小写/);
   for (const [raw, reason] of [
     ["  \n", /为空/],
-    ["<% x %>", /脚本/],
+    ["<% x %>", /受限标记/],
     ["<script>", /脚本/],
     ["{{time}}", /双花括号/],
     [null, /无法读取/],
@@ -240,7 +242,9 @@ test("template picker validates vault files, preserves local choices and recheck
   }
   folder = "empty";
   panel = await picker();
-  assert.equal(panel.querySelector("h4").textContent, "全部 Markdown");
+  assert.equal(panel.querySelector("small").textContent, a);
+  click(panel, "库根");
+  click(panel, "📁 Notes");
   panel.querySelector("small").click();
   await tick();
   assert.match(panel.textContent, /无法读取/);
@@ -249,6 +253,9 @@ test("template picker validates vault files, preserves local choices and recheck
   files.set(b, "普通 {{date}}");
   folder = "";
   panel = await picker();
+  assert.equal(panel.querySelector("small").textContent, a);
+  click(panel, "库根");
+  click(panel, "📁 Notes");
   panel.querySelector("small").click();
   await tick();
   assert.equal(desktop.get(key).template, b);
@@ -260,12 +267,30 @@ test("template picker validates vault files, preserves local choices and recheck
   assert.equal(other.p.opts.template, "");
   click(other.host, "选择模板");
   await tick();
-  doc.querySelectorAll(".df-template-list small")[1].click();
+  const mobile = doc.querySelector(".df-template-picker");
+  click(mobile, "📁 Sub");
+  mobile.querySelector("small").click();
   await tick();
   assert.equal(phone.get(key).template, a);
   assert.equal(desktop.get(key).template, b);
   other.p.onunload();
   other.host.remove();
+  files.set("teMplate/A.md", "x");
+  files.delete(b);
+  panel = await picker();
+  assert.match(panel.textContent, /📁 teMplate/);
+  assert.match(panel.textContent, /📁 Templates/);
+  click(panel, "取消");
+  files.delete("teMplate/A.md");
+  for (let i = 0; i < 81; i++) files.set("Notes/Batch/" + i + ".md", "x");
+  panel = await picker();
+  panel.querySelector("input").value = "NOTES/batch";
+  panel.querySelector("input").oninput();
+  assert.equal(panel.querySelectorAll("small").length, 80);
+  click(panel, "显示更多");
+  assert.equal(panel.querySelectorAll("small").length, 81);
+  click(panel, "取消");
+  for (let i = 0; i < 81; i++) files.delete("Notes/Batch/" + i + ".md");
   const write = () => p.write("2026-12-20", 0, "正文", "daily", null);
   files.set(b, "{{time}}");
   await assert.rejects(write(), /双花括号/);
@@ -1538,7 +1563,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   files.set(templatePath, beforePreview.get(templatePath));
   preview.querySelector(".mod-cta").click();
   await wait();
-  assert.match(preview.textContent, /脚本标记/);
+  assert.match(preview.textContent, /受限标记/);
   assert.equal(p.opts.template, "");
   assert.equal(p.opts.folder, "daily");
   Array.from(preview.querySelectorAll("button"))

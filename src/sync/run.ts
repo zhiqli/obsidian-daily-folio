@@ -32,7 +32,10 @@ export type Run = {
     report: Report,
     first: boolean,
     snapshot: Review,
+    changed?: boolean,
   ) => Promise<Strategy>;
+  reviewPending?: boolean;
+  approved?: () => void;
   checking?: (checked: number, total: number) => void;
   progress: (
     done: number,
@@ -235,27 +238,42 @@ export async function scan(
 
 export async function synchronize(run: Run) {
   const { local, remote, state, check, save } = run;
-  const plan = await scan(run);
+  let plan = await scan(run);
   if (!plan) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  const {
-    head,
-    here,
-    report,
-    first,
-    initial,
-    links,
-    paths,
-    upstream,
-    taken,
-    mark,
-  } = plan;
-  const choice =
-    first || report.removed.length > 10 || paths.length > 100
-      ? await run.confirm(report, first, plan)
-      : "merge";
+  let choice: Strategy = "merge";
+  if (
+    run.reviewPending ||
+    plan.first ||
+    plan.report.removed.length > 10 ||
+    plan.paths.length > 100
+  ) {
+    let changed = false;
+    for (;;) {
+      const strategy = await run.confirm(
+        plan.report,
+        plan.first,
+        plan,
+        changed,
+      );
+      choice = plan.first ? strategy : "merge";
+      check();
+      // A review can stay open across edits or remote commits.
+      state.stamps.clear();
+      const next = await scan({ ...run, quick: false });
+      check();
+      if (!next) throw Error("无法重新核对同步范围");
+      const same = matches(plan, next);
+      plan = next;
+      if (same) break;
+      changed = true;
+    }
+    run.approved?.();
+  }
+  const { head, here, report, initial, links, paths, upstream, taken, mark } =
+    plan;
   check();
   for (const [p, id] of initial) state.base.set(p, id);
   state.links = links;

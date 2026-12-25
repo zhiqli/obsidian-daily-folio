@@ -98,7 +98,10 @@ export function pickTemplate(
   const cancel = action(bar, "取消", () => m.close());
   const query = bar.createEl("input", {
     type: "search",
-    attr: { placeholder: "搜索文件名或路径", "aria-label": "搜索文件名或路径" },
+    attr: {
+      placeholder: "全库搜索文件名或路径",
+      "aria-label": "搜索文件名或路径",
+    },
   });
   action(bar, "清空", () => {
     query.value = "";
@@ -107,7 +110,20 @@ export function pickTemplate(
   const status = panel.createDiv({ attr: { role: "status" } });
   const list = panel.createDiv({ cls: "df-template-list" });
   let files: string[] = [];
-  let prefix = "";
+  const folders = new Set<string>();
+  const parent = (path: string) => path.substring(0, path.lastIndexOf("/"));
+  const children = new Map<string, string[]>();
+  let current = "";
+  const nav = panel.createDiv({ cls: "df-template-actions" });
+  const go = (path: string) => {
+    current = path;
+    query.value = "";
+    render();
+  };
+  action(nav, "库根", () => go(""));
+  const up = action(nav, "上级", () => go(parent(current)));
+  const location = nav.createEl("strong");
+  panel.append(status, list);
   function select(path: string) {
     const id = ++revision;
     status.textContent = "正在检查模板…";
@@ -118,7 +134,11 @@ export function pickTemplate(
         accept(path);
       },
       (error: Error) => {
-        if (id === revision) status.textContent = error.message;
+        if (id === revision) {
+          status.textContent = error.message;
+          action(status, "重试", () => select(path));
+          action(status, "更换", () => go(parent(path)));
+        }
       },
     );
   }
@@ -127,10 +147,16 @@ export function pickTemplate(
     status.textContent = "";
     list.empty();
     const key = query.value.toLowerCase();
-    const matches = files.filter((path) => path.toLowerCase().includes(key));
+    location.textContent = key ? "全库搜索" : "/" + current;
+    up.disabled = !current;
+    const matches = key
+      ? files.filter((path) => path.toLowerCase().includes(key))
+      : (children.get(current) ?? []);
     if (!matches.length) {
       status.textContent = files.length
-        ? "没有搜索结果，请清空搜索。"
+        ? key
+          ? "没有搜索结果，请清空搜索。"
+          : "当前目录没有可选文件。"
         : "请先在库内创建 Markdown 文件";
       return;
     }
@@ -139,14 +165,12 @@ export function pickTemplate(
       const end = Math.min(matches.length, offset + 80);
       for (; offset < end; offset++) {
         const path = matches[offset];
-        const preferred = prefix && path.startsWith(prefix);
-        if (
-          !offset ||
-          (!preferred && prefix && matches[offset - 1].startsWith(prefix))
-        )
-          list.createEl("h4", {
-            text: preferred ? "模板目录" : "全部 Markdown",
-          });
+        if (folders.has(path)) {
+          action(list, "📁 " + path.slice(path.lastIndexOf("/") + 1), () =>
+            go(path),
+          );
+          continue;
+        }
         const row = action(list, "", () => select(path));
         row.createEl("strong", { text: path.slice(path.lastIndexOf("/") + 1) });
         row.createEl("small", { text: path });
@@ -166,15 +190,36 @@ export function pickTemplate(
   cancel.focus();
   void templateFolder(app).then((folder) => {
     if (closed) return;
-    prefix = folder ? folder + "/" : "";
     files = app.vault
       .getMarkdownFiles()
       .map((f) => f.path)
-      .sort(
-        (a, b) =>
-          Number(b.startsWith(prefix)) - Number(a.startsWith(prefix)) ||
-          a.localeCompare(b),
-      );
+      .sort();
+    for (const f of app.vault.getAllFolders?.() ?? [])
+      if (f.path !== "/") folders.add(f.path);
+    for (const file of files) {
+      for (let dir = parent(file); dir && !folders.has(dir); dir = parent(dir))
+        folders.add(dir);
+    }
+    const candidates = Array.from(folders).filter((path) =>
+      /^templates?$/i.test(path),
+    );
+    const priority = (path: string) => (candidates.includes(path) ? 0 : 1);
+    const dirs = Array.from(folders).sort(
+      (a, b) => priority(a) - priority(b) || a.localeCompare(b),
+    );
+    for (const path of [...dirs, ...files]) {
+      const dir = parent(path);
+      const rows = children.get(dir) ?? [];
+      rows.push(path);
+      children.set(dir, rows);
+    }
+    current = files.includes(plugin.opts.template)
+      ? parent(plugin.opts.template)
+      : folders.has(folder)
+        ? folder
+        : candidates.length === 1
+          ? candidates[0]
+          : "";
     render();
   });
 }

@@ -368,7 +368,10 @@ test("tracked links and padded names stay excluded across cached scans", async (
           links: new Set(["alias.md"]),
         };
   run.confirm = async (report) => {
-    assert.deepEqual(report.excluded.sort(), ["alias.md", "folder/ padded.md"]);
+    assert.deepEqual([...report.excluded].sort(), [
+      "alias.md",
+      "folder/ padded.md",
+    ]);
     return "merge";
   };
   await sync();
@@ -510,4 +513,37 @@ test("resume across repeated interruptions preserves offline edits, remote chang
   assert.equal(cloud.get("daily/3.md"), "macbook");
   assert.equal(disk.size, 260);
   assert.equal(run.state.conflicts.size, 1);
+});
+
+test("bulk review boundaries, merged thresholds and changed snapshot", async () => {
+  for (const [removed, total] of [
+    [10, 100],
+    [11, 11],
+    [0, 101],
+    [11, 101],
+  ]) {
+    const { run, disk, cloud, sync } = fixture();
+    for (let i = 0; i < removed; i++) cloud.set("r" + i, "old");
+    await sync();
+    disk.clear();
+    for (let i = removed; i < total; i++) disk.set("a" + i, "new");
+    let asks = 0;
+    run.confirm = async (_, first) => {
+      assert(!first);
+      asks++;
+      return "remote";
+    };
+    await sync();
+    assert.equal(asks, Number(total > 100 || removed > 10));
+    assert.equal(cloud.size, total - removed);
+  }
+  const { run, disk, sync } = fixture();
+  let asks = 0;
+  run.confirm = async (_, first, plan, changed) => {
+    assert.equal(changed, asks > 0);
+    if (++asks === 1) disk.set("late", "edit");
+    return "merge";
+  };
+  await sync();
+  assert.equal(asks, 2);
 });

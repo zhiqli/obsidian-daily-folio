@@ -83,6 +83,7 @@ async function run(method, t) {
       this.settings = s;
     }
   }
+  let opened = 0;
   const fake = {
     Plugin,
     PluginSettingTab: class {},
@@ -109,6 +110,7 @@ async function run(method, t) {
         this.modalEl.title = v;
       }
       open() {
+        opened++;
         doc.body.append(this.modalEl);
       }
       close() {
@@ -423,6 +425,13 @@ async function run(method, t) {
   p.sync.ui.dialog.close();
   assert.equal(secrets.get(originalSecret), savedToken);
   assert(p.sync.active);
+  // A partial resolution updates the remaining count without starting another run.
+  disk.set("partial.md", "hello");
+  p.sync.state.conflicts.set("partial.md", {
+    kind: "delete",
+    local: id,
+    remote: null,
+  });
   // Accept the remote side, then check the ordinary online sync loop.
   disk.set(
     "phone.md",
@@ -433,22 +442,37 @@ async function run(method, t) {
     local: "mac",
     remote: id,
   });
+  const beforePartial = requests.length;
+  commands.get("sync-status")();
+  await click("保留修改");
+  await wait(() => doc.body.textContent.includes("1 个文件需要处理"));
+  assert.equal(requests.length, beforePartial);
+  assert.equal(notices.length, 0);
+  disk.delete("partial.md");
+  p.sync.ui.dialog.close();
   commands.get("sync-resolve")();
   await click("保留远端");
   await click("编辑合并结果");
   await click("保存并同步");
   await wait(() => !doc.querySelector("aside") && !p.sync.busy);
-  assert.equal(notices.pop(), "已保存合并结果");
+  assert(!notices.includes("已保存合并结果"));
   assert.equal(disk.get("phone.md"), "hello");
   assert.equal(p.sync.label, "已同步");
   assert.equal(p.sync.state.conflicts.size, 0);
+  assert.equal(
+    requests
+      .slice(beforePartial)
+      .filter((path) => path.endsWith("/git/ref/heads/main")).length,
+    1,
+  );
   // Use controlled webview timers so no real retry waits or network calls are needed.
   const timers = new Map();
   const set = window.setTimeout.bind(window),
     clear = window.clearTimeout.bind(window);
   let timerId = -10;
   window.setTimeout = (fn, ms, ...args) => {
-    if (![3000, 5000, 10000, 30000].includes(ms)) return set(fn, ms, ...args);
+    if (![3000, 5000, 6001, 10000, 30000].includes(ms))
+      return set(fn, ms, ...args);
     const id = --timerId;
     timers.set(id, { fn, ms });
     return id;
@@ -468,6 +492,80 @@ async function run(method, t) {
   assert.equal(due(30000).length, 1);
   fire(30000);
   await wait(() => !p.sync.busy);
+  // A simulated slow scan on each side of one bulk review. Both limits fire.
+  const savedState = p.sync.state;
+  const originalConnection = p.sync.connection;
+  const base = new Map(savedState.base);
+  for (let i = 0; i < 11; i++) base.set("old" + i, id);
+  for (let i = 0; i < 90; i++) disk.set("add" + i, "hello");
+  p.sync.state = {
+    base,
+    initialized: true,
+    stamps: new Map(),
+    conflicts: new Map(),
+  };
+  let writes = 0;
+  p.sync.connection = async () => ({
+    safe: async () => {},
+    remote: {
+      snapshot: async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 6001));
+        return { head: "bulk", files: new Map(base) };
+      },
+      publish: async () => {
+        writes++;
+        return "done";
+      },
+    },
+  });
+  const slow = async () => {
+    await wait(() => due(6001).length);
+    assert.equal(due(5000).length, 0);
+    fire(6001);
+  };
+  const prior = opened;
+  p.sync.trigger("timer");
+  await slow();
+  await wait(() => !p.sync.busy);
+  assert.equal(opened, prior);
+  assert.equal(p.sync.label, "待审查");
+  assert.equal(summary.querySelector("small").textContent, "待审查");
+  assert.equal(doc.querySelector(".df-sync-icon").dataset.icon, "cloud-alert");
+  summary.click();
+  await slow();
+  await wait(() => find("确认同步"));
+  assert.equal(
+    doc.querySelector('select[aria-label="同步策略"]').options.length,
+    1,
+  );
+  p.sync.ui.dialog.close();
+  await wait(() => !p.sync.busy);
+  p.sync.trigger("timer");
+  assert(!p.sync.busy);
+  assert.equal(writes, 0);
+  fake.Platform.isMobile = true;
+  commands.get("sync-status")();
+  await click("仅本次允许");
+  await slow();
+  await wait(() => find("确认同步"));
+  p.sync.ui.dialog.close();
+  await wait(() => !p.sync.busy);
+  commands.get("sync")();
+  assert(find("仅本次允许"));
+  p.sync.ui.dialog.close();
+  fake.Platform.isMobile = false;
+  const beforeManual = opened;
+  commands.get("sync")();
+  await slow();
+  await click("确认同步");
+  await slow();
+  await wait(() => !p.sync.busy);
+  assert.equal(opened, beforeManual + 1);
+  assert.equal(writes, 1);
+  assert.equal(notices.length, 0);
+  p.sync.connection = originalConnection;
+  p.sync.state = savedState;
+  for (let i = 0; i < 90; i++) disk.delete("add" + i);
   fake.Platform.isMobile = true;
   doc.querySelector(".df-sync-summary-link").click();
   await click("同步设置");
@@ -513,14 +611,15 @@ async function run(method, t) {
     p.sync.trigger("timer");
     await wait(() => due(10000).length === 1);
     assert.equal(requests.length, before + i + 1);
-    assert.equal(due(5000).length, 1);
+    assert.equal(due(5000).length, 0);
+    assert(!doc.querySelector("aside"));
     commands.get("sync-status")();
     const panelAction = doc.querySelector("aside .df-sync-manual");
     assert(panelAction.disabled);
     assert.equal(panelAction.textContent, "同步中…");
-    p.sync.ui.dialog.close();
-    fire(5000);
-    assert(find("稍后同步"));
+    assert(find("取消本次同步"));
+    await click("收起");
+    assert(!doc.querySelector("aside"));
     assert(!doc.body.textContent.includes("亮屏"));
     const action = doc.querySelector(".df-sync-controls .df-sync-manual");
     assert(action.disabled);
@@ -544,7 +643,7 @@ async function run(method, t) {
   assert.equal(p.sync.label, "离线使用");
   p.sync.trigger("timer");
   assert.equal(requests.length, before + 2);
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 1);
   notices.length = 0;
   stalled = false;
   window.navigator.wakeLock.request = async () => {
@@ -600,7 +699,7 @@ async function run(method, t) {
   editor().value = "top\ncustom\nend";
   await click("保存到本地");
   await wait(() => !doc.querySelector("aside"));
-  assert.equal(notices.pop(), "已保存合并结果");
+  assert(!notices.includes("已保存合并结果"));
   assert.equal(disk.get("phone.md"), "top\ncustom\nend");
   assert(!p.sync.state.conflicts.size);
   const n = requests.length;

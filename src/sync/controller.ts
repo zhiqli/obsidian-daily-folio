@@ -82,12 +82,14 @@ export class SyncController {
   }
   get label() {
     return this.busy
-      ? "同步中"
-      : this.policy.offline
-        ? "离线使用"
-        : this.state.conflicts.size
-          ? "存在冲突"
-          : this.status;
+      ? "同步中 · " + this.progress
+      : this.awaitingUser
+        ? "待审查"
+        : this.policy.offline
+          ? "离线使用"
+          : this.state.conflicts.size
+            ? "存在冲突 · " + this.state.conflicts.size
+            : this.status;
   }
   get network() {
     const nav = window.navigator as Navigator & {
@@ -157,7 +159,8 @@ export class SyncController {
       });
       safe = (path) => git.safePath(root, path);
     } else {
-      if (isGit) throw Error("检测到 Git 工作区，请在桌面端重新配置同步以使用系统 Git");
+      if (isGit)
+        throw Error("检测到 Git 工作区，请在桌面端重新配置同步以使用系统 Git");
       remote = this.github(c, check);
     }
     return { remote, safe };
@@ -191,6 +194,7 @@ export class SyncController {
     this.state = emptyState();
     this.counts = "";
     this.lastError = "";
+    this.failuresShown.clear();
     this.status = "待同步";
     this.changed.clear();
     this.last = "";
@@ -202,6 +206,9 @@ export class SyncController {
     if ((!this.active && !preview) || this.stopped || this.store) return;
     const id = this.session;
     const sessionKey = "daily-folio-queue-" + this.c.binding;
+    this.awaitingUser = !!this.app.loadLocalStorage(
+      "daily-folio-review-" + this.c.binding,
+    );
     this.changed = new Set(
       this.app.loadLocalStorage(sessionKey) as string[] | null,
     );
@@ -219,7 +226,7 @@ export class SyncController {
       if (id !== this.session) return;
       this.ready = true;
       if (this.active) this.watch();
-      if (this.policy.manual && !preview) this.paint();
+      if ((this.policy.manual || this.awaitingUser) && !preview) this.paint();
       else this.trigger(preview ? "manual" : "start", once);
     })().catch(() => {
       if (id === this.session) this.warn("无法读取本机同步记录");
@@ -316,7 +323,11 @@ export class SyncController {
       );
   }
   private ready = false;
-  private awaitingUser = false;
+  awaitingUser = false;
+  private pending(value: boolean) {
+    this.awaitingUser = value;
+    this.app.saveLocalStorage("daily-folio-review-" + this.c.binding, value);
+  }
   stop() {
     this.screen.stop();
     this.session++;
@@ -408,10 +419,19 @@ export class SyncController {
     else this.state.base.delete(path);
     this.state.head = undefined;
     this.state.conflicts.delete(path);
+    const session = this.session;
     await this.store.save(this.state);
+    if (session !== this.session) return;
     this.status = "待同步";
     this.paint();
-    if (!this.policy.offline) this.trigger("manual");
+    window.clearTimeout(this.timer);
+    if (
+      !this.state.conflicts.size &&
+      !this.policy.offline &&
+      !this.awaitingUser &&
+      window.navigator.onLine !== false
+    )
+      this.trigger("change");
   }
   toggleOffline() {
     this.policy.manual = !this.policy.offline;
@@ -425,21 +445,27 @@ export class SyncController {
   }
   icon(el: HTMLElement) {
     const name = this.label;
-    const icon = this.busy
-      ? "refresh-cw"
-      : name === "离线使用"
-        ? "cloud-off"
-        : this.state.conflicts.size
-          ? "cloud-alert"
-          : name === "已同步"
-            ? "cloud-check"
-            : "cloud-upload";
+    const icon =
+      this.awaitingUser && !this.busy
+        ? "cloud-alert"
+        : this.busy
+          ? "refresh-cw"
+          : name === "离线使用"
+            ? "cloud-off"
+            : this.state.conflicts.size
+              ? "cloud-alert"
+              : name === "已同步"
+                ? "cloud-check"
+                : "cloud-upload";
     el.empty();
     setIcon(el, icon);
     el.setAttribute("aria-label", name);
     el.title = [name, this.last, this.lastError].filter(Boolean).join(" · ");
     el.toggleClass("is-syncing", this.busy);
-    el.toggleClass("has-conflicts", !!this.state.conflicts.size);
+    el.toggleClass(
+      "has-conflicts",
+      this.awaitingUser || !!this.state.conflicts.size,
+    );
   }
   paint() {
     if (this.bar) this.icon(this.bar);
@@ -455,9 +481,11 @@ export class SyncController {
     this.log.length = Math.min(this.log.length, 30);
     this.app.saveLocalStorage("daily-folio-log-" + this.c.binding, this.log);
   }
-  private warn(message: string) {
+  private failuresShown = new Set<string>();
+  private warn(message: string, key = message) {
     this.status = "待同步";
-    if (this.lastError !== message) {
+    if (!this.failuresShown.has(key)) {
+      this.failuresShown.add(key);
       new Notice(message, 7000);
       this.record(message);
     }
@@ -471,7 +499,6 @@ export class SyncController {
     }
     if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
     if (why !== "manual" && (!this.active || this.awaitingUser)) return;
-    this.awaitingUser = false;
     if (!this.policy.allow(why)) {
       if (why === "manual")
         new Notice(
@@ -497,7 +524,9 @@ export class SyncController {
       return;
     }
     const id = this.session;
+    window.clearTimeout(this.timer);
     this.lastStart = Date.now();
+    this.ui.cancelled = false;
     this.busy = true;
     this.progress = "检查远端更新";
     this.paint();
@@ -517,14 +546,13 @@ export class SyncController {
         throw new Paused("已暂停");
       if (!once && !this.network) throw new Paused("等待 Wi-Fi");
     };
-    ui.cancelled = false;
+
     const keepAwake = () => {
       if (this.mobile)
         this.screen.start(this.app.workspace.containerEl.ownerDocument);
     };
-    let waiting = ["manual", "start", "focus"].includes(why)
-      ? window.setTimeout(() => ui.waiting(), 5000)
-      : undefined;
+
+    const before = state.conflicts.size;
     const dirty = this.changed;
     this.changed = new Set();
     if (dirty.has("*")) state.stamps.clear();
@@ -533,9 +561,9 @@ export class SyncController {
       keepAwake();
       const { remote, safe } = await this.connection(c, check);
       const local = localVault(this.app, store, check, safe);
-      const before = state.conflicts.size;
       const result = await synchronize({
         state,
+        reviewPending: this.awaitingUser,
         quick: why === "focus" && !dirty.size,
         local,
         remote,
@@ -551,17 +579,28 @@ export class SyncController {
         branch: c.branch,
         daily: (path) => !!this.plugin.catalog.source.key(path),
         save: () => store.save(state),
-        confirm: async (report, first, current) => {
-          window.clearTimeout(waiting);
+        confirm: async (report, first, current, changed) => {
+          check();
+          if (!this.awaitingUser) this.pending(true);
+          if (why !== "manual") throw new Paused("等待确认");
           let strategy: Strategy;
-          if (first && approval && matches(approval.review, current)) {
+          if (
+            first &&
+            !changed &&
+            approval &&
+            matches(approval.review, current)
+          ) {
             strategy = approval.strategy;
           } else {
             this.screen.stop();
-            strategy = await ui.confirm(report, first, !!approval);
+            strategy = await ui.confirm(report, first, changed || !!approval);
             check();
             keepAwake();
           }
+          check();
+          return strategy;
+        },
+        approved: () => {
           check();
           if (!c.confirmed) {
             c.confirmed = true;
@@ -570,12 +609,11 @@ export class SyncController {
             ui.connected();
             this.plugin.refresh();
           }
-          waiting = window.setTimeout(() => ui.waiting(), 5000);
-          return strategy;
+          this.pending(false);
         },
         checking: (checked, total) => {
           this.progress = "核对本地文件 " + checked + " / " + total;
-          ui.refresh();
+          this.paint();
         },
         progress: (done, total, up, down, path, skipped = 0) => {
           this.progress =
@@ -585,12 +623,12 @@ export class SyncController {
             " 个文件" +
             (path ? " · " + path : "");
           this.counts = "↑ " + up + "   ↓ " + down;
-          if (done % 10 === 0 || done === total) ui.refresh();
+          if (done % 10 === 0 || done === total) this.paint();
         },
       });
       check();
+      if (this.awaitingUser) this.pending(false);
       policy.success();
-      this.lastError = "";
       this.last = new Date().toLocaleString();
       for (const path of this.changed) {
         check();
@@ -616,13 +654,14 @@ export class SyncController {
             result.conflicts +
             " 项",
         );
+      this.lastError = "";
+      this.failuresShown.clear();
       if (state.conflicts.size > before)
-        new Notice("有文件需要处理，请查看同步状态");
+        new Notice(state.conflicts.size + " 个文件需要处理，请查看同步状态");
     } catch (error) {
       if (id !== this.session) return;
       for (const p of dirty) this.changed.add(p);
       if (error instanceof Paused) {
-        this.awaitingUser = error.message === "等待确认";
         this.status = error.message;
         return;
       }
@@ -630,23 +669,26 @@ export class SyncController {
       else if (!policy.offline) policy.failures = 0;
       if (error instanceof AuthError) policy.auth = true;
       if (error instanceof RetryAfter) policy.retryAt = error.until;
+      const reason = error instanceof Error ? error.message : "同步失败";
       this.warn(
-        policy.offline
-          ? "连续两次超时，已离线使用" +
+        (state.conflicts.size > before
+          ? state.conflicts.size + " 个文件需要处理 · "
+          : "") +
+          (policy.offline
+            ? "连续两次超时，已离线使用" +
               (error instanceof Timeout ? " · " + error.message : "")
-          : error instanceof Error
-            ? error.message
-            : "同步失败",
+            : reason),
+        reason,
       );
     } finally {
       this.screen.stop();
-      window.clearTimeout(waiting);
+
       if (id === this.session) {
         this.app.saveLocalStorage("daily-folio-queue-" + c.binding, [
           ...this.changed,
         ]);
         this.busy = false;
-        ui.endWait();
+
         this.paint();
       }
     }
