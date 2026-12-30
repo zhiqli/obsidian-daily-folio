@@ -11998,6 +11998,19 @@ var DeviceStore = class {
       r.onerror = () => reject(r.error ?? Error("\u8BFB\u53D6\u540C\u6B65\u8BB0\u5F55\u5931\u8D25"));
     });
   }
+  // A separate transaction and key keep this journal independent of the
+  // baseline checkpoint. The database itself is scoped to one binding.
+  async loadGuard() {
+    const db = await this.db;
+    return new Promise((resolve, reject) => {
+      const request = db.transaction("state").objectStore("state").get("scan-guard");
+      request.onsuccess = () => resolve(request.result ?? []);
+      request.onerror = () => reject(request.error ?? Error("\u65E0\u6CD5\u8BFB\u53D6\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55"));
+    });
+  }
+  writeGuard(paths) {
+    return this.put("state", "scan-guard", paths);
+  }
   async put(store, key, value) {
     const db = await this.db;
     return new Promise((resolve, reject) => {
@@ -12750,6 +12763,7 @@ async function scan2(run) {
       here.set(p, l);
     } else state.stamps.delete(p);
     if (l === r && !state.conflicts.has(p)) {
+      if (l !== base) run.uncertain?.add(p);
       report.equal.push(p);
       continue;
     }
@@ -12794,21 +12808,25 @@ async function synchronize(run) {
     Object.assign(published, structuredClone(checkpoint2));
   };
   run = { ...run, state };
-  function observe(snapshot) {
-    run.scanned?.(snapshot.paths, snapshot.stamps);
+  async function guardedScan(quick) {
+    await run.scanGuard?.(true);
     const pending = run.uncertain;
-    if (!pending) return;
-    const size = pending.size;
-    for (const p of snapshot.report.equal)
-      if (state.base.get(p) !== snapshot.here.get(p)) pending.add(p);
-    if (pending.size !== size) run.persistUncertain?.();
+    const size = pending?.size;
+    let snapshot;
+    try {
+      snapshot = await scan2({ ...run, quick });
+    } finally {
+      await run.scanGuard?.(false);
+    }
+    if (snapshot) run.scanned?.(snapshot.paths, snapshot.stamps);
+    if (pending?.size !== size) run.persistUncertain?.();
+    return snapshot;
   }
-  let plan = await scan2(run);
+  let plan = await guardedScan(run.quick);
   if (!plan) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  observe(plan);
   let choice = "merge";
   if (run.reviewPending || plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
     let changed = false;
@@ -12822,12 +12840,11 @@ async function synchronize(run) {
       choice = plan.first ? strategy : "merge";
       check();
       state.stamps.clear();
-      const next = await scan2({ ...run, quick: false });
+      const next = await guardedScan(false);
       check();
       if (!next) throw Error("\u65E0\u6CD5\u91CD\u65B0\u6838\u5BF9\u540C\u6B65\u8303\u56F4");
       const same = matches(plan, next);
       plan = next;
-      observe(plan);
       if (same) break;
       changed = true;
     }
@@ -14760,7 +14777,10 @@ var SyncController = class {
     if (!this.failuresShown.has(key)) {
       this.failuresShown.add(key);
       new import_obsidian13.Notice(message, 7e3);
-      this.record(message);
+      try {
+        this.record(message);
+      } catch {
+      }
     }
     this.lastError = message;
     this.paint();
@@ -14868,18 +14888,50 @@ var SyncController = class {
         this.atomicUpdate()
       );
       const key = "daily-folio-unverified-base-" + c.binding;
-      const uncertain = new Set(
-        this.app.loadLocalStorage(key)
-      );
-      const persistUncertain = () => {
-        check();
-        this.app.saveLocalStorage(key, uncertain.size ? [...uncertain] : null);
+      const fallback = "daily-folio-scan-guard-" + c.binding;
+      const readPaths = (name) => this.app.loadLocalStorage(name) ?? [];
+      const writePaths = (name, paths) => {
+        this.app.saveLocalStorage(name, paths.length ? paths : null);
+        if (JSON.stringify(readPaths(name)) !== JSON.stringify(paths))
+          throw Error("\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55\u672A\u4FDD\u5B58");
+      };
+      const previous = await store.loadGuard();
+      const backup = readPaths(fallback);
+      const uncertain = /* @__PURE__ */ new Set([...readPaths(key), ...previous, ...backup]);
+      if (uncertain.delete("*"))
+        for (const p of state.base.keys()) uncertain.add(p);
+      const persistUncertain = () => writePaths(key, [...uncertain]);
+      let localGuard = backup.length > 0;
+      const scanGuard = async (scanning) => {
+        const paths = [...uncertain];
+        if (scanning) {
+          check();
+          paths.push("*");
+        }
+        try {
+          await store.writeGuard(paths);
+        } catch {
+          try {
+            writePaths(fallback, paths);
+            localGuard = true;
+            return;
+          } catch {
+            throw new Paused(
+              "\u65E0\u6CD5\u4FDD\u5B58\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02"
+            );
+          }
+        }
+        if (localGuard) {
+          writePaths(fallback, []);
+          localGuard = false;
+        }
       };
       if (uncertain.size) {
         state.head = void 0;
         for (const p of uncertain) state.stamps.delete(p);
       }
       const result = await synchronize({
+        scanGuard,
         uncertain,
         persistUncertain,
         state,
@@ -14964,6 +15016,8 @@ var SyncController = class {
       if (uncertain.size) {
         for (const p of resolved) uncertain.delete(p);
         persistUncertain();
+        await scanGuard(false);
+        check();
       }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
@@ -15015,14 +15069,19 @@ var SyncController = class {
     } finally {
       this.screen.stop();
       if (id === this.session) {
-        const queue = [...this.changed];
-        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
-        this.queueMarked = false;
-        if (this.awaitingUser)
-          this.app.saveLocalStorage(
-            "daily-folio-review-" + c.binding,
-            this.needsCount ? true : { queue }
-          );
+        try {
+          const queue = [...this.changed];
+          this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
+          this.queueMarked = false;
+          if (this.awaitingUser)
+            this.app.saveLocalStorage(
+              "daily-folio-review-" + c.binding,
+              this.needsCount ? true : { queue }
+            );
+        } catch {
+          this.countVerified = false;
+          this.status = "\u672C\u673A\u5B58\u50A8\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02";
+        }
         this.busy = false;
         this.paint();
       }

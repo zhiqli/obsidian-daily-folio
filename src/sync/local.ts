@@ -56,7 +56,29 @@ export class DeviceStore {
       r.onerror = () => reject(r.error ?? Error("读取同步记录失败"));
     });
   }
-  private async put(store: string, key: string, value: State | Bytes) {
+  // A separate transaction and key keep this journal independent of the
+  // baseline checkpoint. The database itself is scoped to one binding.
+  async loadGuard() {
+    const db = await this.db;
+    return new Promise<string[]>((resolve, reject) => {
+      const request = db
+        .transaction("state")
+        .objectStore("state")
+        .get("scan-guard");
+      request.onsuccess = () =>
+        resolve((request.result as string[] | undefined) ?? []);
+      request.onerror = () =>
+        reject(request.error ?? Error("无法读取同步保护记录"));
+    });
+  }
+  writeGuard(paths: string[]) {
+    return this.put("state", "scan-guard", paths);
+  }
+  private async put(
+    store: string,
+    key: string,
+    value: State | Bytes | string[],
+  ) {
     const db = await this.db;
     return new Promise<void>((resolve, reject) => {
       const tx = db.transaction(store, "readwrite");

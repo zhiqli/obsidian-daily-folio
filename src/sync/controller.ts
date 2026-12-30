@@ -658,7 +658,11 @@ export class SyncController {
     if (!this.failuresShown.has(key)) {
       this.failuresShown.add(key);
       new Notice(message, 7000);
-      this.record(message);
+      try {
+        this.record(message);
+      } catch {
+        /* Surface the original error even if log storage is full. */
+      }
     }
     this.lastError = message;
     this.paint();
@@ -776,21 +780,54 @@ export class SyncController {
         protection.check,
         this.atomicUpdate(),
       );
-      // Independent of IndexedDB: a failed checkpoint must not make an old
-      // baseline authoritative again after a restart.
       const key = "daily-folio-unverified-base-" + c.binding;
-      const uncertain = new Set(
-        this.app.loadLocalStorage(key) as string[] | null,
-      );
-      const persistUncertain = () => {
-        check();
-        this.app.saveLocalStorage(key, uncertain.size ? [...uncertain] : null);
+      const fallback = "daily-folio-scan-guard-" + c.binding;
+      const readPaths = (name: string) =>
+        (this.app.loadLocalStorage(name) ?? []) as string[];
+      const writePaths = (name: string, paths: string[]) => {
+        this.app.saveLocalStorage(name, paths.length ? paths : null);
+        if (JSON.stringify(readPaths(name)) !== JSON.stringify(paths))
+          throw Error("同步保护记录未保存");
+      };
+      const previous = await store.loadGuard();
+      const backup = readPaths(fallback);
+      const uncertain = new Set([...readPaths(key), ...previous, ...backup]);
+      // A crash between scan start and the exact journal commit leaves '*'.
+      // Only previously tracked paths have a possibly misleading ancestor.
+      if (uncertain.delete("*"))
+        for (const p of state.base.keys()) uncertain.add(p);
+      const persistUncertain = () => writePaths(key, [...uncertain]);
+      let localGuard = backup.length > 0;
+      const scanGuard = async (scanning: boolean) => {
+        const paths = [...uncertain];
+        if (scanning) {
+          check();
+          paths.push("*");
+        }
+        try {
+          await store.writeGuard(paths);
+        } catch {
+          try {
+            writePaths(fallback, paths);
+            localGuard = true;
+            return;
+          } catch {
+            throw new Paused(
+              "无法保存同步保护记录，已暂停。请保留双方版本，恢复存储后先核对差异",
+            );
+          }
+        }
+        if (localGuard) {
+          writePaths(fallback, []);
+          localGuard = false;
+        }
       };
       if (uncertain.size) {
         state.head = undefined;
         for (const p of uncertain) state.stamps.delete(p);
       }
       const result = await synchronize({
+        scanGuard,
         uncertain,
         persistUncertain,
         state,
@@ -891,6 +928,8 @@ export class SyncController {
       if (uncertain.size) {
         for (const p of resolved) uncertain.delete(p);
         persistUncertain();
+        await scanGuard(false);
+        check();
       }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
@@ -964,14 +1003,20 @@ export class SyncController {
       this.screen.stop();
 
       if (id === this.session) {
-        const queue = [...this.changed];
-        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
-        this.queueMarked = false;
-        if (this.awaitingUser)
-          this.app.saveLocalStorage(
-            "daily-folio-review-" + c.binding,
-            this.needsCount ? true : { queue },
-          );
+        try {
+          const queue = [...this.changed];
+          this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
+          this.queueMarked = false;
+          if (this.awaitingUser)
+            this.app.saveLocalStorage(
+              "daily-folio-review-" + c.binding,
+              this.needsCount ? true : { queue },
+            );
+        } catch {
+          this.countVerified = false;
+          this.status =
+            "本机存储异常，已暂停。请保留双方版本，恢复存储后先核对差异";
+        }
         this.busy = false;
 
         this.paint();

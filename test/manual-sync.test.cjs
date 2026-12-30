@@ -1468,7 +1468,11 @@ for (const type of ["markdown", "daily-folio"]) {
       );
     }
   }
-  test("real git equal and revert " + type, async (t) => {
+  test("real git equal and revert " + type, (t) => gitRevert(t, false));
+  test("real git same session guard failure " + type, (t) =>
+    gitRevert(t, true),
+  );
+  async function gitRevert(t, failure) {
     const h = await common(t, type);
     const root = fs.mkdtempSync(
       require("node:path").join(require("node:os").tmpdir(), "folio-common-"),
@@ -1510,6 +1514,36 @@ for (const type of ["markdown", "daily-folio"]) {
         h.modify("a.md", "A");
       }
       fs.writeFileSync(path, value);
+      if (failure && value === "B") {
+        const restore = breakJournal(h, "marker");
+        await manual(h);
+        restore();
+        assert.notEqual(h.sync.label, "已同步");
+        await baseline(h, "A");
+        assert.equal(git(work, "show", ":a.md"), "A");
+        assert.equal(git(work, "show", "HEAD:a.md"), "A");
+        continue;
+      }
+      if (failure) {
+        h.sync.ui.reviewRisks = async () => {
+          throw new h.Paused("cancel");
+        };
+        await manual(h);
+        assert.equal(h.sync.label, "待审查");
+        assert.equal(fs.readFileSync(path, "utf8"), "A");
+        assert.equal(git(peer, "show", "HEAD:a.md"), "B");
+        assert.equal(git(work, "show", ":a.md"), "A");
+        assert.equal(git(work, "show", "HEAD:a.md"), "A");
+        const store = h.sync.store;
+        const copies = await Promise.all(
+          (await store.listBackups()).map(async (b) =>
+            h.decode(await store.restore(b.key)),
+          ),
+        );
+        assert.deepEqual(copies.sort(), ["A", "B"]);
+        h.sync.ui.confirm = async () => "merge";
+        h.sync.ui.reviewRisks = async () => new Map([["a.md", "local"]]);
+      }
       await manual(h);
       assert.equal(h.sync.label, "已同步", h.sync.lastError);
       await baseline(h, value);
@@ -1518,9 +1552,9 @@ for (const type of ["markdown", "daily-folio"]) {
       assert.equal(git(work, "show", "HEAD:a.md"), value);
       assert.equal(git(peer, "show", "HEAD:a.md"), value);
       assert.equal(git(work, "status", "--porcelain"), "");
-      assert.deepEqual(await h.sync.store.listBackups(), []);
+      if (!failure) assert.deepEqual(await h.sync.store.listBackups(), []);
     }
-  });
+  }
 }
 for (const mode of ["save", "cancel", "disk", "head", "editor", "finish"]) {
   test("common version interrupted " + mode, async (t) => {
@@ -1589,3 +1623,266 @@ for (const phase of ["checkpoint", "finish", "final"]) {
     await baseline(h, "B");
   });
 }
+
+function breakJournal(h, mode) {
+  const app = h.pl.app,
+    write = app.saveLocalStorage;
+  const store = h.sync.store,
+    save = store.save,
+    guard = store.writeGuard;
+  const fail = async () => {
+    throw Error("quota");
+  };
+  if (mode !== "db")
+    app.saveLocalStorage = (key, value) => {
+      if (key === "daily-folio-unverified-base-" + h.binding && value) {
+        if (mode === "silent") return;
+        throw Error("marker quota");
+      }
+      write(key, value);
+    };
+  if (["both", "db", "fallback"].includes(mode)) store.save = fail;
+  if (mode === "fallback") store.writeGuard = fail;
+  return () => {
+    app.saveLocalStorage = write;
+    store.save = save;
+    store.writeGuard = guard;
+  };
+}
+for (const type of ["markdown", "daily-folio"])
+  for (const mobile of [true, false])
+    for (const side of ["local", "remote"])
+      for (const mode of ["marker", "both", "db", "fallback"]) {
+        test(
+          "journal restart " + [type, mobile, side, mode].join(" "),
+          async (t) => {
+            const h = await common(t, type, mobile),
+              restore = breakJournal(h, mode);
+            await manual(h);
+            restore();
+            assert.notEqual(h.sync.label, "已同步");
+            await baseline(h, "A");
+            if (mode === "fallback")
+              assert.deepEqual(
+                h.kv.get("daily-folio-scan-guard-" + h.binding),
+                ["a.md"],
+              );
+            else assert.deepEqual(await h.sync.store.loadGuard(), ["a.md"]);
+            h.leaves[type] = [];
+            if (side === "local") h.modify("a.md", "A");
+            else h.setRemote("a.md", "A");
+            await restartQueue(h);
+            const s = h.sync;
+            s.ui.reviewRisks = async () => {
+              throw new h.Paused("cancel");
+            };
+            await manual(h);
+            assert.equal(s.label, "待审查");
+            assert.match(s.risks[0].reason, /共同基线未核实/);
+            assert.equal(h.disk.get("a.md"), side === "local" ? "A" : "B");
+            assert.equal(h.cloud.get("a.md"), side === "remote" ? "A" : "B");
+            assert.equal((await s.store.listBackups()).length, 2);
+            await baseline(h, "A");
+            s.ui.confirm = async () => "merge";
+            s.ui.reviewRisks = async () => new Map([["a.md", side]]);
+            await manual(h);
+            assert.equal(s.label, "已同步");
+            assert.equal(h.disk.get("a.md"), "A");
+            assert.equal(h.cloud.get("a.md"), "A");
+            await baseline(h, "A");
+            assert.deepEqual(await s.store.loadGuard(), []);
+            assert(!h.kv.get("daily-folio-scan-guard-" + h.binding));
+            assert(!h.kv.get("daily-folio-unverified-base-" + h.binding));
+          },
+        );
+      }
+for (const mode of ["silent", "marker", "both", "db", "fallback"]) {
+  test("journal retry equal " + mode, async (t) => {
+    const h = await common(t, "markdown"),
+      restore = breakJournal(h, mode);
+    await manual(h);
+    restore();
+    assert.notEqual(h.sync.label, "已同步");
+    await baseline(h, "A");
+    await restartQueue(h);
+    await manual(h);
+    await baseline(h, "B");
+    assert.deepEqual(await h.sync.store.loadGuard(), []);
+    assert.equal(h.sync.label, "已同步");
+    h.leaves.markdown = [];
+    h.modify("a.md", "A");
+    await manual(h);
+    assert.equal(h.cloud.get("a.md"), "A");
+    await baseline(h, "A");
+  });
+}
+test("journal scoped to binding and affected paths", async (t) => {
+  const h = await common(t, "markdown"),
+    restore = breakJournal(h, "both");
+  h.modify("other.md", "local");
+  await manual(h);
+  restore();
+  assert.deepEqual(await h.sync.store.loadGuard(), ["a.md"]);
+  const isolated = new h.sync.store.constructor(crypto.randomUUID());
+  assert.deepEqual(await isolated.loadGuard(), []);
+  await isolated.close();
+  await restartQueue(h);
+  await manual(h);
+  assert.equal(h.cloud.get("other.md"), "local");
+  await baseline(h, "B");
+  assert.deepEqual(await h.sync.store.loadGuard(), []);
+});
+test("neither journal writable stops before scan", async (t) => {
+  const h = await common(t, "markdown"),
+    app = h.pl.app,
+    write = app.saveLocalStorage;
+  const store = h.sync.store,
+    guard = store.writeGuard;
+  store.writeGuard = async () => {
+    throw Error("IDB quota");
+  };
+  app.saveLocalStorage = () => {
+    throw Error("local quota");
+  };
+  try {
+    await manual(h);
+  } finally {
+    app.saveLocalStorage = write;
+    store.writeGuard = guard;
+  }
+  assert.equal(h.sync.busy, false);
+  assert.match(h.sync.status, /暂停/);
+  assert.equal(h.snapshots.length, 0);
+  assert.deepEqual(h.writes, []);
+  await baseline(h, "A");
+  await manual(h);
+  await baseline(h, "B");
+});
+test("journal interrupted after arming requires review on restart", async (t) => {
+  const h = await common(t, "markdown");
+  await h.sync.store.writeGuard(["*"]);
+  h.leaves.markdown = [];
+  h.modify("a.md", "A");
+  await restartQueue(h);
+  h.sync.ui.reviewRisks = async () => {
+    throw new h.Paused("cancel");
+  };
+  await manual(h);
+  assert.equal(h.sync.label, "待审查");
+  assert.equal(h.disk.get("a.md"), "A");
+  assert.equal(h.cloud.get("a.md"), "B");
+});
+
+test("partial scan journals common versions before later read failure", async (t) => {
+  const h = await common(t, "markdown");
+  h.modify("later.md", "local");
+  const adapter = h.pl.app.vault.adapter,
+    read = adapter.readBinary;
+  adapter.readBinary = async (p) => {
+    if (p === "later.md") throw Error("read failure");
+    return read(p);
+  };
+  await manual(h);
+  assert.match(h.sync.pendingSummary, /数量待核实/);
+  assert.deepEqual(await h.sync.store.loadGuard(), ["a.md"]);
+  adapter.readBinary = read;
+  h.leaves.markdown = [];
+  h.modify("a.md", "A");
+  await restartQueue(h);
+  h.sync.ui.reviewRisks = async () => {
+    throw new h.Paused("cancel");
+  };
+  await manual(h);
+  assert.equal(h.sync.label, "待审查");
+  assert.deepEqual(
+    h.sync.risks.map((r) => r.path),
+    ["a.md"],
+  );
+  assert.equal(h.disk.get("a.md"), "A");
+  assert.equal(h.cloud.get("a.md"), "B");
+});
+
+for (const type of ["markdown", "daily-folio"])
+  for (const mobile of [false, true])
+    for (const side of ["local", "remote"])
+      for (const silent of [false, true])
+        test(
+          "automatic fallback after 301s " +
+            [type, mobile, side, silent].join(" "),
+          async (t) => {
+            let now = Date.now();
+            t.mock.method(Date, "now", () => now);
+            const h = await common(t, type, mobile);
+            const s = h.sync,
+              app = h.pl.app,
+              write = app.saveLocalStorage;
+            s.c.automatic = true;
+            s.persist();
+            const attempts = [];
+            s.store.writeGuard = async (paths) => {
+              attempts.push(["guard", paths]);
+              throw Error("guard unavailable");
+            };
+            app.saveLocalStorage = (key, value) => {
+              if (key === "daily-folio-unverified-base-" + h.binding && value) {
+                attempts.push(["marker", value]);
+                if (silent) return;
+                throw Error("quota");
+              }
+              write(key, value);
+            };
+            await manual(h);
+            app.saveLocalStorage = write;
+            assert.deepEqual(attempts, [
+              ["guard", ["*"]],
+              ["guard", ["a.md"]],
+              ["marker", ["a.md"]],
+            ]);
+            assert.notEqual(s.label, "已同步");
+            assert.deepEqual(h.kv.get("daily-folio-scan-guard-" + h.binding), [
+              "a.md",
+            ]);
+            h.leaves[type] = [];
+            if (side === "local") h.modify("a.md", "A");
+            else h.setRemote("a.md", "A");
+            now += 301000;
+            await restartQueue(h);
+            assert.equal(h.sync.label, "待审查", h.sync.status);
+            assert.deepEqual(
+              h.sync.risks.map((x) => x.path),
+              ["a.md"],
+            );
+            assert.equal(h.disk.get("a.md"), side === "local" ? "A" : "B");
+            assert.equal(h.cloud.get("a.md"), side === "remote" ? "A" : "B");
+            assert.deepEqual(h.writes, []);
+            await baseline(h, "A");
+          },
+        );
+for (const silent of [true, false])
+  test("journal cleanup failure " + silent, async (t) => {
+    const h = await common(t, "markdown"),
+      app = h.pl.app,
+      write = app.saveLocalStorage;
+    app.saveLocalStorage = (key, value) => {
+      if (key === "daily-folio-unverified-base-" + h.binding && !value) {
+        if (silent) return;
+        throw Error("clear");
+      }
+      write(key, value);
+    };
+    await manual(h);
+    app.saveLocalStorage = write;
+    assert.notEqual(h.sync.label, "已同步");
+    await baseline(h, "B");
+    assert.deepEqual(await h.sync.store.loadGuard(), ["a.md"]);
+    h.leaves.markdown = [];
+    h.modify("a.md", "A");
+    await restartQueue(h);
+    h.sync.ui.reviewRisks = async () => {
+      throw new h.Paused("cancel");
+    };
+    await manual(h);
+    assert.equal(h.sync.label, "待审查");
+    assert.equal(h.disk.get("a.md"), "A");
+    assert.equal(h.cloud.get("a.md"), "B");
+  });

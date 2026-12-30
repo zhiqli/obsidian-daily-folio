@@ -22,6 +22,7 @@ export type Run = {
   local: Local;
   protection?: Protection;
   uncertain?: Set<string>;
+  scanGuard?: (scanning: boolean) => Promise<void>;
   persistUncertain?: () => void;
   resolved?: Set<string>;
   settled?: Set<string>;
@@ -99,7 +100,7 @@ export function matches(a: Review, b: Review) {
 export async function scan(
   run: Pick<
     Run,
-    "state" | "remote" | "check" | "rules" | "quick" | "checking"
+    "state" | "remote" | "check" | "rules" | "quick" | "checking" | "uncertain"
   > & {
     local: Pick<Local, "read" | "list">;
   },
@@ -222,6 +223,8 @@ export async function scan(
       here.set(p, l);
     } else state.stamps.delete(p);
     if (l === r && !state.conflicts.has(p)) {
+      // Keep observations made before a later read fails or is cancelled.
+      if (l !== base) run.uncertain?.add(p);
       report.equal.push(p);
       continue;
     }
@@ -269,21 +272,27 @@ export async function synchronize(run: Run) {
     Object.assign(published, structuredClone(checkpoint));
   };
   run = { ...run, state };
-  function observe(snapshot: NonNullable<Awaited<ReturnType<typeof scan>>>) {
-    run.scanned?.(snapshot.paths, snapshot.stamps);
+  async function guardedScan(quick?: boolean) {
+    // Arm before reading either side. A crash leaves the conservative guard
+    // in place until the next full comparison can identify affected paths.
+    await run.scanGuard?.(true);
     const pending = run.uncertain;
-    if (!pending) return;
-    const size = pending.size;
-    for (const p of snapshot.report.equal)
-      if (state.base.get(p) !== snapshot.here.get(p)) pending.add(p);
-    if (pending.size !== size) run.persistUncertain?.();
+    const size = pending?.size;
+    let snapshot;
+    try {
+      snapshot = await scan({ ...run, quick });
+    } finally {
+      await run.scanGuard?.(false);
+    }
+    if (snapshot) run.scanned?.(snapshot.paths, snapshot.stamps);
+    if (pending?.size !== size) run.persistUncertain?.();
+    return snapshot;
   }
-  let plan = await scan(run);
+  let plan = await guardedScan(run.quick);
   if (!plan) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  observe(plan);
   let choice: Strategy = "merge";
   if (
     run.reviewPending ||
@@ -303,12 +312,11 @@ export async function synchronize(run: Run) {
       check();
       // A review can stay open across edits or remote commits.
       state.stamps.clear();
-      const next = await scan({ ...run, quick: false });
+      const next = await guardedScan(false);
       check();
       if (!next) throw Error("无法重新核对同步范围");
       const same = matches(plan, next);
       plan = next;
-      observe(plan);
       if (same) break;
       changed = true;
     }

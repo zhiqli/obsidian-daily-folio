@@ -2,6 +2,8 @@
 
 手动「立即同步」可上传仍然打开的 Markdown 或拾日笔记，前提是只有本地发生变化，所有编辑器的已保存内容都与磁盘一致。提交前会重读文件并核对编辑状态。输入、组词、未保存、正在保存、有草稿或无法核实时会跳过并显示原因。自动同步仍跳过打开的文件。遇到远端修改、删除或覆盖，请先保存并关闭相关编辑器，再同步核对。
 
+每次同步扫描前，拾日会按当前绑定单独保存保护记录。扫描或基线写入中断后，未核实路径再次出现差异时需先审查。若扫描中应用退出，原先跟踪的其他路径也可能需要审查。若本机数据库和备用存储都无法写入，本次同步会在扫描前停止。此时没有新记录可供重启后判断哪一端曾回退。请先断网，保留双方独立副本，恢复存储并手动核对版本后再联网同步。请勿清除本机数据。
+
 令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。热重载后，旧版拾日加载中的笔记只有数字请求编号。加载结束前，旧会话编辑记录中的其他笔记也可能暂缓同步。无法确认路径时，同步会暂停，请等加载结束后重试。扫描前显示「数量待核实」，旧队列中的路径会保留到重新核对。完整扫描后取消审查，待同步数量按路径去重，保留未决风险和扫描期间的新改动。
 
 本轮通用候选包为 `daily-folio-0.8.11-<提交短号>.zip`，桌面和移动端通用。请使用本轮交付目录中对应的同名 `.sha256` 校验文件，命令中的 `<提交短号>` 替换成实际短号。
@@ -28,6 +30,8 @@
 ## English
 
 Manual sync can upload an open Markdown or Daily Folio note when only the local file changed and every editor matches the saved file. Sync reads the file again and checks all editors before publishing. Typing, IME composition, unsaved text, pending saves, drafts and unverifiable states defer the upload with a reason. Automatic sync still skips open notes. Save and close affected editors before reviewing incoming changes, deletions or overwrites.
+
+Each sync records a guard for this connection before scanning. If a scan or checkpoint is interrupted, later differences on unverified paths require review. An app exit during scanning may also require review of other tracked paths. If neither the local database nor fallback storage can record the guard, sync stops before scanning. Without a durable record, a restart cannot identify which side reverted. Stay offline, keep separate copies of both versions, restore storage and compare them before reconnecting. Keep local data intact.
 
 After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Until a scan verifies the count, sync shows 数量待核实 (count pending verification) and keeps queued paths for comparison. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.
 

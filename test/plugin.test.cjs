@@ -1103,6 +1103,8 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       mark = names[+phone] + (native ? "原生" : "拾日");
     const backups = [];
     sync.store = {
+      loadGuard: async () => [],
+      writeGuard: async () => {},
       save: async () => {},
       settle: async () => 0,
       backup: async (...args) => backups.push(args),
