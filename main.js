@@ -12211,6 +12211,10 @@ var Edits = class {
     };
     return {
       review,
+      equalReason: (p, text) => {
+        const issue = text !== void 0 && uploadReason ? uploadReason(p, text) : open(p) ? "\u65E0\u6CD5\u786E\u8BA4\u7F16\u8F91\u72B6\u6001" : "";
+        return issue || ((this.generation.get(p) ?? 0) > start ? "\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316" : "");
+      },
       open,
       check,
       waiting: /* @__PURE__ */ new Map(),
@@ -12249,7 +12253,7 @@ var Edits = class {
     this.persist([...this.times]);
   }
 };
-function riskPaths(paths, here, upstream, base, choice, canUpdate) {
+function riskPaths(paths, here, upstream, base, choice, canUpdate, uncertain) {
   const risks = [];
   for (const path of paths) {
     const local = here.get(path) ?? null, remote = upstream.get(path) ?? null, old = base.get(path) ?? null;
@@ -12257,13 +12261,13 @@ function riskPaths(paths, here, upstream, base, choice, canUpdate) {
     if (local === remote) continue;
     const manualOnly = !!local && (!remote || !!canUpdate && !canUpdate(path));
     const incoming = choice === "remote" || choice === "merge" && local === old;
-    if (manualOnly && incoming || both || old && (!local || !remote) || choice !== "merge" && (!local || !remote)) {
+    if (uncertain?.has(path) || manualOnly && incoming || both || old && (!local || !remote) || choice !== "merge" && (!local || !remote)) {
       risks.push({
         path,
         local,
         remote,
         manualOnly,
-        reason: !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? both ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : manualOnly ? "\u8FDC\u7AEF\u66F4\u65B0\u65E0\u6CD5\u5B89\u5168\u8986\u76D6" : "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
+        reason: uncertain?.has(path) ? "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u8BF7\u6838\u5BF9\u53CC\u65B9\u7248\u672C" : !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? both ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : manualOnly ? "\u8FDC\u7AEF\u66F4\u65B0\u65E0\u6CD5\u5B89\u5168\u8986\u76D6" : "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
       });
     }
   }
@@ -12780,22 +12784,31 @@ async function synchronize(run) {
   const { local, remote, check } = run;
   let saveFailed = false;
   const save = async () => {
-    const checkpoint = structuredClone(state);
+    const checkpoint2 = structuredClone(state);
     try {
-      await run.save(checkpoint);
+      await run.save(checkpoint2);
     } catch (error) {
       saveFailed = true;
       throw error;
     }
-    Object.assign(published, structuredClone(checkpoint));
+    Object.assign(published, structuredClone(checkpoint2));
   };
   run = { ...run, state };
+  function observe(snapshot) {
+    run.scanned?.(snapshot.paths, snapshot.stamps);
+    const pending = run.uncertain;
+    if (!pending) return;
+    const size = pending.size;
+    for (const p of snapshot.report.equal)
+      if (state.base.get(p) !== snapshot.here.get(p)) pending.add(p);
+    if (pending.size !== size) run.persistUncertain?.();
+  }
   let plan = await scan2(run);
   if (!plan) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  run.scanned?.(plan.paths, plan.stamps);
+  observe(plan);
   let choice = "merge";
   if (run.reviewPending || plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
     let changed = false;
@@ -12814,7 +12827,7 @@ async function synchronize(run) {
       if (!next) throw Error("\u65E0\u6CD5\u91CD\u65B0\u6838\u5BF9\u540C\u6B65\u8303\u56F4");
       const same = matches(plan, next);
       plan = next;
-      run.scanned?.(plan.paths, plan.stamps);
+      observe(plan);
       if (same) break;
       changed = true;
     }
@@ -12851,7 +12864,7 @@ async function synchronize(run) {
   if (protection) {
     for (const p of paths) {
       const id = here.get(p);
-      if (protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
+      if (!run.uncertain?.has(p) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
         const bytes = await local.read(p);
         if (!bytes || await blobId(bytes) !== id)
           throw new Paused("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
@@ -12872,7 +12885,8 @@ async function synchronize(run) {
       upstream,
       bases,
       choice,
-      local.canUpdate
+      local.canUpdate,
+      run.uncertain
     );
     if (risks.length) {
       protection.pending?.(risks);
@@ -12917,19 +12931,51 @@ async function synchronize(run) {
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;
-  let protectedEqual = false;
-  for (const p of report.equal) {
-    const id = here.get(p);
-    if (protection?.open(p)) {
-      protectedEqual = true;
-      continue;
+  const candidates = report.equal.filter(
+    (p) => run.uncertain?.has(p) || state.base.get(p) !== here.get(p) || protection?.open(p)
+  );
+  const verifyEqual = async (expectedHead, initialCheck = false) => {
+    if (!protection || !candidates.length) return;
+    check();
+    if (!remote.verifyHead) throw new Paused("\u65E0\u6CD5\u6838\u9A8C\u8FDC\u7AEF\u7248\u672C\uFF0C\u5DF2\u6682\u505C");
+    await remote.verifyHead(expectedHead);
+    const opened = /* @__PURE__ */ new Map();
+    for (const p of candidates) {
+      if (waiting.has(p)) continue;
+      const bytes = await local.read(p);
+      if ((bytes ? await blobId(bytes) : void 0) !== here.get(p) || local.stamp && await local.stamp(p) !== plan.stamps.get(p)) {
+        state.stamps.delete(p);
+        throw new Paused("\u5171\u540C\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65 \xB7 " + p);
+      }
+      if (bytes && protection.open(p) && /\.md$/i.test(p))
+        opened.set(p, decode(bytes));
     }
+    check();
+    for (const p of candidates) {
+      if (waiting.has(p)) continue;
+      const reason = protection.equalReason?.(p, opened.get(p)) ?? (protection.open(p) ? "\u65E0\u6CD5\u786E\u8BA4\u7F16\u8F91\u72B6\u6001" : "");
+      if (reason) {
+        const message = "\u7F16\u8F91\u5185\u5BB9\u5C1A\u672A\u540C\u6B65 \xB7 " + reason;
+        if (!initialCheck) throw new Paused(message + " \xB7 " + p);
+        waiting.set(p, message);
+      }
+    }
+  };
+  await verifyEqual(head, true);
+  let checkpoint = false;
+  for (const p of report.equal) {
+    if (waiting.has(p)) continue;
+    const id = here.get(p);
+    if (state.base.get(p) !== id) checkpoint = true;
+    mark(p, id ?? null);
     run.resolved?.add(p);
-    if (id) state.base.set(p, id);
-    else state.base.delete(p);
   }
   for (const p of report.excluded) state.base.delete(p);
   state.head = void 0;
+  if (checkpoint && protection) {
+    await save();
+    await verifyEqual(head);
+  }
   const outgoing = /* @__PURE__ */ new Map();
   function dependsOnConflict(bytes) {
     if (!state.conflicts.size) return false;
@@ -12976,12 +13022,13 @@ async function synchronize(run) {
     report.equal.length
   );
   progress(0);
+  let completedHead;
   try {
     paths.sort((a, b) => Number(/\.md$/i.test(a)) - Number(/\.md$/i.test(b)));
     const awaitingCopy = new Set(
       [...state.conflicts.values()].map((c) => c.copy)
     );
-    let deferred = protectedEqual || !!waiting.size;
+    let deferred = !!waiting.size;
     const pending = /* @__PURE__ */ new Map();
     const get = async (id, path) => {
       const task = pending.get(path);
@@ -13155,8 +13202,10 @@ async function synchronize(run) {
     if (count) await validate?.();
     for (const [p, id] of outgoing) mark(p, id);
     check();
-    if (remote.finish && !protectedEqual && !waiting.size)
+    await verifyEqual(newHead);
+    if (remote.finish && !waiting.size) {
       await remote.finish(newHead);
+    }
     if (run.resolved || run.settled) {
       for (const p of paths)
         if (!waiting.has(p) && !state.conflicts.has(p) && state.base.get(p) === (outgoing.has(p) ? outgoing.get(p) ?? void 0 : upstream.get(p))) {
@@ -13174,6 +13223,7 @@ async function synchronize(run) {
       void 0,
       report.equal.length
     );
+    completedHead = newHead;
     return {
       uploaded: count,
       changed: paths.length,
@@ -13181,6 +13231,7 @@ async function synchronize(run) {
     };
   } finally {
     if (!saveFailed) await save();
+    if (completedHead !== void 0) await verifyEqual(completedHead);
   }
 }
 
@@ -14816,7 +14867,21 @@ var SyncController = class {
         protection.check,
         this.atomicUpdate()
       );
+      const key = "daily-folio-unverified-base-" + c.binding;
+      const uncertain = new Set(
+        this.app.loadLocalStorage(key)
+      );
+      const persistUncertain = () => {
+        check();
+        this.app.saveLocalStorage(key, uncertain.size ? [...uncertain] : null);
+      };
+      if (uncertain.size) {
+        state.head = void 0;
+        for (const p of uncertain) state.stamps.delete(p);
+      }
       const result = await synchronize({
+        uncertain,
+        persistUncertain,
         state,
         protection,
         resolved,
@@ -14896,6 +14961,10 @@ var SyncController = class {
         }
       });
       check();
+      if (uncertain.size) {
+        for (const p of resolved) uncertain.delete(p);
+        persistUncertain();
+      }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();

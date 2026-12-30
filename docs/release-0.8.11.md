@@ -2,6 +2,8 @@
 
 手动「立即同步」可上传仍然打开的 Markdown 或拾日笔记，前提是只有本地发生变化，所有编辑器的已保存内容都与磁盘一致。提交前会重读文件并核对编辑状态。输入、组词、未保存、正在保存、有草稿或无法核实时会跳过并显示原因。自动同步仍跳过打开的文件。遇到远端修改、删除或覆盖，请先保存并关闭相关编辑器，再同步核对。
 
+打开的笔记与磁盘、远端一致时，同步会核验并保存共同版本，后续单端撤回会按主动修改处理。磁盘一致但仍有未保存编辑时，状态会说明编辑内容尚未同步。若核验、审查或保存中断，后续差异可能需要逐项核对。请保留本机存储和备份。
+
 令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。热重载后，旧版拾日加载中的笔记只有数字请求编号。加载结束前，旧会话编辑记录中的其他笔记也可能暂缓同步。无法确认路径时，同步会暂停，请等加载结束后重试。扫描前显示「数量待核实」，旧队列中的路径会保留到重新核对。完整扫描后取消审查，待同步数量按路径去重，保留未决风险和扫描期间的新改动。
 
 [安装与恢复 / Installation and recovery](install-0.8.11.md)
@@ -18,6 +20,8 @@
 ## English
 
 Manual sync can upload an open Markdown or Daily Folio note when only the local file changed and every editor matches the saved file. Sync reads the file again and checks all editors before publishing. Typing, IME composition, unsaved text, pending saves, drafts and unverifiable states defer the upload with a reason. Automatic sync still skips open notes. Save and close affected editors before reviewing incoming changes, deletions or overwrites.
+
+When an open note matches both disk and remote, sync verifies and records that common version so a later one-sided revert counts as a change. Unsaved edits are reported even when disk and remote match. Interrupted checks, reviews or saves may require individual review on the next sync. Keep local storage and backups intact.
 
 After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Until a scan verifies the count, sync shows 数量待核实 (count pending verification) and keeps queued paths for comparison. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.
 

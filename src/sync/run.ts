@@ -21,6 +21,8 @@ import {
 export type Run = {
   local: Local;
   protection?: Protection;
+  uncertain?: Set<string>;
+  persistUncertain?: () => void;
   resolved?: Set<string>;
   settled?: Set<string>;
   remote: Remote;
@@ -267,12 +269,21 @@ export async function synchronize(run: Run) {
     Object.assign(published, structuredClone(checkpoint));
   };
   run = { ...run, state };
+  function observe(snapshot: NonNullable<Awaited<ReturnType<typeof scan>>>) {
+    run.scanned?.(snapshot.paths, snapshot.stamps);
+    const pending = run.uncertain;
+    if (!pending) return;
+    const size = pending.size;
+    for (const p of snapshot.report.equal)
+      if (state.base.get(p) !== snapshot.here.get(p)) pending.add(p);
+    if (pending.size !== size) run.persistUncertain?.();
+  }
   let plan = await scan(run);
   if (!plan) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  run.scanned?.(plan.paths, plan.stamps);
+  observe(plan);
   let choice: Strategy = "merge";
   if (
     run.reviewPending ||
@@ -297,7 +308,7 @@ export async function synchronize(run: Run) {
       if (!next) throw Error("无法重新核对同步范围");
       const same = matches(plan, next);
       plan = next;
-      run.scanned?.(plan.paths, plan.stamps);
+      observe(plan);
       if (same) break;
       changed = true;
     }
@@ -337,6 +348,7 @@ export async function synchronize(run: Run) {
       // Only unilateral local Markdown edits can use the saved-editor exception.
       const id = here.get(p);
       if (
+        !run.uncertain?.has(p) &&
         protection.uploads &&
         choice === "merge" &&
         id &&
@@ -367,6 +379,7 @@ export async function synchronize(run: Run) {
       bases,
       choice,
       local.canUpdate,
+      run.uncertain,
     );
     if (risks.length) {
       protection.pending?.(risks);
@@ -417,22 +430,62 @@ export async function synchronize(run: Run) {
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;
-  // Equal paths have no transfer pending. Keep editor protection separate:
-  // do not settle backups, advance their baseline or finalize a partial tree.
-  let protectedEqual = false;
-  for (const p of report.equal) {
-    const id = here.get(p);
-    if (protection?.open(p)) {
-      protectedEqual = true;
-      continue;
+  // Equality is a common ancestor, even for open notes. Verify it before
+  // advancing the index so a later intentional revert has the right direction.
+  const candidates = report.equal.filter(
+    (p) =>
+      run.uncertain?.has(p) ||
+      state.base.get(p) !== here.get(p) ||
+      protection?.open(p),
+  );
+  const verifyEqual = async (expectedHead: string, initialCheck = false) => {
+    if (!protection || !candidates.length) return;
+    check();
+    if (!remote.verifyHead) throw new Paused("无法核验远端版本，已暂停");
+    await remote.verifyHead(expectedHead);
+    const opened = new Map<string, string>();
+    for (const p of candidates) {
+      if (waiting.has(p)) continue;
+      const bytes = await local.read(p);
+      if (
+        (bytes ? await blobId(bytes) : undefined) !== here.get(p) ||
+        (local.stamp && (await local.stamp(p)) !== plan.stamps.get(p))
+      ) {
+        state.stamps.delete(p);
+        throw new Paused("共同版本已变化，请重新同步 · " + p);
+      }
+      if (bytes && protection.open(p) && /\.md$/i.test(p))
+        opened.set(p, decode(bytes));
     }
+    check();
+    for (const p of candidates) {
+      if (waiting.has(p)) continue;
+      const reason =
+        protection.equalReason?.(p, opened.get(p)) ??
+        (protection.open(p) ? "无法确认编辑状态" : "");
+      if (reason) {
+        const message = "编辑内容尚未同步 · " + reason;
+        if (!initialCheck) throw new Paused(message + " · " + p);
+        waiting.set(p, message);
+      }
+    }
+  };
+  await verifyEqual(head, true);
+  let checkpoint = false;
+  for (const p of report.equal) {
+    if (waiting.has(p)) continue;
+    const id = here.get(p);
+    if (state.base.get(p) !== id) checkpoint = true;
+    mark(p, id ?? null);
     run.resolved?.add(p);
-    if (id) state.base.set(p, id);
-    else state.base.delete(p);
   }
   for (const p of report.excluded) state.base.delete(p);
   // A partially applied remote tree must never serve as a complete cached snapshot.
   state.head = undefined;
+  if (checkpoint && protection) {
+    await save();
+    await verifyEqual(head);
+  }
   const outgoing = new Map<string, string | null>();
   function dependsOnConflict(bytes: Bytes) {
     if (!state.conflicts.size) return false;
@@ -489,13 +542,14 @@ export async function synchronize(run: Run) {
       report.equal.length,
     );
   progress(0);
+  let completedHead: string | undefined;
   try {
     // Handle attachments first so dependent notes can wait for a conflict decision.
     paths.sort((a, b) => Number(/\.md$/i.test(a)) - Number(/\.md$/i.test(b)));
     const awaitingCopy = new Set(
       [...state.conflicts.values()].map((c) => c.copy),
     );
-    let deferred = protectedEqual || !!waiting.size;
+    let deferred = !!waiting.size;
     // Only prefetch small, unambiguous downloads. Apply and checkpoint in order.
     const pending = new Map<
       string,
@@ -689,8 +743,10 @@ export async function synchronize(run: Run) {
     if (count) await validate?.();
     for (const [p, id] of outgoing) mark(p, id);
     check();
-    if (remote.finish && !protectedEqual && !waiting.size)
+    await verifyEqual(newHead);
+    if (remote.finish && !waiting.size) {
       await remote.finish(newHead);
+    }
     if (run.resolved || run.settled) {
       for (const p of paths)
         if (
@@ -713,6 +769,7 @@ export async function synchronize(run: Run) {
       undefined,
       report.equal.length,
     );
+    completedHead = newHead;
     return {
       uploaded: count,
       changed: paths.length,
@@ -720,5 +777,7 @@ export async function synchronize(run: Run) {
     };
   } finally {
     if (!saveFailed) await save();
+    // A draft or disk write can arrive during Git finalization or IndexedDB commit.
+    if (completedHead !== undefined) await verifyEqual(completedHead);
   }
 }

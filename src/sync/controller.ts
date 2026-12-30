@@ -730,8 +730,7 @@ export class SyncController {
     };
 
     const before = state.conflicts.size;
-    // Install a recovery snapshot only after a complete scan. No checkpoint
-    // or baseline is acknowledged when review or a later operation aborts.
+    // Only a complete scan can replace the recovery queue.
     let recover: (() => void) | undefined;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
@@ -777,7 +776,23 @@ export class SyncController {
         protection.check,
         this.atomicUpdate(),
       );
+      // Independent of IndexedDB: a failed checkpoint must not make an old
+      // baseline authoritative again after a restart.
+      const key = "daily-folio-unverified-base-" + c.binding;
+      const uncertain = new Set(
+        this.app.loadLocalStorage(key) as string[] | null,
+      );
+      const persistUncertain = () => {
+        check();
+        this.app.saveLocalStorage(key, uncertain.size ? [...uncertain] : null);
+      };
+      if (uncertain.size) {
+        state.head = undefined;
+        for (const p of uncertain) state.stamps.delete(p);
+      }
       const result = await synchronize({
+        uncertain,
+        persistUncertain,
         state,
         protection,
         resolved,
@@ -873,6 +888,10 @@ export class SyncController {
         },
       });
       check();
+      if (uncertain.size) {
+        for (const p of resolved) uncertain.delete(p);
+        persistUncertain();
+      }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();

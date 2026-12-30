@@ -115,6 +115,7 @@ async function boot(options = {}) {
   };
   const {
     DailyFolio,
+    createGit,
     GitHub,
     Paused,
     Folio,
@@ -128,7 +129,7 @@ async function boot(options = {}) {
     "module",
     "require",
     bundle +
-      "\nreturn {Paused,GitHub,DailyFolio,Folio,DeviceStore,SyncController,encode,decode,blobId,emptyState,DailyFolio}",
+      "\nreturn {createGit,Paused,GitHub,DailyFolio,Folio,DeviceStore,SyncController,encode,decode,blobId,emptyState,DailyFolio}",
   )({}, (name) => (name === "obsidian" ? fake : require(name)));
   const vault = new Vault();
   Object.assign(vault, {
@@ -288,6 +289,7 @@ async function boot(options = {}) {
     Paused,
     SyncController,
     GitHub,
+    createGit,
     sync,
     disk,
     cloud,
@@ -1358,7 +1360,7 @@ for (const mobile of [false, true])
     );
   }
 
-test("protected equal notes retain their baseline and a failed rescan cannot report zero", async (t) => {
+test("protected equal notes checkpoint their common version and a failed rescan cannot report zero", async (t) => {
   const h = await boot({
     automatic: true,
     diskFiles: { "a.md": "same" },
@@ -1366,14 +1368,14 @@ test("protected equal notes retain their baseline and a failed rescan cannot rep
   });
   t.after(h.cleanup);
   const s = h.sync,
-    base = s.state.base.get("a.md");
+    base = await h.blobId(h.encode("same"));
   openSaved(h, "markdown", "same");
   s.trigger("timer");
   await s.running;
   assert.match(s.pendingSummary, /待同步 0 项$/);
   assert.equal(s.state.base.get("a.md"), base);
   assert.equal((await s.store.load()).base.get("a.md"), base);
-  assert.equal(s.state.head, undefined);
+  assert.equal(s.state.head, "head");
   h.remote.snapshot = async () => {
     throw Error("offline");
   };
@@ -1381,3 +1383,209 @@ test("protected equal notes retain their baseline and a failed rescan cannot rep
   assert.match(s.pendingSummary, /数量待核实/);
   assert.doesNotMatch(s.displayLabel, /已同步/);
 });
+
+async function common(t, type, mobile = false) {
+  const h = await boot({
+    mobile,
+    diskFiles: { "a.md": "B" },
+    baseFiles: { "a.md": "A" },
+  });
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  h.view = openSaved(h, type, "B");
+  return h;
+}
+async function baseline(h, text) {
+  const id = await h.blobId(h.encode(text));
+  assert.equal(h.sync.state.base.get("a.md"), id);
+  assert.equal((await h.sync.store.load()).base.get("a.md"), id);
+}
+for (const type of ["markdown", "daily-folio"]) {
+  for (const mobile of [true, false]) {
+    for (const mode of ["local", "remote", "offline", "restart"]) {
+      test(
+        "common baseline " + type + " mobile=" + mobile + " " + mode,
+        async (t) => {
+          const h = await common(t, type, mobile);
+          await manual(h);
+          await baseline(h, "B");
+          assert.equal(h.sync.label, "已同步");
+          if (mode === "restart") await restartQueue(h);
+          if (mode === "offline") {
+            const old = h.remote.snapshot;
+            h.remote.snapshot = async () => {
+              throw Error("offline");
+            };
+            await manual(h);
+            assert.notEqual(h.sync.label, "已同步");
+            h.remote.snapshot = old;
+          }
+          await baseline(h, "B");
+          h.leaves[type] = [];
+          if (mode === "remote") h.setRemote("a.md", "A");
+          else h.modify("a.md", "A");
+          await manual(h);
+          assert.equal(h.disk.get("a.md"), "A");
+          assert.equal(h.cloud.get("a.md"), "A");
+          await baseline(h, "A");
+          assert.equal(h.sync.label, "已同步");
+          assert.equal(
+            (await h.sync.store.listBackups()).length,
+            mode === "remote" ? 1 : 0,
+          );
+        },
+      );
+    }
+    for (const reason of ["未保存", "组词", "正在保存", "草稿"]) {
+      test(
+        "equal but editing " + type + " mobile=" + mobile + " " + reason,
+        async (t) => {
+          const h = await boot({ mobile });
+          t.after(h.cleanup);
+          const v = openSaved(h, type, "old"),
+            a = v.active ?? v.editor;
+          if (reason === "未保存") {
+            if (v.active) a.area.value = "draft";
+            else a.getValue = () => "draft";
+          }
+          if (reason === "组词") (a.cm ?? a).composing = true;
+          if (reason === "正在保存") h.pl.writing.add("a.md");
+          if (reason === "草稿")
+            h.sync.failedDrafts.set("bad", { path: "a.md", text: "draft" });
+          await manual(h);
+          assert.match(
+            h.sync.status,
+            new RegExp("编辑内容尚未同步.*" + reason),
+          );
+          assert.match(h.sync.pendingSummary, /待同步 1 项$/);
+          assert.equal(h.disk.get("a.md"), "old");
+          assert.equal(h.cloud.get("a.md"), "old");
+          await baseline(h, "old");
+          assert.match(h.sync.log[0], /检查 0 项，上传 0 项/);
+        },
+      );
+    }
+  }
+  test("real git equal and revert " + type, async (t) => {
+    const h = await common(t, type);
+    const root = fs.mkdtempSync(
+      require("node:path").join(require("node:os").tmpdir(), "folio-common-"),
+    );
+    const git = (cwd, ...args) =>
+      require("node:child_process")
+        .execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" })
+        .trim();
+    const peer = root + "/peer",
+      work = root + "/work";
+    git(root, "init", "-b", "main", peer);
+    git(peer, "config", "receive.denyCurrentBranch", "updateInstead");
+    for (const value of ["A", "B"]) {
+      fs.writeFileSync(peer + "/a.md", value);
+      git(peer, "add", "a.md");
+      git(
+        peer,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        value,
+      );
+      if (value === "A") git(root, "clone", "--no-local", peer, work);
+    }
+    const client = h.createGit({ isDesktop: true }),
+      repo = client.repository(work, await client.identity(work));
+    h.sync.connection = async () => ({ remote: repo, safe: async () => {} });
+    const path = work + "/a.md";
+    h.pl.app.vault.adapter.readBinary = async () =>
+      h.encode(fs.readFileSync(path, "utf8")).buffer;
+    for (const value of ["B", "A"]) {
+      if (value === "A") {
+        h.leaves[type] = [];
+        h.modify("a.md", "A");
+      }
+      fs.writeFileSync(path, value);
+      await manual(h);
+      assert.equal(h.sync.label, "已同步", h.sync.lastError);
+      await baseline(h, value);
+      assert.equal(fs.readFileSync(path, "utf8"), value);
+      assert.equal(git(work, "show", ":a.md"), value);
+      assert.equal(git(work, "show", "HEAD:a.md"), value);
+      assert.equal(git(peer, "show", "HEAD:a.md"), value);
+      assert.equal(git(work, "status", "--porcelain"), "");
+      assert.deepEqual(await h.sync.store.listBackups(), []);
+    }
+  });
+}
+for (const mode of ["save", "cancel", "disk", "head", "editor", "finish"]) {
+  test("common version interrupted " + mode, async (t) => {
+    const h = await common(t, "markdown"),
+      s = h.sync;
+    const stop = async () => {
+      throw new h.Paused("取消");
+    };
+    if (mode === "save")
+      s.store.save = async () => {
+        throw Error("quota");
+      };
+    if (mode === "cancel") {
+      s.awaitingUser = true;
+      s.ui.confirm = stop;
+    }
+    if (mode === "disk")
+      h.remote.verifyHead = async () => {
+        h.disk.set("a.md", "A");
+      };
+    if (mode === "head") h.remote.verifyHead = stop;
+    if (mode === "editor")
+      h.remote.verifyHead = async () => {
+        h.view.editor.getValue = () => "draft";
+      };
+    if (mode === "finish") h.remote.finish = stop;
+    await manual(h);
+    assert.notEqual(s.label, "已同步");
+    await baseline(h, mode === "finish" ? "B" : "A");
+    h.leaves.markdown = [];
+    h.modify("a.md", "A");
+    h.remote.verifyHead = async () => {};
+    delete h.remote.finish;
+    await restartQueue(h);
+    h.sync.ui.confirm = async () => "merge";
+    h.sync.ui.reviewRisks = stop;
+    await manual(h);
+    assert.equal(h.disk.get("a.md"), "A");
+    assert.equal(h.cloud.get("a.md"), "B");
+    assert.equal(h.sync.risks.length, 1);
+    assert.equal(h.sync.label, "待审查");
+  });
+}
+
+for (const phase of ["checkpoint", "finish", "final"]) {
+  test("edit during common version " + phase, async (t) => {
+    const h = await common(t, "markdown");
+    const s = h.sync,
+      save = s.store.save.bind(s.store);
+    const type = () => {
+      h.view.editor.getValue = () => "draft";
+    };
+    s.store.save = async (checkpoint) => {
+      await save(checkpoint);
+      if (
+        (phase === "checkpoint" && !checkpoint.head) ||
+        (phase === "final" && checkpoint.head)
+      )
+        type();
+    };
+    if (phase === "finish") h.remote.finish = async () => type();
+    await manual(h);
+    assert.match(s.status, /编辑内容尚未同步.*未保存/);
+    assert.equal(h.view.editor.getValue(), "draft");
+    assert.equal(h.cloud.get("a.md"), "B");
+    await baseline(h, "B");
+  });
+}

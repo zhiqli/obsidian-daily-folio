@@ -10,6 +10,7 @@ export type Risk = {
 };
 export type Protection = {
   open: (path: string) => boolean;
+  equalReason?: (path: string, text?: string) => string;
   uploads?: Map<string, string>;
   blocked: (path: string, stamp?: string, disk?: string) => string;
   check: (path: string, disk?: string) => void;
@@ -59,6 +60,18 @@ export class Edits {
     };
     return {
       review,
+      equalReason: (p, text) => {
+        const issue =
+          text !== undefined && uploadReason
+            ? uploadReason(p, text)
+            : open(p)
+              ? "无法确认编辑状态"
+              : "";
+        return (
+          issue ||
+          ((this.generation.get(p) ?? 0) > start ? "编辑状态已变化" : "")
+        );
+      },
       open,
       check,
       waiting: new Map(),
@@ -121,6 +134,7 @@ export function riskPaths(
   base: Tree,
   choice: string,
   canUpdate?: (path: string) => boolean,
+  uncertain?: ReadonlySet<string>,
 ) {
   const risks: Risk[] = [];
   for (const path of paths) {
@@ -134,6 +148,7 @@ export function riskPaths(
     const incoming =
       choice === "remote" || (choice === "merge" && local === old);
     if (
+      uncertain?.has(path) ||
       (manualOnly && incoming) ||
       both ||
       (old && (!local || !remote)) ||
@@ -144,17 +159,19 @@ export function riskPaths(
         local,
         remote,
         manualOnly,
-        reason: !local
-          ? "本地已删除或不存在"
-          : !remote
-            ? "远端已删除或不存在"
-            : old
-              ? both
-                ? "双方均已修改"
-                : manualOnly
-                  ? "远端更新无法安全覆盖"
-                  : "双方均已修改"
-              : "同名新建",
+        reason: uncertain?.has(path)
+          ? "共同基线未核实，请核对双方版本"
+          : !local
+            ? "本地已删除或不存在"
+            : !remote
+              ? "远端已删除或不存在"
+              : old
+                ? both
+                  ? "双方均已修改"
+                  : manualOnly
+                    ? "远端更新无法安全覆盖"
+                    : "双方均已修改"
+                : "同名新建",
       });
     }
   }
