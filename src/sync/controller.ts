@@ -380,6 +380,19 @@ export class SyncController {
       );
     }
     const doc = this.app.workspace.containerEl.ownerDocument;
+    // Catch input before editor-change, including IME sessions that leave
+    // the buffer unchanged by the time publication resumes.
+    const input = (event: Event) => {
+      for (const { view } of w.getLeavesOfType("markdown")) {
+        const file = (view as { file?: { path: string } }).file;
+        if (file && view.containerEl?.contains(event.target as Node))
+          this.edits.changed(file.path, false);
+      }
+    };
+    for (const event of ["compositionstart", "beforeinput"]) {
+      doc.addEventListener(event, input, true);
+      this.cleanup.push(() => doc.removeEventListener(event, input, true));
+    }
     listen(doc, "visibilitychange", () =>
       this.trigger(doc.hidden ? "hide" : "focus"),
     );
@@ -742,6 +755,7 @@ export class SyncController {
           return answers;
         },
         why === "manual",
+        (p, disk) => this.plugin.uploadReason(p, disk),
       );
       protection.pending = (risks) => {
         check();
@@ -773,7 +787,11 @@ export class SyncController {
             const waiting = new Map<string, string>();
             const differences = new Set(paths);
             for (const p of paths) {
-              const reason = protection.blocked(p, stamps.get(p));
+              const reason = protection.blocked(
+                p,
+                stamps.get(p),
+                protection.uploads?.get(p),
+              );
               if (reason) waiting.set(p, reason);
             }
             for (const p of equal)

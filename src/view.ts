@@ -671,6 +671,11 @@ export class Folio extends ItemView {
   }
 
   private active?: {
+    path: string;
+    base: string | null;
+    initial: string;
+    composing: boolean;
+    inputting: boolean;
     config: string;
     d: string;
     el: HTMLElement;
@@ -678,10 +683,32 @@ export class Folio extends ItemView {
     detach?: () => void;
   };
   private opening = new Map<number, string>();
+  uploadReason(path: string, disk: string) {
+    if ([...this.opening.values()].includes(path)) return "拾日正在加载";
+    const a = this.active;
+    if (!a || !this.protects(path)) return "";
+    if (a.composing) return "输入法组词中";
+    if (a.inputting) return "正在输入";
+    if (a.area?.disabled) return "正在保存";
+    if (
+      !a.area ||
+      a.path !== path ||
+      a.config !== this.config ||
+      this.p.path(a.d) !== path ||
+      a.area.readOnly ||
+      a.composing !== false ||
+      a.inputting !== false ||
+      typeof a.initial !== "string"
+    )
+      return "无法确认拾日编辑状态";
+    if (a.area.value !== a.initial) return "拾日有未保存内容";
+    return a.base === disk ? "" : "拾日原文与磁盘不一致";
+  }
   protects(path: string) {
     return (
       [...this.opening.values()].includes(path) ||
-      (!!this.active && this.p.path(this.active.d) === path)
+      (!!this.active &&
+        (this.active.path === path || this.p.path(this.active.d) === path))
     );
   }
   private pendingEdit = 0;
@@ -1144,7 +1171,18 @@ export class Folio extends ItemView {
         hint.textContent = "原文已变化，旧草稿仅供复制。丢弃草稿后重新编辑。";
       else if (saved) hint.textContent = "已恢复本机草稿";
       if (phone && hint.textContent) head.after(hint);
-      this.active = { config, d, el, area };
+      this.active = {
+        config,
+        d,
+        el,
+        area,
+        path,
+        base,
+        initial,
+        composing: false,
+        inputting: false,
+      };
+      const current = this.active;
       const finish = () => {
         if (this.active?.el === el) {
           this.endEdit();
@@ -1281,14 +1319,14 @@ export class Folio extends ItemView {
       const remember = () => history.record();
       const links = wikiSuggest(this.app, area, path, remember);
       const markdown = markdownInput(area, indent, history, links.close);
-      let composing = false;
+
       if (phone && !conflict) {
         for (const back of [true, false]) {
           const control = button(
             footer,
             back ? "减少缩进" : "增加缩进",
             () => {
-              if (composing || area.disabled || area.readOnly) return;
+              if (current.composing || area.disabled || area.readOnly) return;
               area.focus({ preventScroll: true });
               markdown.shiftIndent(back);
             },
@@ -1303,37 +1341,43 @@ export class Folio extends ItemView {
         save.onpointerdown = (event) => event.preventDefault();
       }
       area.addEventListener("beforeinput", (event) => {
-        if (!composing) markdown.beforeinput(event);
+        current.inputting = true;
+        this.p.sync.edits.changed(path, false);
+        queueMicrotask(() => {
+          current.inputting = false;
+        });
+        if (!current.composing) markdown.beforeinput(event);
       });
       area.oninput = (event) => {
-        if (composing || (event as InputEvent | undefined)?.isComposing) return;
+        if (current.composing || (event as InputEvent | undefined)?.isComposing)
+          return;
         history.record((event as InputEvent | undefined)?.inputType);
         links.update();
       };
       area.addEventListener("compositionstart", () => {
         this.p.sync.edits.changed(path, false);
-        composing = true;
+        current.composing = true;
         history.before();
         links.close();
       });
       area.addEventListener("compositionend", () => {
-        composing = false;
+        current.composing = false;
         remember();
         links.update();
       });
       area.onclick = () => {
-        if (!composing) links.update();
+        if (!current.composing) links.update();
       };
       area.onkeyup = (event) => {
         if (
-          !composing &&
+          !current.composing &&
           ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
         )
           links.update();
       };
       area.onblur = links.close;
       area.onkeydown = (e) => {
-        if (composing || e.isComposing) return;
+        if (current.composing || e.isComposing) return;
         if (links.keydown(e)) return;
         if (e.key === "Escape") {
           e.stopPropagation();

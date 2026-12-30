@@ -156,23 +156,58 @@ export default class DailyFolio extends Plugin {
       if (!(view instanceof Folio)) legacyTargets(view as RetainedView);
   }
   protectedEditor(path: string) {
-    if (this.writing.has(path)) return true;
+    return !!this.editorReason(path);
+  }
+  uploadReason(path: string, disk: string) {
+    try {
+      return this.editorReason(path, disk);
+    } catch (error) {
+      if (error instanceof Paused) throw error;
+      return "无法确认编辑状态";
+    }
+  }
+  private editorReason(path: string, disk?: string): string {
+    if (this.writing.has(path)) return "正在保存";
     for (const draft of this.sync.failedDrafts.values())
-      if (draft.path === path) return true;
-    if (!/\.md$/i.test(path)) return false;
+      if (draft.path === path) return "有未保存草稿";
+    if (!/\.md$/i.test(path)) return "";
     const w = this.app.workspace;
     for (const leaf of w.getLeavesOfType("markdown")) {
       const file = (leaf.view as { file?: TFile }).file;
-      if (file?.path === path) return true;
+      if (file?.path !== path) continue;
+      if (disk === undefined) return "文件已打开";
+      const view = leaf.view as {
+        editor?: {
+          getValue?: () => string;
+          cm?: { composing?: boolean; compositionStarted?: boolean };
+          composing?: boolean;
+          inputting?: boolean;
+          saving?: boolean;
+        };
+        saving?: boolean;
+        dirty?: boolean;
+      };
+      const e = view.editor;
+      if (view.saving || e?.saving) return "正在保存";
+      if (e?.composing || e?.cm?.composing || e?.cm?.compositionStarted)
+        return "输入法组词中";
+      if (e?.inputting) return "正在输入";
+      if (!e?.getValue) return "无法确认 Markdown 编辑状态";
+      if (view.dirty || e.getValue() !== disk) return "Markdown 有未保存内容";
+      if (e.cm?.composing !== false && e.composing !== false)
+        return "无法确认 Markdown 输入状态";
     }
     for (const leaf of w.getLeavesOfType(TYPE)) {
       const view = leaf.view;
-      if (
-        view instanceof Folio
-          ? view.protects(path)
-          : retainedProtection(view as RetainedView, path)
-      )
-        return true;
+      if (view instanceof Folio) {
+        if (disk === undefined) {
+          if (view.protects(path)) return "拾日已打开";
+        } else {
+          const reason = view.uploadReason(path, disk);
+          if (reason) return reason;
+        }
+      } else if (retainedProtection(view as RetainedView, path))
+        return "旧版拾日仍在编辑或有草稿";
     }
     const load = (key: string) => this.app.loadLocalStorage(key) as unknown;
     const keys = new Set(
@@ -194,8 +229,8 @@ export default class DailyFolio extends Plugin {
       i++
     )
       keys.add("daily-folio-inline:" + path + ":" + i);
-    for (const key of keys) if (load(key)) return true;
-    return false;
+    for (const key of keys) if (load(key)) return "有本机草稿";
+    return "";
   }
   private sourceModal?: Modal;
   async onload() {

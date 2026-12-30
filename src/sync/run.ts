@@ -324,7 +324,7 @@ export async function synchronize(run: Run) {
     if (!protection) return;
     if (local.stamp && (await local.stamp(p)) !== plan.stamps.get(p))
       throw new Paused("文件时间或存在状态已变化 · " + p);
-    protection.check(p);
+    protection.check(p, protection.uploads?.get(p));
     check();
   };
   const at = async (p: string, expected: string | null) => {
@@ -338,7 +338,28 @@ export async function synchronize(run: Run) {
   for (const [p, id] of initial) bases.set(p, id);
   if (protection) {
     for (const p of paths) {
-      const reason = protection.blocked(p, plan.stamps.get(p));
+      // Only unilateral local Markdown edits can use the saved-editor exception.
+      const id = here.get(p);
+      if (
+        protection.uploads &&
+        choice === "merge" &&
+        id &&
+        /\.md$/i.test(p) &&
+        !state.conflicts.has(p) &&
+        upstream.get(p) === bases.get(p) &&
+        id !== upstream.get(p) &&
+        protection.open(p)
+      ) {
+        const bytes = await local.read(p);
+        if (!bytes || (await blobId(bytes)) !== id)
+          throw new Paused("同步期间笔记有变化，将重新比较");
+        protection.uploads.set(p, decode(bytes));
+      }
+      const reason = protection.blocked(
+        p,
+        plan.stamps.get(p),
+        protection.uploads?.get(p),
+      );
       if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
@@ -492,7 +513,7 @@ export async function synchronize(run: Run) {
     for (const [index, p] of paths.entries()) {
       check();
       if (waiting.has(p)) continue;
-      protection?.check(p);
+      protection?.check(p, protection.uploads?.get(p));
       if (remote.size && !state.conflicts.size && choice === "merge") {
         for (const path of paths.slice(index, index + 4)) {
           const id = upstream.get(path);
@@ -635,7 +656,8 @@ export async function synchronize(run: Run) {
       ? async () => {
           check();
           for (const [p, id] of outgoing) await at(p, id);
-          for (const p of outgoing.keys()) protection.check(p);
+          for (const p of outgoing.keys())
+            protection.check(p, protection.uploads?.get(p));
           check();
         }
       : undefined;

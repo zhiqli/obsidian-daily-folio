@@ -12,6 +12,8 @@ declare const GITHUB_APP_SLUG: string;
 const slug = typeof GITHUB_APP_SLUG === "undefined" ? "" : GITHUB_APP_SLUG;
 const clientId =
   typeof GITHUB_CLIENT_ID === "undefined" ? "" : GITHUB_CLIENT_ID;
+const syncHint =
+  "自动同步保护打开的文件，最近修改后等待 5 分钟。手动同步可立即上传已保存且与磁盘一致的打开笔记。输入、组词、保存中、有草稿或无法核实的文件会跳过并提示原因。远端改动仍需关闭编辑器后核对。";
 function button(
   el: HTMLElement,
   label: string,
@@ -566,7 +568,7 @@ export class SyncUI {
     const minutes = field(el, "自动拉取间隔（分钟）", String(c.minutes));
     const timeout = field(el, "网络超时（秒）", String(c.timeout));
     el.createEl("small", {
-      text: "自动同步会等待最近修改满 5 分钟；手动同步会立即同步所有可安全处理的本地改动和远端变更，仍在编辑或有草稿的文件会跳过并提示原因。",
+      text: syncHint,
     });
     const exclusions = el.createEl("details", { cls: "df-sync-exclusions" });
     exclusions.createEl("summary", { text: "排除规则" });
@@ -782,7 +784,7 @@ export class SyncUI {
     button(el, s.c.repo + " · " + s.c.branch, () => this.setup(true));
     const message = el.createEl("small");
     el.createEl("small", {
-      text: "自动同步等待最近修改 5 分钟；手动同步立即同步所有可安全处理的本地改动，仍在编辑或有草稿的文件会跳过并提示原因。",
+      text: syncHint,
     });
     const paths = el.createDiv();
     const manual = this.manualButton(el, () => m.close());

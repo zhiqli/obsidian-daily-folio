@@ -414,7 +414,15 @@ test("manual sync skips open, editing, unsaved and indexed draft files with visi
   h.sync.trigger("manual");
   await h.sync.running;
   for (const path of ["open.md", "edit.md", "draft.md", "unsaved.md"]) {
-    assert.equal(h.sync.waiting.get(path), "文件已打开或有草稿");
+    assert.equal(
+      h.sync.waiting.get(path),
+      {
+        "open.md": "无法确认 Markdown 输入状态",
+        "edit.md": "无法确认拾日编辑状态",
+        "draft.md": "有本机草稿",
+        "unsaved.md": "有未保存草稿",
+      }[path],
+    );
     assert.equal(h.disk.get(path), path + "-local");
     assert.equal(h.cloud.get(path), "old");
     assert.equal(h.state.base.get(path), bases.get(path));
@@ -423,16 +431,16 @@ test("manual sync skips open, editing, unsaved and indexed draft files with visi
   assert.equal(h.cloud.get("safe.md"), "safe.md-local");
   assert.notEqual(h.state.base.get("safe.md"), bases.get("safe.md"));
   assert.match(h.sync.status, /^尚未同步 · 4 项 · /);
-  assert.match(h.sync.status, /文件已打开或有草稿/);
+  assert.match(h.sync.status, /有本机草稿/);
   assert.notEqual(h.sync.label, "已同步");
   assert.match(h.sync.pendingSummary, /待同步 4 项$/);
   h.sync.ui.panel();
   const panel = h.doc.body.textContent;
   for (const path of ["open.md", "edit.md", "draft.md", "unsaved.md"])
-    assert(panel.includes(path + " · 文件已打开或有草稿"));
+    assert(panel.includes(path + " · " + h.sync.waiting.get(path)));
   assert(
     panel.includes(
-      "自动同步等待最近修改 5 分钟；手动同步立即同步所有可安全处理的本地改动，仍在编辑或有草稿的文件会跳过并提示原因。",
+      "自动同步保护打开的文件，最近修改后等待 5 分钟。手动同步可立即上传已保存且与磁盘一致的打开笔记。输入、组词、保存中、有草稿或无法核实的文件会跳过并提示原因。远端改动仍需关闭编辑器后核对。",
     ),
   );
   assert(!panel.includes("核对旧草稿"));
@@ -535,7 +543,14 @@ for (const size of [2022, 2023, 3232])
     assert.match(h.sync.pendingSummary, /待同步 3 项$/);
     for (const p of paths) {
       if (protectedPaths.includes(p)) {
-        assert.equal(h.sync.waiting.get(p), "文件已打开或有草稿");
+        assert.equal(
+          h.sync.waiting.get(p),
+          {
+            "open.md": "无法确认 Markdown 编辑状态",
+            "old.md": "旧版拾日仍在编辑或有草稿",
+            "draft.md": "有本机草稿",
+          }[p],
+        );
         assert(!h.cloud.has(p));
         assert(!h.state.base.has(p));
       } else assert.equal(h.cloud.get(p), h.disk.get(p), p);
@@ -564,7 +579,19 @@ for (const mobile of [false, true])
         "refresh-remote",
         "refresh-disk",
         "refresh-draft",
-        ...(remove ? [] : ["refresh-delete", "timer", "online"]),
+        ...(remove
+          ? []
+          : [
+              "refresh-delete",
+              "refresh-buffer",
+              "refresh-ime",
+              "refresh-open-disk",
+              "refresh-open-remote",
+              "refresh-open-draft",
+              "refresh-open-delete",
+              "timer",
+              "online",
+            ]),
       ]) {
         test(
           [
@@ -604,8 +631,22 @@ async function publicationRace(t, { mobile, folio, remove, change }) {
     injected = false,
     patches = 0,
     refreshes = 0;
+  const opened = /^refresh-(buffer|ime|open-)/.test(change)
+    ? openSaved(h, folio ? "daily-folio" : "markdown", "new")
+    : null;
+  change = change.replace("refresh-open-", "refresh-");
   const inject = () => {
     injected = true;
+    if (change === "refresh-buffer") {
+      if (folio) opened.active.area.value = "unsaved";
+      else opened.editor.getValue = () => "unsaved";
+      return;
+    }
+    if (change === "refresh-ime") {
+      if (folio) opened.active.composing = true;
+      else opened.editor.cm.composing = true;
+      return;
+    }
     if (change === "refresh-remote") {
       head = "other";
       h.cloud.set(p, "remote");
@@ -697,6 +738,11 @@ async function publicationRace(t, { mobile, folio, remove, change }) {
   assert.equal(s.state.base.get(p), base);
   assert.equal((await s.store.load()).base.get(p), base);
   assert.notEqual(s.label, "已同步");
+  if (change === "refresh-buffer")
+    assert.equal(
+      folio ? opened.active.area.value : opened.editor.getValue(),
+      "unsaved",
+    );
   if (change === "refresh-input") {
     // The user discards the transient input, closes the editor and confirms again.
     h.leaves.markdown = [];
@@ -1086,3 +1132,158 @@ test("an event after a verified review invalidates the count without dropping th
   for (const p of ["a.md", "b.md", "c.md"]) assert(next.changed.has(p));
   assert.equal(next.risks.length, 2);
 });
+
+function openSaved(h, type, text) {
+  const view =
+    type === "markdown"
+      ? {
+          file: { path: "a.md" },
+          editor: { getValue: () => text, cm: { composing: false } },
+        }
+      : Object.assign(Object.create(h.Folio.prototype), {
+          containerEl: h.doc.body,
+          opening: new Map(),
+          p: { path: (x) => x, opts: {} },
+          active: {
+            config: JSON.stringify(Array(5)),
+            d: "a.md",
+            path: "a.md",
+            base: text,
+            initial: text,
+            area: { value: text },
+            composing: false,
+            inputting: false,
+          },
+        });
+  h.leaves[type].push({ view });
+  return view;
+}
+for (const type of ["markdown", "daily-folio"])
+  test("saved open upload 2023 " + type, async (t) => {
+    const h = await boot({
+      automatic: true,
+      diskFiles: {
+        "a.md": "old",
+        ...Object.fromEntries(
+          Array.from({ length: 2022 }, (_, i) => [i + ".md", "same"]),
+        ),
+      },
+    });
+    t.after(h.cleanup);
+    h.modify("a.md", "saved");
+    openSaved(h, type, "saved");
+    h.sync.trigger("timer");
+    await h.sync.running;
+    assert(h.sync.waiting.has("a.md"));
+    assert.equal(h.cloud.get("a.md"), "old");
+    h.sync.trigger("manual");
+    await h.sync.running;
+    t.diagnostic(h.sync.log[0]);
+    assert.match(h.sync.log[0], /检查 1 项，上传 1 项/);
+    assert(!h.sync.edits.times.has("a.md"));
+    assert.equal(h.cloud.get("a.md"), "saved");
+    assert.equal(h.sync.waiting.size, 0);
+    assert.equal(h.state.base.get("a.md"), await h.blobId(h.encode("saved")));
+  });
+for (const type of ["markdown", "daily-folio"]) {
+  for (const reason of [
+    "未保存",
+    "正在输入",
+    "组词",
+    "正在保存",
+    "草稿",
+    "无法确认",
+  ]) {
+    test(type + " manual skips " + reason, async (t) => {
+      const h = await boot();
+      t.after(h.cleanup);
+      const base = h.state.base.get("a.md");
+      h.modify("a.md", "saved");
+      const view = openSaved(h, type, "saved");
+      const a = view.active ?? view.editor;
+      if (reason === "未保存") {
+        if (view.active) a.area.value = "unsaved";
+        else a.getValue = () => "unsaved";
+      }
+      if (reason === "正在输入") a.inputting = true;
+      if (reason === "组词") (a.cm ?? a).composing = true;
+      if (reason === "正在保存") h.pl.writing.add("a.md");
+      if (reason === "草稿")
+        h.kv.set("daily-folio-section:a.md:body", { text: "draft" });
+      if (reason === "无法确认") delete (a.cm ?? a).composing;
+      h.sync.trigger("manual");
+      await h.sync.running;
+      assert.match(h.sync.waiting.get("a.md"), new RegExp(reason));
+      assert.equal(h.state.base.get("a.md"), base);
+      assert.equal(h.cloud.get("a.md"), "old");
+      assert.match(h.sync.log[0], /检查 1 项，上传 0 项/);
+    });
+  }
+  for (const incoming of [null, "remote"])
+    test(type + " open holds incoming " + incoming, async (t) => {
+      const h = await boot();
+      t.after(h.cleanup);
+      const base = h.state.base.get("a.md");
+      openSaved(h, type, "old");
+      h.setRemote("a.md", incoming);
+      h.sync.trigger("manual");
+      await h.sync.running;
+      assert(h.sync.waiting.has("a.md"));
+      assert.equal(h.disk.get("a.md"), "old");
+      assert.equal(h.state.base.get("a.md"), base);
+      assert.deepEqual(h.writes, []);
+    });
+}
+
+for (const event of ["beforeinput", "compositionstart"])
+  test("unchanged Markdown input during publish " + event, async (t) => {
+    const h = await boot();
+    t.after(h.cleanup);
+    h.modify("a.md", "saved");
+    const view = openSaved(h, "markdown", "saved");
+    view.containerEl = h.doc.body;
+    const publish = h.remote.publish;
+    h.remote.publish = (...args) => {
+      h.doc.body.dispatchEvent(new h.window.Event(event));
+      return publish(...args);
+    };
+    await manual(h);
+    assert.equal(h.cloud.get("a.md"), "old");
+    assert.equal(h.sync.waiting.get("a.md"), "编辑状态已变化");
+  });
+for (const other of ["markdown", "daily-folio"])
+  test("check every editor including " + other, async (t) => {
+    const h = await boot();
+    t.after(h.cleanup);
+    h.modify("a.md", "saved");
+    openSaved(h, "markdown", "saved");
+    const v = openSaved(h, other, "saved");
+    if (v.editor) v.editor.cm.compositionStarted = true;
+    else v.active.area.value = "unsaved";
+    await manual(h);
+    assert.equal(h.cloud.get("a.md"), "old");
+    assert.match(h.sync.waiting.get("a.md"), /组词|未保存/);
+  });
+for (const change of ["stale", "path", "opening", "unreadable", "saving"]) {
+  test("unsafe open editor " + change, async (t) => {
+    const h = await boot();
+    t.after(h.cleanup);
+    h.modify("a.md", "saved");
+    const v = openSaved(
+      h,
+      change === "unreadable" ? "markdown" : "daily-folio",
+      "saved",
+    );
+    if (change === "stale") v.active.base = "old";
+    if (change === "path") v.p.path = () => "moved.md";
+    if (change === "opening") v.opening.set(1, "a.md");
+    if (change === "unreadable")
+      v.editor.getValue = () => {
+        throw Error("detached");
+      };
+    if (change === "saving") v.active.area.disabled = true;
+    await manual(h);
+    assert.equal(h.cloud.get("a.md"), "old");
+    assert.match(h.sync.waiting.get("a.md"), /不一致|无法确认|加载|保存/);
+  });
+}

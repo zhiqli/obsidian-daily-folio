@@ -10,8 +10,9 @@ export type Risk = {
 };
 export type Protection = {
   open: (path: string) => boolean;
-  blocked: (path: string, stamp?: string) => string;
-  check: (path: string) => void;
+  uploads?: Map<string, string>;
+  blocked: (path: string, stamp?: string, disk?: string) => string;
+  check: (path: string, disk?: string) => void;
   pending?: (risks: Risk[]) => void;
   review: (risks: Risk[]) => Promise<Map<string, "local" | "remote">>;
   waiting: Map<string, string>;
@@ -41,10 +42,19 @@ export class Edits {
     open: (path: string) => boolean,
     review: Protection["review"],
     manual = false,
+    uploadReason?: (path: string, disk: string) => string,
   ): Protection {
     const start = this.serial;
-    const check = (p: string) => {
-      if ((this.generation.get(p) ?? 0) > start || open(p))
+    const reason = (p: string, disk?: string) =>
+      manual && uploadReason && disk !== undefined
+        ? uploadReason(p, disk)
+        : open(p)
+          ? "文件已打开或有草稿"
+          : "";
+    const check = (p: string, disk?: string) => {
+      const issue = reason(p, disk);
+      if (issue && disk !== undefined) throw new Paused(issue + " · " + p);
+      if ((this.generation.get(p) ?? 0) > start || issue)
         throw new Paused("编辑状态已变化，尚未同步 · " + p);
     };
     return {
@@ -52,8 +62,10 @@ export class Edits {
       open,
       check,
       waiting: new Map(),
-      blocked: (p, stamp) => {
-        if (open(p)) return "文件已打开或有草稿";
+      uploads: manual && uploadReason ? new Map() : undefined,
+      blocked: (p, stamp, disk) => {
+        const issue = reason(p, disk);
+        if (issue) return issue;
         if ((this.generation.get(p) ?? 0) > start) return "编辑状态已变化";
         const now = Date.now(),
           modified = stamp === undefined ? 0 : Number(stamp.split(":")[0]);
