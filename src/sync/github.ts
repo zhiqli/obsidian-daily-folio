@@ -208,16 +208,38 @@ export class GitHub implements Remote {
     seconds = this.c.timeout,
   ) {
     const token = await this.token();
-    return this.request<T>(
+    return this.request<T>(this.url(path), method, body, token, raw, seconds);
+  }
+  private url(path: string) {
+    return (
       api +
-        (path.startsWith("/user") ? "" : "/repos/" + repoName(this.c.repo)) +
-        path,
-      method,
-      body,
-      token,
-      raw,
-      seconds,
+      (path.startsWith("/user") ? "" : "/repos/" + repoName(this.c.repo)) +
+      path
     );
+  }
+  private async publishRequest<T>(
+    head: string,
+    path: string,
+    method: "PUT" | "PATCH",
+    body: unknown,
+    validate?: () => Promise<void>,
+  ) {
+    // A HEAD read or disk scan can cross the refresh threshold. A refreshed
+    // credential requires a fresh HEAD (which pins the tree) and local scan.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const token = await this.token();
+      await this.verifyHead(head);
+      await validate?.();
+      const current = this.secrets.read();
+      if (
+        current?.access_token !== token ||
+        (current.expires && current.expires <= Date.now() + 60000)
+      )
+        continue;
+      // No await or lazy authentication between the checks and send.
+      return this.request<T>(this.url(path), method, body, token);
+    }
+    throw new Paused("授权状态持续变化，请重新同步");
   }
   async repositories() {
     const repos: Permission[] = [];
@@ -406,12 +428,12 @@ export class GitHub implements Remote {
       if (!first) throw Error("空仓库没有可提交内容");
       const path = first[0];
       const content = base64(await load(path));
-      await this.verifyHead(head);
-      await validate?.();
-      const init = await this.get<{ commit: { sha: string } }>(
+      const init = await this.publishRequest<{ commit: { sha: string } }>(
+        head,
         "/contents/" + path.split("/").map(segment).join("/"),
         "PUT",
         { message, content },
+        validate,
       );
       head = init.commit.sha;
       if (changes.size === 1) return head;
@@ -451,12 +473,16 @@ export class GitHub implements Remote {
       tree: next.sha,
       parents: [head],
     });
-    if (validate) await this.verifyHead(head);
-    await validate?.();
-    await this.get("/git/refs/" + this.ref(), "PATCH", {
-      sha: commit.sha,
-      force: false,
-    });
+    await this.publishRequest(
+      head,
+      "/git/refs/" + this.ref(),
+      "PATCH",
+      {
+        sha: commit.sha,
+        force: false,
+      },
+      validate,
+    );
     return commit.sha;
   }
 }

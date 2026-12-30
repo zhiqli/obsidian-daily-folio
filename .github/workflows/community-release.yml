@@ -45,7 +45,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.9
+            ## 拾日 0.8.10
+
+            令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。
 
             升级后沿用本机同步设置。下次扫描按实际差异和等待原因重算数量，仍需审查的操作会保留。插件无法枚举未知旧栏目名下的草稿。未识别的草稿不会进入本机备份，也无法自动保护对应文件。旧键和正文保留在本机，请勿清空本地存储。可在「同步状态 → 查找历史草稿」按路径和旧栏目名查询，查到后会加入保护索引。
 
@@ -56,7 +58,9 @@ jobs:
 
             验证使用模拟宿主、网络、IndexedDB 和临时 Git 仓库。尚未在真实 Obsidian、手机或在线同步环境中验证。写入依赖宿主的原子性保证，请保留库外独立备份。
 
-            ## Daily Folio 0.8.9
+            ## Daily Folio 0.8.10
+
+            After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected.
 
             Upgrades keep your sync preferences. The next scan recounts changes and deferred files while preserving pending reviews. The host cannot list drafts under unknown former headings. Unrecognized drafts are missing from local backups and cannot protect their files automatically. Keys and text stay on this device. Avoid clearing local storage. Optionally use 同步状态 → 查找历史草稿 with the path and previous heading to find and index a draft for protection.
 

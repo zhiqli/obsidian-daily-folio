@@ -108,16 +108,18 @@ export default class DailyFolio extends Plugin {
     if (this.writing.has(path)) return true;
     for (const draft of this.sync.failedDrafts.values())
       if (draft.path === path) return true;
+    if (!/\.md$/i.test(path)) return false;
     const w = this.app.workspace;
     for (const leaf of w.getLeavesOfType("markdown")) {
       const file = (leaf.view as { file?: TFile }).file;
-      if (!file || file.path === path) return true;
+      if (file?.path === path) return true;
     }
     for (const leaf of w.getLeavesOfType(TYPE)) {
-      if (!(leaf.view instanceof Folio) || leaf.view.protects(path))
+      // Views can survive plugin reloads or still be deferred placeholders.
+      const view = leaf.view as { protects?: (path: string) => boolean };
+      if (typeof view.protects === "function" && view.protects(path))
         return true;
     }
-    if (!/\.md$/i.test(path)) return false;
     const load = (key: string) => this.app.loadLocalStorage(key) as unknown;
     const keys = new Set(
       (load("daily-folio-draft-keys:" + path) ?? []) as string[],

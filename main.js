@@ -9666,7 +9666,7 @@ var Folio = class extends import_obsidian8.ItemView {
     this.indent = { unit: "	", width: 4 };
     this.todoPage = 0;
     this.taskDay = "";
-    this.opening = /* @__PURE__ */ new Set();
+    this.opening = /* @__PURE__ */ new Map();
     this.pendingEdit = 0;
     this.cards = /* @__PURE__ */ new Map();
     this.offsets = [0];
@@ -10173,7 +10173,7 @@ var Folio = class extends import_obsidian8.ItemView {
     });
   }
   protects(path) {
-    return this.opening.size > 0 || !!this.active && this.p.path(this.active.d) === path;
+    return [...this.opening.values()].includes(path) || !!this.active && this.p.path(this.active.d) === path;
   }
   clearCards() {
     for (const card of this.cards.values()) {
@@ -10494,7 +10494,7 @@ var Folio = class extends import_obsidian8.ItemView {
     const names = this.p.opts.sections, config = this.config;
     const token = ++this.pendingEdit;
     const folder = this.p.opts.folder, path = this.p.path(d), draft = "daily-folio-section:" + path + ":" + (names[i] === void 0 ? "body" : "heading:" + label(names[i]));
-    this.opening.add(token);
+    this.opening.set(token, path);
     this.p.sync.edits.changed(path, false);
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
@@ -11713,14 +11713,22 @@ var GitHub = class {
   }
   async get(path, method = "GET", body, raw = false, seconds = this.c.timeout) {
     const token = await this.token();
-    return this.request(
-      api + (path.startsWith("/user") ? "" : "/repos/" + repoName(this.c.repo)) + path,
-      method,
-      body,
-      token,
-      raw,
-      seconds
-    );
+    return this.request(this.url(path), method, body, token, raw, seconds);
+  }
+  url(path) {
+    return api + (path.startsWith("/user") ? "" : "/repos/" + repoName(this.c.repo)) + path;
+  }
+  async publishRequest(head, path, method, body, validate) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const token = await this.token();
+      await this.verifyHead(head);
+      await validate?.();
+      const current = this.secrets.read();
+      if (current?.access_token !== token || current.expires && current.expires <= Date.now() + 6e4)
+        continue;
+      return this.request(this.url(path), method, body, token);
+    }
+    throw new Paused("\u6388\u6743\u72B6\u6001\u6301\u7EED\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65");
   }
   async repositories() {
     const repos = [];
@@ -11862,12 +11870,12 @@ var GitHub = class {
       if (!first) throw Error("\u7A7A\u4ED3\u5E93\u6CA1\u6709\u53EF\u63D0\u4EA4\u5185\u5BB9");
       const path = first[0];
       const content = base64(await load(path));
-      await this.verifyHead(head);
-      await validate?.();
-      const init = await this.get(
+      const init = await this.publishRequest(
+        head,
         "/contents/" + path.split("/").map(segment).join("/"),
         "PUT",
-        { message, content }
+        { message, content },
+        validate
       );
       head = init.commit.sha;
       if (changes.size === 1) return head;
@@ -11905,12 +11913,16 @@ var GitHub = class {
       tree: next.sha,
       parents: [head]
     });
-    if (validate) await this.verifyHead(head);
-    await validate?.();
-    await this.get("/git/refs/" + this.ref(), "PATCH", {
-      sha: commit.sha,
-      force: false
-    });
+    await this.publishRequest(
+      head,
+      "/git/refs/" + this.ref(),
+      "PATCH",
+      {
+        sha: commit.sha,
+        force: false
+      },
+      validate
+    );
     return commit.sha;
   }
 };
@@ -14870,16 +14882,17 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     if (this.writing.has(path)) return true;
     for (const draft of this.sync.failedDrafts.values())
       if (draft.path === path) return true;
+    if (!/\.md$/i.test(path)) return false;
     const w = this.app.workspace;
     for (const leaf of w.getLeavesOfType("markdown")) {
       const file = leaf.view.file;
-      if (!file || file.path === path) return true;
+      if (file?.path === path) return true;
     }
     for (const leaf of w.getLeavesOfType(TYPE)) {
-      if (!(leaf.view instanceof Folio) || leaf.view.protects(path))
+      const view = leaf.view;
+      if (typeof view.protects === "function" && view.protects(path))
         return true;
     }
-    if (!/\.md$/i.test(path)) return false;
     const load = (key) => this.app.loadLocalStorage(key);
     const keys = new Set(
       load("daily-folio-draft-keys:" + path) ?? []

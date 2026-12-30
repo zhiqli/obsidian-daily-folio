@@ -677,10 +677,10 @@ export class Folio extends ItemView {
     area: HTMLTextAreaElement;
     detach?: () => void;
   };
-  private opening = new Set<number>();
+  private opening = new Map<number, string>();
   protects(path: string) {
     return (
-      this.opening.size > 0 ||
+      [...this.opening.values()].includes(path) ||
       (!!this.active && this.p.path(this.active.d) === path)
     );
   }
@@ -1048,7 +1048,7 @@ export class Folio extends ItemView {
         path +
         ":" +
         (names[i] === undefined ? "body" : "heading:" + label(names[i]));
-    this.opening.add(token);
+    this.opening.set(token, path);
     this.p.sync.edits.changed(path, false);
     const file = this.app.vault.getAbstractFileByPath(path);
     try {

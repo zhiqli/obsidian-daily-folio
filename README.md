@@ -101,7 +101,9 @@ Saved entries are ordinary vault files and sync through your existing setup. Dai
 
 ### Optional GitHub sync
 
-**Writing protection in 0.8.9** New connections start in manual mode. Previously confirmed connections retain their automatic setting. Open the journal cloud icon and select 暂停自动同步 to pause or 开启自动同步 to enable. Local saves continue. 立即同步 runs once without changing that preference. Pausing cannot undo writes already dispatched. If text appears to be missing, copy visible text outside the vault and pause each device. See [installation and recovery](docs/install-0.8.9.md) and [candidate notes](docs/release-0.8.9.md).
+After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected.
+
+**Writing protection in 0.8.10** New connections start in manual mode. Previously confirmed connections retain their automatic setting. Open the journal cloud icon and select 暂停自动同步 to pause or 开启自动同步 to enable. Local saves continue. 立即同步 runs once without changing that preference. Pausing cannot undo writes already dispatched. If text appears to be missing, copy visible text outside the vault and pause each device. See [installation and recovery](docs/install-0.8.10.md) and [candidate notes](docs/release-0.8.10.md).
 
 Upgrades keep your sync preferences. The next scan recounts changes and deferred files while preserving pending reviews. The host cannot list drafts under unknown former headings. Unrecognized drafts are missing from local backups and cannot protect their files automatically. Keys and text stay on this device. Avoid clearing local storage. Optionally use 同步状态 → 查找历史草稿 with the path and previous heading to find and index a draft for protection.
 

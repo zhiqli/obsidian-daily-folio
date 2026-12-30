@@ -115,6 +115,7 @@ async function boot(options = {}) {
   };
   const {
     DailyFolio,
+    GitHub,
     Folio,
     DeviceStore,
     SyncController,
@@ -126,7 +127,7 @@ async function boot(options = {}) {
     "module",
     "require",
     bundle +
-      "\nreturn {DailyFolio,Folio,DeviceStore,SyncController,encode,decode,blobId,emptyState,DailyFolio}",
+      "\nreturn {GitHub,DailyFolio,Folio,DeviceStore,SyncController,encode,decode,blobId,emptyState,DailyFolio}",
   )({}, (name) => (name === "obsidian" ? fake : require(name)));
   const vault = new Vault();
   Object.assign(vault, {
@@ -283,6 +284,7 @@ async function boot(options = {}) {
     window,
     doc,
     pl,
+    GitHub,
     sync,
     disk,
     cloud,
@@ -483,3 +485,224 @@ test("manual sync on mobile data requires permission for every task unless perma
   assert.equal(h.kv.get("daily-folio-sync").mobileData, true);
   assert.equal(h.sync.label, "已同步");
 });
+
+for (const size of [2022, 2023, 3232])
+  test("mixed vault with placeholder leaves: " + size, async (t) => {
+    const paths = [
+      ".gitignore",
+      "a.jpg",
+      "b.py",
+      "c.html",
+      ".obsidian/hotkeys.json",
+      "open.md",
+      "draft.md",
+      "old.md",
+      "opening.md",
+    ];
+    while (paths.length < size) paths.push("note" + paths.length + ".md");
+    const h = await boot({
+      diskFiles: Object.fromEntries(paths.map((p) => [p, "# sample"])),
+      remoteFiles: {},
+      baseFiles: {},
+    });
+    t.after(h.cleanup);
+    const leaf = (view) => ({ view: { containerEl: h.doc.body, ...view } });
+    h.leaves.markdown = [
+      leaf({ file: null }),
+      leaf({ file: { path: "open.md" } }),
+    ];
+    h.leaves["daily-folio"] = [
+      leaf({}),
+      { ...leaf({}), isDeferred: true },
+      leaf({ protects: (p) => p === "old.md" }),
+    ];
+    h.kv.set("daily-folio-draft-keys:draft.md", ["legacy"]);
+    h.kv.set("legacy", { text: "draft" });
+    let reviews = 0;
+    h.sync.ui.confirm = async () => {
+      reviews++;
+      return "merge";
+    };
+    h.sync.trigger("manual");
+    await h.sync.running;
+    t.diagnostic([h.sync.status, h.cloud.size].join(" "));
+    assert.equal(reviews, 1);
+    const protectedPaths = ["open.md", "draft.md", "old.md"];
+    assert.equal(h.sync.waiting.size, protectedPaths.length);
+    assert.match(h.sync.pendingSummary, /待同步 3 项$/);
+    for (const p of paths) {
+      if (protectedPaths.includes(p)) {
+        assert.equal(h.sync.waiting.get(p), "文件已打开或有草稿");
+        assert(!h.cloud.has(p));
+        assert(!h.state.base.has(p));
+      } else assert.equal(h.cloud.get(p), h.disk.get(p), p);
+    }
+  });
+
+test("opening a Folio editor protects only its target", async (t) => {
+  const h = await boot();
+  t.after(h.cleanup);
+  const view = Object.assign(Object.create(h.Folio.prototype), {
+    opening: new Map([[1, "opening.md"]]),
+  });
+  h.leaves["daily-folio"] = [{ view }];
+  assert(h.pl.protectedEditor("opening.md"));
+  assert(!h.pl.protectedEditor("other.md"));
+});
+
+for (const mobile of [false, true])
+  for (const folio of [false, true])
+    for (const remove of [false, true])
+      for (const change of [
+        "head-input",
+        "head-save",
+        "refresh-input",
+        "refresh-save",
+        "refresh-remote",
+        "refresh-disk",
+        "refresh-draft",
+        ...(remove ? [] : ["refresh-delete", "timer", "online"]),
+      ]) {
+        test(
+          [
+            mobile ? "mobile" : "desktop",
+            folio ? "Folio" : "Markdown",
+            remove ? "remove" : "write",
+            change,
+          ].join(" "),
+          (t) => publicationRace(t, { mobile, folio, remove, change }),
+        );
+      }
+
+async function publicationRace(t, { mobile, folio, remove, change }) {
+  const p = "a.md",
+    original = { [p]: "old" };
+  const h = await boot({
+    mobile,
+    automatic: true,
+    diskFiles: remove ? {} : { [p]: "new" },
+    remoteFiles: original,
+    baseFiles: original,
+  });
+  t.after(h.cleanup);
+  const s = h.sync,
+    base = h.state.base.get(p);
+  s.ui.reviewRisks = async () => new Map([[p, "local"]]);
+  s.ui.confirm = async () => "merge";
+  let now = Date.now(),
+    auth = {
+      access_token: "mock",
+      refresh_token: "mock",
+      expires: now + 61000,
+    };
+  t.mock.method(Date, "now", () => now);
+  let head = "h",
+    staged = false,
+    injected = false,
+    patches = 0,
+    refreshes = 0;
+  const inject = () => {
+    injected = true;
+    if (change === "refresh-remote") {
+      head = "other";
+      h.cloud.set(p, "remote");
+      return;
+    }
+    if (change === "refresh-delete") {
+      h.disk.delete(p);
+      return;
+    }
+    if (change === "refresh-disk") {
+      h.disk.set(p, "abc");
+      return;
+    }
+    if (change === "refresh-draft") {
+      h.kv.set("daily-folio-section:a.md:body", { text: "draft" });
+      return;
+    }
+    if (folio)
+      h.leaves["daily-folio"] = [
+        {
+          view: Object.assign(Object.create(h.Folio.prototype), {
+            opening: new Map(),
+            active: { d: p },
+            p: { path: (x) => x },
+            containerEl: h.doc.body,
+          }),
+        },
+      ];
+    else h.leaves.markdown = [{ view: { file: { path: p } } }];
+    s.edits.changed(p, change.endsWith("save"));
+    if (change.endsWith("save")) h.disk.set(p, "saved");
+  };
+  const id = await h.blobId(h.encode("new"));
+  const remote = new h.GitHub(
+    { ...s.c, client: "fixture" },
+    async (req) => {
+      const x = new URL(req.url).pathname.split("/git/").pop();
+      let data = {};
+      if (x.includes("access_token")) {
+        refreshes++;
+        inject();
+        data = { access_token: "updated" };
+      } else if (x.startsWith("ref/")) {
+        data = { object: { sha: head } };
+        if (staged && !injected) {
+          if (change.startsWith("head-")) inject();
+          else now += 2000;
+        }
+      } else if (x.startsWith("commits/")) data = { tree: { sha: "tree" } };
+      else if (x.startsWith("trees/"))
+        data = {
+          tree: [{ path: p, type: "blob", mode: "100644", sha: base }],
+        };
+      else if (x === "blobs") data = { sha: id };
+      else if (x.startsWith("blobs/"))
+        return {
+          status: 200,
+          headers: {},
+          arrayBuffer: h.encode("old").buffer,
+        };
+      else if (x === "trees") {
+        assert.equal(JSON.parse(req.body).tree[0].sha, remove ? null : id);
+        data = { sha: "next" };
+      } else if (x === "commits") {
+        staged = true;
+        data = { sha: "commit" };
+      } else if (["PATCH", "DELETE"].includes(req.method)) {
+        patches++;
+        assert.deepEqual(JSON.parse(req.body), {
+          sha: "commit",
+          force: false,
+        });
+        head = "commit";
+        if (remove) h.cloud.delete(p);
+        else h.cloud.set(p, "new");
+      } else throw Error(x);
+      return { status: 200, headers: {}, text: JSON.stringify(data) };
+    },
+    { read: () => auth, write: (v) => (auth = v) },
+    () => {},
+  );
+  s.connection = async () => ({ remote, safe: async () => {} });
+  s.trigger(["timer", "online"].includes(change) ? change : "manual");
+  await s.running;
+  assert(injected, s.status + " " + s.lastError);
+  assert.equal(refreshes, change.startsWith("head-") ? 0 : 1);
+  assert.equal(patches, 0);
+  assert.equal(h.cloud.get(p), change === "refresh-remote" ? "remote" : "old");
+  assert.equal(s.state.base.get(p), base);
+  assert.equal((await s.store.load()).base.get(p), base);
+  assert.notEqual(s.label, "已同步");
+  if (change === "refresh-input") {
+    // The user discards the transient input, closes the editor and confirms again.
+    h.leaves.markdown = [];
+    h.leaves["daily-folio"] = [];
+    s.trigger("manual");
+    await s.running;
+    assert.equal(patches, 1, s.status);
+    assert.equal(h.cloud.get(p), remove ? undefined : "new");
+    assert.equal(s.state.base.get(p), remove ? undefined : id);
+    assert.equal(s.label, "已同步");
+  }
+}
