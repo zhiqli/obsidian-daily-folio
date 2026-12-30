@@ -15,7 +15,7 @@ import { synchronize, type Run } from "../src/sync/run";
 
 const p = "2026-12-17.md",
   other = "2026-12-18.md";
-async function example() {
+async function example(atomic = true) {
   const disk = new Map([[p, "disk"]]),
     cloud = new Map([[p, "disk"]]),
     objects = new Map();
@@ -107,6 +107,7 @@ async function example() {
         () => {},
         async () => {},
         protection.check,
+        atomic ? app.vault.process : undefined,
       ),
       remote: {
         snapshot: async () => {
@@ -214,6 +215,18 @@ for (const kind of ["edit", "delete", "create", "both"]) {
       assert.match(h.backups[1], kind === "delete" ? /不存在/ : /cloud/);
       h.answer = "remote";
     }
+    if (kind === "delete") {
+      await assert.rejects(sync, /已阻止本地删除/);
+      assert.equal(disk.get(p), "disk");
+      assert.equal(cloud.has(p), false);
+      assert.equal(h.writes, 0);
+      assert.equal(state.base.get(p), base);
+      // Once both sides really are absent the next scan may acknowledge that.
+      disk.delete(p);
+      await sync();
+      assert.equal(state.base.has(p), false);
+      return;
+    }
     await sync();
     assert.equal(disk.get(p), cloud.get(p));
     assert.equal(h.writes, 1);
@@ -291,4 +304,17 @@ test("verified backups survive reopening, fail closed on corruption and expire o
   await (store as any).put("backup", kept.key, encode("bad"));
   await assert.rejects(store.restore(kept.key), /校验/);
   await store.close();
+});
+
+test("confirmed overwrite cannot invoke an unverified process implementation", async () => {
+  const { h, sync, cloud, state, base, disk } = await example(false);
+  cloud.set(p, "remote");
+  h.answer = "remote";
+  h.hook = (stage) => assert.notEqual(stage, "process");
+  await assert.rejects(sync, /已阻止本地删除或非原子覆盖/);
+  assert.equal(state.base.get(p), base);
+  assert.equal(h.writes, 0);
+  assert.deepEqual(h.backups, ["disk", "remote"]);
+  assert.equal(disk.get(p), "disk");
+  assert.equal(cloud.get(p), "remote");
 });

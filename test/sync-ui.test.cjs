@@ -84,7 +84,15 @@ async function run(method, t) {
     }
   }
   let opened = 0;
+  class Vault {
+    async process(file, transform) {
+      const next = transform(disk.get(file.path));
+      disk.set(file.path, next);
+      return next;
+    }
+  }
   const fake = {
+    Vault,
     Plugin,
     PluginSettingTab: class {},
     Setting: class {
@@ -224,7 +232,7 @@ async function run(method, t) {
         return fn;
       },
       offref: (fn) => events.delete(fn),
-      getFileByPath: () => null,
+      getFileByPath: (path) => (disk.has(path) ? { path } : null),
       getMarkdownFiles: () => [],
       createBinary: async (k, data) =>
         disk.set(k, Buffer.from(data).toString()),
@@ -240,6 +248,7 @@ async function run(method, t) {
       },
     },
   };
+  Object.setPrototypeOf(p.app.vault, Vault.prototype);
   await p.onload();
   t.after(() => p.onunload());
   const row = p.settings.getSettingDefinitions().at(-1).items[0];
@@ -459,6 +468,9 @@ async function run(method, t) {
   });
   const beforePartial = requests.length;
   commands.get("sync-status")();
+  assert(!find("确认删除"));
+  await assert.rejects(p.sync.resolve("partial.md", true), /不支持安全删除/);
+  assert.equal(disk.get("partial.md"), "hello");
   await click("保留修改");
   await wait(() => doc.body.textContent.includes("1 个文件需要处理"));
   assert.equal(requests.length, beforePartial);

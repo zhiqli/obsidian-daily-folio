@@ -114,6 +114,8 @@ export class SyncUI {
       text: s.label,
     });
     this.manual = this.manualButton(el);
+    if (s.plugin.needsDraftReview)
+      button(el, "核对旧草稿", () => this.draftReview());
   }
   private manualButton(el: HTMLElement, close?: () => void) {
     const action = el.createEl("button", { cls: "df-sync-manual" });
@@ -783,6 +785,7 @@ export class SyncUI {
     const automatic = button(el, "", () => s.toggleAutomatic());
     const pending = el.createEl("small");
     button(el, "本机备份", () => this.backupList());
+    button(el, "核对旧草稿", () => this.draftReview());
     const cancel = button(el, "取消本次同步", () => this.cancel());
     this.draw = () => {
       automatic.setText(
@@ -807,7 +810,14 @@ export class SyncUI {
         paths.createEl("small", { text: p + " · " + reason });
       for (const r of s.risks)
         paths.createEl("small", {
-          text: r.path + " · " + r.reason + " · 待审查",
+          text:
+            r.path +
+            " · " +
+            r.reason +
+            " · 待审查" +
+            (r.manualOnly
+              ? "。已阻止本地写删，请从本机备份导出核对，手动处理后重新同步。"
+              : ""),
         });
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -827,11 +837,43 @@ export class SyncUI {
           button(paths, item.copy ? "确认保留两份" : "保留修改", () =>
             s.resolve(p, false),
           );
-          if (!item.copy) button(paths, "确认删除", () => s.resolve(p, true));
+          if (!item.copy)
+            paths.createEl("small", {
+              text: "本地删除已阻止。请备份后手动核对，保留修改可能重新上传。",
+            });
         }
       }
     };
     this.draw();
+  }
+  private draftReview() {
+    const m = this.modal("核对旧草稿"),
+      el = m.contentEl,
+      plugin = this.s.plugin;
+    el.createEl("p", {
+      text: "旧版未记录所有栏目名。核对前暂停 Markdown 同步。按路径和改名前的栏目查询本库草稿，留空查正文。未找到不能证明没有其他草稿。",
+    });
+    const path = field(el, "库内路径", "", "daily/2026-12-29.md"),
+      heading = field(el, "旧栏目名", "", "");
+    const preview = el.createEl("textarea", {
+      attr: { "aria-label": "旧草稿预览" },
+    });
+    preview.readOnly = true;
+    button(el, "查询并保留草稿", () => {
+      preview.value = "";
+      preview.value =
+        plugin.findLegacyDraft(path.value.trim(), heading.value) ??
+        "未找到该键，请核对路径及旧栏目名";
+    });
+    el.createEl("p", {
+      text: "请复制到库外。找到的草稿仍受保护，可恢复原栏目名后重开该栏目处理。旧名称不确定时请关闭此窗口，保持暂停。",
+    });
+    if (plugin.needsDraftReview)
+      button(el, "我已核对本库所有旧栏目及草稿", () => {
+        plugin.confirmDraftReview();
+        m.close();
+        this.render?.();
+      });
   }
   private async backupList() {
     const store = this.s.backups(),
@@ -894,7 +936,7 @@ export class SyncUI {
     const m = this.modal("选择要保留的版本"),
       el = m.contentEl;
     el.createEl("p", {
-      text: "已核验备份。选择不存在的一端会删除另一端。关闭后保持待审，可在同步状态查看本机备份。",
+      text: "已核验备份。关闭后保持待审。无法安全写删时，请从同步状态 → 本机备份导出双方版本，手动核对后重新同步。",
     });
     const options = new Map<string, HTMLSelectElement>();
     for (const r of rows) {
@@ -902,13 +944,21 @@ export class SyncUI {
       const select = row.createEl("select", { attr: { "aria-label": r.path } });
       select.createEl("option", { text: "请选择", value: "" });
       select.createEl("option", {
-        text: r.local ? "保留本地 " + r.local.slice(0, 8) : "删除远端文件",
+        text: r.local
+          ? (r.remote ? "保留本地并覆盖远端 " : "保留本地并重新上传 ") +
+            r.local.slice(0, 8)
+          : "删除远端文件",
         value: "local",
       });
-      select.createEl("option", {
-        text: r.remote ? "保留远端 " + r.remote.slice(0, 8) : "删除本地文件",
-        value: "remote",
-      });
+      if (r.manualOnly)
+        row.createEl("small", {
+          text: "本地删除或非原子覆盖已阻止。关闭可保留待审。",
+        });
+      else
+        select.createEl("option", {
+          text: "保留远端 " + r.remote?.slice(0, 8),
+          value: "remote",
+        });
       options.set(r.path, select);
     }
     return new Promise<Map<string, "local" | "remote">>((resolve, reject) => {
@@ -983,7 +1033,7 @@ export class SyncUI {
       });
       select.createEl("option", {
         value: "remote",
-        text: "以远端为准，删除本地独有文件",
+        text: "以远端为准，本地独有文件需手动核对",
       });
     }
     const confirm = button(

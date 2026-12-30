@@ -1,5 +1,6 @@
-import type { App } from "obsidian";
+import type { App, Vault } from "obsidian";
 import {
+  Paused,
   blobId,
   decode,
   emptyState,
@@ -207,6 +208,7 @@ export function localVault(
   check: () => void,
   safe: (path: string) => Promise<void>,
   guard?: (path: string) => void,
+  atomic?: Vault["process"],
 ): Local {
   const v = app.vault,
     adapter = v.adapter;
@@ -214,6 +216,8 @@ export function localVault(
   return {
     read,
     list,
+    canUpdate: (path) =>
+      !!atomic && /\.md$/i.test(path) && !!v.getFileByPath(path),
     async stamp(path) {
       const stat = await adapter.stat(path);
       if (!stat) return;
@@ -241,11 +245,9 @@ export function localVault(
       check();
       guard?.(path);
       const file = v.getFileByPath(path);
-      if (!next) {
-        if (file) await app.fileManager.trashFile(file);
-        else if (old) await adapter.remove(path);
-        return;
-      }
+      // trashFile/remove cannot compare a revision at deletion time.
+      if (!next)
+        throw new Paused("本地删除已阻止，请在本机备份中核对 · " + path);
       if (!old) {
         let parent = "";
         for (const part of path.split("/").slice(0, -1)) {
@@ -255,7 +257,7 @@ export function localVault(
         check();
         guard?.(path);
         await v.createBinary(path, next.buffer);
-      } else if (path.toLowerCase().endsWith(".md")) {
+      } else if (atomic && file && path.toLowerCase().endsWith(".md")) {
         const before = decode(old);
         const update = (text: string) => {
           check();
@@ -263,10 +265,8 @@ export function localVault(
           if (text !== before) throw Error("本地原文已变化");
           return decode(next);
         };
-        if (file) await v.process(file, update);
-        else await adapter.process(path, update);
-      } else if (file) await v.modifyBinary(file, next.buffer);
-      else await adapter.writeBinary(path, next.buffer);
+        await atomic(file, update);
+      } else throw new Paused("无法原子覆盖，请在本机备份中核对 · " + path);
     },
   };
 }

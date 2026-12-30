@@ -67,6 +67,50 @@ export default class DailyFolio extends Plugin {
   private redraw?: number;
   private stopped = false;
   private writing = new Set<string>();
+  private draftTitles = new Set<string>();
+  needsDraftReview = true;
+  private rememberTitles() {
+    const count = this.draftTitles.size;
+    for (const name of this.opts.sections) this.draftTitles.add(label(name));
+    for (const pair of this.opts.aliases ?? [])
+      for (const title of pair) this.draftTitles.add(label(title));
+    if (this.draftTitles.size !== count) {
+      try {
+        this.app.saveLocalStorage("daily-folio-known-headings", [
+          ...this.draftTitles,
+        ]);
+      } catch {
+        this.needsDraftReview = true;
+      }
+    }
+  }
+  findLegacyDraft(path: string, heading: string) {
+    if (!path.endsWith(".md") || path.includes(":") || path.includes(".."))
+      throw Error("请输入库内 Markdown 文件路径");
+    const title = label(heading);
+    const key =
+      "daily-folio-section:" +
+      path +
+      ":" +
+      (title ? "heading:" + title : "body");
+    const value = this.app.loadLocalStorage(key) as { text?: unknown } | null;
+    if (typeof value?.text !== "string") return;
+    const index = "daily-folio-draft-keys:" + path;
+    const known = (this.app.loadLocalStorage(index) ?? []) as string[];
+    if (!known.includes(key)) {
+      this.app.saveLocalStorage(index, [...known, key]);
+      const verified = this.app.loadLocalStorage(index) as string[] | null;
+      if (!verified?.includes(key))
+        throw Error("无法保存草稿索引，请保持暂停并恢复本机存储");
+    }
+    return value.text;
+  }
+  confirmDraftReview() {
+    this.app.saveLocalStorage("daily-folio-reviewed-headings", true);
+    if (this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true)
+      throw Error("未能保存核对结果");
+    this.needsDraftReview = false;
+  }
   protectedEditor(path: string) {
     if (this.writing.has(path)) return true;
     for (const draft of this.sync.failedDrafts.values())
@@ -81,16 +125,27 @@ export default class DailyFolio extends Plugin {
         return true;
     }
     if (!/\.md$/i.test(path)) return false;
+    if (this.needsDraftReview) return true;
     const load = (key: string) => this.app.loadLocalStorage(key) as unknown;
     const keys = new Set(
       (load("daily-folio-draft-keys:" + path) ?? []) as string[],
     );
     keys.add("daily-folio-section:" + path + ":body");
+    for (const title of this.draftTitles)
+      keys.add("daily-folio-section:" + path + ":heading:" + title);
+    for (const pair of this.opts.aliases ?? [])
+      for (const title of pair)
+        keys.add("daily-folio-section:" + path + ":heading:" + label(title));
     for (const [i, name] of this.opts.sections.entries()) {
       keys.add("daily-folio-section:" + path + ":heading:" + label(name));
       keys.add("daily-folio-inline:" + path + ":" + i);
     }
-    keys.add("daily-folio-inline:" + path + ":" + this.opts.sections.length);
+    for (
+      let i = this.opts.sections.length;
+      i <= Math.max(this.opts.sections.length, this.draftTitles.size);
+      i++
+    )
+      keys.add("daily-folio-inline:" + path + ":" + i);
     for (const key of keys) if (load(key)) return true;
     return false;
   }
@@ -106,6 +161,26 @@ export default class DailyFolio extends Plugin {
       staticTemplate: saved?.staticTemplate === true && !!saved.template,
       sourceReviewed: saved?.sourceReviewed ?? !!saved,
     };
+    // App exposes keyed access only. Never inspect storage of another vault.
+    this.draftTitles = new Set(
+      (this.app.loadLocalStorage("daily-folio-known-headings") ??
+        []) as string[],
+    );
+    this.needsDraftReview =
+      this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true;
+    if (
+      this.needsDraftReview &&
+      !saved &&
+      !this.sync.c.binding &&
+      !this.draftTitles.size
+    ) {
+      try {
+        this.confirmDraftReview();
+      } catch {
+        this.needsDraftReview = true;
+      }
+    }
+    this.rememberTitles();
     this.legacy.prepare(saved?.legacyBlank);
     let source: JournalSource;
     try {
@@ -289,6 +364,7 @@ export default class DailyFolio extends Plugin {
     m.open();
   }
   save() {
+    this.rememberTitles();
     this.app.saveLocalStorage("daily-folio-settings", this.opts);
     this.refresh();
   }

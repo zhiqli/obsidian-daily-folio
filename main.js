@@ -12081,12 +12081,13 @@ function readVault(app, check, safe) {
     read
   };
 }
-function localVault(app, store, check, safe, guard) {
+function localVault(app, store, check, safe, guard, atomic) {
   const v = app.vault, adapter = v.adapter;
   const { read, list } = readVault(app, check, safe);
   return {
     read,
     list,
+    canUpdate: (path) => !!atomic && /\.md$/i.test(path) && !!v.getFileByPath(path),
     async stamp(path) {
       const stat = await adapter.stat(path);
       if (!stat) return;
@@ -12109,11 +12110,8 @@ function localVault(app, store, check, safe, guard) {
       check();
       guard?.(path);
       const file = v.getFileByPath(path);
-      if (!next) {
-        if (file) await app.fileManager.trashFile(file);
-        else if (old) await adapter.remove(path);
-        return;
-      }
+      if (!next)
+        throw new Paused("\u672C\u5730\u5220\u9664\u5DF2\u963B\u6B62\uFF0C\u8BF7\u5728\u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + path);
       if (!old) {
         let parent = "";
         for (const part of path.split("/").slice(0, -1)) {
@@ -12123,7 +12121,7 @@ function localVault(app, store, check, safe, guard) {
         check();
         guard?.(path);
         await v.createBinary(path, next.buffer);
-      } else if (path.toLowerCase().endsWith(".md")) {
+      } else if (atomic && file && path.toLowerCase().endsWith(".md")) {
         const before = decode(old);
         const update = (text) => {
           check();
@@ -12131,10 +12129,8 @@ function localVault(app, store, check, safe, guard) {
           if (text !== before) throw Error("\u672C\u5730\u539F\u6587\u5DF2\u53D8\u5316");
           return decode(next);
         };
-        if (file) await v.process(file, update);
-        else await adapter.process(path, update);
-      } else if (file) await v.modifyBinary(file, next.buffer);
-      else await adapter.writeBinary(path, next.buffer);
+        await atomic(file, update);
+      } else throw new Paused("\u65E0\u6CD5\u539F\u5B50\u8986\u76D6\uFF0C\u8BF7\u5728\u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + path);
     }
   };
 }
@@ -12195,17 +12191,20 @@ var Edits = class {
     this.persist([...this.times]);
   }
 };
-function riskPaths(paths, here, upstream, base, choice) {
+function riskPaths(paths, here, upstream, base, choice, canUpdate) {
   const risks = [];
   for (const path of paths) {
     const local = here.get(path) ?? null, remote = upstream.get(path) ?? null, old = base.get(path) ?? null;
     const both = local !== old && remote !== old;
     if (local === remote) continue;
-    if (both || old && (!local || !remote) || choice !== "merge" && (!local || !remote)) {
+    const manualOnly = !!local && (!remote || !!canUpdate && !canUpdate(path));
+    const incoming = choice === "remote" || choice === "merge" && local === old;
+    if (manualOnly && incoming || both || old && (!local || !remote) || choice !== "merge" && (!local || !remote)) {
       risks.push({
         path,
         local,
         remote,
+        manualOnly,
         reason: !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
       });
     }
@@ -12718,7 +12717,21 @@ async function scan2(run) {
   };
 }
 async function synchronize(run) {
-  const { local, remote, state, check, save } = run;
+  const published = run.state;
+  const state = structuredClone(published);
+  const { local, remote, check } = run;
+  let saveFailed = false;
+  const save = async () => {
+    const checkpoint = structuredClone(state);
+    try {
+      await run.save(checkpoint);
+    } catch (error) {
+      saveFailed = true;
+      throw error;
+    }
+    Object.assign(published, structuredClone(checkpoint));
+  };
+  run = { ...run, state };
   let plan = await scan2(run);
   if (!plan) {
     run.progress(0, 0, 0, 0);
@@ -12787,7 +12800,8 @@ async function synchronize(run) {
       here,
       upstream,
       bases,
-      choice
+      choice,
+      local.canUpdate
     );
     if (risks.length) {
       protection.pending?.(risks);
@@ -12819,6 +12833,10 @@ async function synchronize(run) {
         await at(r.path, r.local);
         const answer = answers.get(r.path);
         if (!answer) throw new Paused("\u5C1A\u672A\u9009\u62E9 \xB7 " + r.path);
+        if (answer === "remote" && r.manualOnly)
+          throw new Paused(
+            "\u5DF2\u963B\u6B62\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\uFF0C\u8BF7\u5728\u540C\u6B65\u72B6\u6001 \u2192 \u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + r.path
+          );
         decisions.set(r.path, answer);
       }
     }
@@ -13086,7 +13104,7 @@ async function synchronize(run) {
       conflicts: state.conflicts.size
     };
   } finally {
-    await save();
+    if (!saveFailed) await save();
   }
 }
 
@@ -13215,6 +13233,8 @@ var SyncUI = class {
       text: s.label
     });
     this.manual = this.manualButton(el);
+    if (s.plugin.needsDraftReview)
+      button2(el, "\u6838\u5BF9\u65E7\u8349\u7A3F", () => this.draftReview());
   }
   manualButton(el, close) {
     const action2 = el.createEl("button", { cls: "df-sync-manual" });
@@ -13814,6 +13834,7 @@ var SyncUI = class {
     const automatic = button2(el, "", () => s.toggleAutomatic());
     const pending = el.createEl("small");
     button2(el, "\u672C\u673A\u5907\u4EFD", () => this.backupList());
+    button2(el, "\u6838\u5BF9\u65E7\u8349\u7A3F", () => this.draftReview());
     const cancel = button2(el, "\u53D6\u6D88\u672C\u6B21\u540C\u6B65", () => this.cancel());
     this.draw = () => {
       automatic.setText(
@@ -13832,7 +13853,7 @@ var SyncUI = class {
         paths.createEl("small", { text: p + " \xB7 " + reason });
       for (const r of s.risks)
         paths.createEl("small", {
-          text: r.path + " \xB7 " + r.reason + " \xB7 \u5F85\u5BA1\u67E5"
+          text: r.path + " \xB7 " + r.reason + " \xB7 \u5F85\u5BA1\u67E5" + (r.manualOnly ? "\u3002\u5DF2\u963B\u6B62\u672C\u5730\u5199\u5220\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9\uFF0C\u624B\u52A8\u5904\u7406\u540E\u91CD\u65B0\u540C\u6B65\u3002" : "")
         });
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -13854,11 +13875,38 @@ var SyncUI = class {
             item.copy ? "\u786E\u8BA4\u4FDD\u7559\u4E24\u4EFD" : "\u4FDD\u7559\u4FEE\u6539",
             () => s.resolve(p, false)
           );
-          if (!item.copy) button2(paths, "\u786E\u8BA4\u5220\u9664", () => s.resolve(p, true));
+          if (!item.copy)
+            paths.createEl("small", {
+              text: "\u672C\u5730\u5220\u9664\u5DF2\u963B\u6B62\u3002\u8BF7\u5907\u4EFD\u540E\u624B\u52A8\u6838\u5BF9\uFF0C\u4FDD\u7559\u4FEE\u6539\u53EF\u80FD\u91CD\u65B0\u4E0A\u4F20\u3002"
+            });
         }
       }
     };
     this.draw();
+  }
+  draftReview() {
+    const m = this.modal("\u6838\u5BF9\u65E7\u8349\u7A3F"), el = m.contentEl, plugin = this.s.plugin;
+    el.createEl("p", {
+      text: "\u65E7\u7248\u672A\u8BB0\u5F55\u6240\u6709\u680F\u76EE\u540D\u3002\u6838\u5BF9\u524D\u6682\u505C Markdown \u540C\u6B65\u3002\u6309\u8DEF\u5F84\u548C\u6539\u540D\u524D\u7684\u680F\u76EE\u67E5\u8BE2\u672C\u5E93\u8349\u7A3F\uFF0C\u7559\u7A7A\u67E5\u6B63\u6587\u3002\u672A\u627E\u5230\u4E0D\u80FD\u8BC1\u660E\u6CA1\u6709\u5176\u4ED6\u8349\u7A3F\u3002"
+    });
+    const path = field(el, "\u5E93\u5185\u8DEF\u5F84", "", "daily/2026-12-29.md"), heading = field(el, "\u65E7\u680F\u76EE\u540D", "", "");
+    const preview = el.createEl("textarea", {
+      attr: { "aria-label": "\u65E7\u8349\u7A3F\u9884\u89C8" }
+    });
+    preview.readOnly = true;
+    button2(el, "\u67E5\u8BE2\u5E76\u4FDD\u7559\u8349\u7A3F", () => {
+      preview.value = "";
+      preview.value = plugin.findLegacyDraft(path.value.trim(), heading.value) ?? "\u672A\u627E\u5230\u8BE5\u952E\uFF0C\u8BF7\u6838\u5BF9\u8DEF\u5F84\u53CA\u65E7\u680F\u76EE\u540D";
+    });
+    el.createEl("p", {
+      text: "\u8BF7\u590D\u5236\u5230\u5E93\u5916\u3002\u627E\u5230\u7684\u8349\u7A3F\u4ECD\u53D7\u4FDD\u62A4\uFF0C\u53EF\u6062\u590D\u539F\u680F\u76EE\u540D\u540E\u91CD\u5F00\u8BE5\u680F\u76EE\u5904\u7406\u3002\u65E7\u540D\u79F0\u4E0D\u786E\u5B9A\u65F6\u8BF7\u5173\u95ED\u6B64\u7A97\u53E3\uFF0C\u4FDD\u6301\u6682\u505C\u3002"
+    });
+    if (plugin.needsDraftReview)
+      button2(el, "\u6211\u5DF2\u6838\u5BF9\u672C\u5E93\u6240\u6709\u65E7\u680F\u76EE\u53CA\u8349\u7A3F", () => {
+        plugin.confirmDraftReview();
+        m.close();
+        this.render?.();
+      });
   }
   async backupList() {
     const store = this.s.backups(), m = this.modal("\u672C\u673A\u5907\u4EFD");
@@ -13918,7 +13966,7 @@ var SyncUI = class {
   reviewRisks(rows) {
     const m = this.modal("\u9009\u62E9\u8981\u4FDD\u7559\u7684\u7248\u672C"), el = m.contentEl;
     el.createEl("p", {
-      text: "\u5DF2\u6838\u9A8C\u5907\u4EFD\u3002\u9009\u62E9\u4E0D\u5B58\u5728\u7684\u4E00\u7AEF\u4F1A\u5220\u9664\u53E6\u4E00\u7AEF\u3002\u5173\u95ED\u540E\u4FDD\u6301\u5F85\u5BA1\uFF0C\u53EF\u5728\u540C\u6B65\u72B6\u6001\u67E5\u770B\u672C\u673A\u5907\u4EFD\u3002"
+      text: "\u5DF2\u6838\u9A8C\u5907\u4EFD\u3002\u5173\u95ED\u540E\u4FDD\u6301\u5F85\u5BA1\u3002\u65E0\u6CD5\u5B89\u5168\u5199\u5220\u65F6\uFF0C\u8BF7\u4ECE\u540C\u6B65\u72B6\u6001 \u2192 \u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u53CC\u65B9\u7248\u672C\uFF0C\u624B\u52A8\u6838\u5BF9\u540E\u91CD\u65B0\u540C\u6B65\u3002"
     });
     const options = /* @__PURE__ */ new Map();
     for (const r of rows) {
@@ -13926,13 +13974,18 @@ var SyncUI = class {
       const select = row.createEl("select", { attr: { "aria-label": r.path } });
       select.createEl("option", { text: "\u8BF7\u9009\u62E9", value: "" });
       select.createEl("option", {
-        text: r.local ? "\u4FDD\u7559\u672C\u5730 " + r.local.slice(0, 8) : "\u5220\u9664\u8FDC\u7AEF\u6587\u4EF6",
+        text: r.local ? (r.remote ? "\u4FDD\u7559\u672C\u5730\u5E76\u8986\u76D6\u8FDC\u7AEF " : "\u4FDD\u7559\u672C\u5730\u5E76\u91CD\u65B0\u4E0A\u4F20 ") + r.local.slice(0, 8) : "\u5220\u9664\u8FDC\u7AEF\u6587\u4EF6",
         value: "local"
       });
-      select.createEl("option", {
-        text: r.remote ? "\u4FDD\u7559\u8FDC\u7AEF " + r.remote.slice(0, 8) : "\u5220\u9664\u672C\u5730\u6587\u4EF6",
-        value: "remote"
-      });
+      if (r.manualOnly)
+        row.createEl("small", {
+          text: "\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\u5DF2\u963B\u6B62\u3002\u5173\u95ED\u53EF\u4FDD\u7559\u5F85\u5BA1\u3002"
+        });
+      else
+        select.createEl("option", {
+          text: "\u4FDD\u7559\u8FDC\u7AEF " + r.remote?.slice(0, 8),
+          value: "remote"
+        });
       options.set(r.path, select);
     }
     return new Promise((resolve, reject) => {
@@ -13998,7 +14051,7 @@ var SyncUI = class {
       });
       select.createEl("option", {
         value: "remote",
-        text: "\u4EE5\u8FDC\u7AEF\u4E3A\u51C6\uFF0C\u5220\u9664\u672C\u5730\u72EC\u6709\u6587\u4EF6"
+        text: "\u4EE5\u8FDC\u7AEF\u4E3A\u51C6\uFF0C\u672C\u5730\u72EC\u6709\u6587\u4EF6\u9700\u624B\u52A8\u6838\u5BF9"
       });
     }
     const confirm = button2(
@@ -14082,7 +14135,7 @@ var SyncController = class {
     };
   }
   get pendingSummary() {
-    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (this.waiting.size ? this.waiting.size + " \u9879\u4EE5\u4E0A" : "\u6570\u91CF\u672A\u77E5");
+    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + (this.plugin.needsDraftReview ? " \xB7 Markdown \u6682\u505C\uFF0C\u8BF7\u6838\u5BF9\u65E7\u8349\u7A3F" : "") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (this.waiting.size ? this.waiting.size + " \u9879\u4EE5\u4E0A" : "\u6570\u91CF\u672A\u77E5");
   }
   backups() {
     if (!this.store) throw Error("\u672C\u673A\u8BB0\u5F55\u5C1A\u672A\u5C31\u7EEA");
@@ -14382,6 +14435,14 @@ var SyncController = class {
     this.stopped = true;
     this.stop();
   }
+  // The Vault contract serializes the synchronous transform with its commit.
+  // Do not infer that guarantee from an adapter or a look-alike process method.
+  atomicUpdate() {
+    const vault = this.app.vault;
+    if (typeof import_obsidian13.Vault === "function" && vault instanceof import_obsidian13.Vault && typeof vault.process === "function" && vault.process === import_obsidian13.Vault.prototype.process)
+      return vault.process.bind(vault);
+    return void 0;
+  }
   async conflictFile(path) {
     if (!this.store || this.busy) throw Error("\u8BF7\u7B49\u5F85\u540C\u6B65\u7ED3\u675F");
     const item = this.state.conflicts.get(path);
@@ -14406,7 +14467,8 @@ var SyncController = class {
       check,
       desktop ? (path2) => desktop.git.safePath(desktop.root, path2) : async () => {
       },
-      guard.check
+      guard.check,
+      this.atomicUpdate()
     );
     const current = await local.read(path);
     if (!current) throw Error("\u8BF7\u5148\u6062\u590D\u5F85\u786E\u8BA4\u7684\u6587\u4EF6");
@@ -14429,6 +14491,8 @@ var SyncController = class {
         if (hasMarkers(result)) throw Error("\u8BF7\u6E05\u9664\u5269\u4F59\u7684\u51B2\u7A81\u6807\u8BB0");
         check();
         await store.backup(path, current);
+        if (!local.canUpdate?.(path))
+          throw Error("\u65E0\u6CD5\u5B89\u5168\u8986\u76D6\uFF0C\u5408\u5E76\u7ED3\u679C\u8BF7\u590D\u5236\u5230\u5E93\u5916\uFF0C\u539F\u6587\u4EF6\u4FDD\u7559\u5F85\u5BA1");
         const next = text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
         await ready();
         await local.replace(path, expected, encode(next));
@@ -14439,42 +14503,37 @@ var SyncController = class {
     };
   }
   async resolve(path, remove) {
-    const { current, item, store, local, check, ready } = await this.conflictFile(path);
+    const { item, local, check } = await this.conflictFile(path);
     if (item.kind === "markers") return;
     if (item.copy && !await local.read(item.copy))
       throw Error("\u8BF7\u5148\u6062\u590D\u8FDC\u7AEF\u526F\u672C\uFF0C\u518D\u786E\u8BA4\u4FDD\u7559\u4E24\u4EFD");
-    if (remove) {
-      if (await blobId(current) !== item.local)
-        throw Error("\u539F\u6587\u5DF2\u6709\u65B0\u4FEE\u6539\uFF0C\u8BF7\u5148\u4FDD\u7559\u5E76\u68C0\u67E5");
-      const online = () => {
-        check();
-        if (this.policy.offline || !this.policy.allow("manual") || !this.network || window.navigator.onLine === false)
-          throw Error("\u65E0\u6CD5\u6838\u9A8C\u8FDC\u7AEF\u5220\u9664\u72B6\u6001\uFF0C\u8BF7\u5728\u7F51\u7EDC\u53EF\u7528\u65F6\u91CD\u65B0\u786E\u8BA4");
-      };
-      online();
-      const { remote } = await this.connection(this.c, online);
-      const snapshot = await remote.snapshot();
-      if (!snapshot || !remote.verifyHead || (snapshot.files.get(path) ?? null) !== item.remote)
-        throw Error("\u8FDC\u7AEF\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u4FDD\u7559\u4FEE\u6539\u540E\u91CD\u65B0\u540C\u6B65\u6838\u5BF9");
-      await store.backup(path, current, "\u672C\u5730 \xB7 \u65E7\u7248\u5220\u9664\u51B2\u7A81");
-      await remote.verifyHead(snapshot.head);
-      await ready();
-      online();
-      await local.replace(path, item.local, null);
-    }
+    if (remove) throw Error("\u4E0D\u652F\u6301\u5B89\u5168\u5220\u9664\uFF0C\u8BF7\u5148\u5BFC\u51FA\u672C\u673A\u5907\u4EFD\u5E76\u624B\u52A8\u6838\u5BF9");
     check();
     await this.finishConflict(path);
   }
   async finishConflict(path) {
     const item = this.state.conflicts.get(path);
     if (!item || !this.store) return;
-    if (item.remote) this.state.base.set(path, item.remote);
-    else this.state.base.delete(path);
-    this.state.head = void 0;
-    this.state.conflicts.delete(path);
+    const next = structuredClone(this.state);
+    if (item.remote) next.base.set(path, item.remote);
+    else next.base.delete(path);
+    next.head = void 0;
+    next.conflicts.delete(path);
     const session2 = this.session;
-    await this.store.save(this.state);
+    this.busy = true;
+    try {
+      await this.store.save(next);
+    } catch (error) {
+      if (session2 === this.session) {
+        this.status = "\u5F85\u540C\u6B65";
+        this.changed.add(path);
+      }
+      throw error;
+    } finally {
+      if (session2 === this.session) this.busy = false;
+    }
     if (session2 !== this.session) return;
+    this.state = next;
     this.status = "\u5F85\u540C\u6B65";
     this.paint();
     window.clearTimeout(this.timer);
@@ -14611,7 +14670,14 @@ var SyncController = class {
       };
       const resolved = /* @__PURE__ */ new Set();
       const { remote, safe } = await this.connection(c, check);
-      const local = localVault(this.app, store, check, safe, protection.check);
+      const local = localVault(
+        this.app,
+        store,
+        check,
+        safe,
+        protection.check,
+        this.atomicUpdate()
+      );
       const result = await synchronize({
         state,
         protection,
@@ -14625,7 +14691,14 @@ var SyncController = class {
         rules: c.rules,
         branch: c.branch,
         daily: (path) => !!this.plugin.catalog.source.key(path),
-        save: () => store.save(state),
+        save: async (checkpoint) => {
+          try {
+            await store.save(checkpoint);
+          } catch (error) {
+            if (id === this.session) this.changed.add("*");
+            throw error;
+          }
+        },
         confirm: async (report, first, current, changed) => {
           check();
           if (!this.awaitingUser) this.pending(true);
@@ -14673,16 +14746,6 @@ var SyncController = class {
       if (removed) this.record("\u6E05\u7406\u5DF2\u89E3\u51B3\u8D85\u8FC7 30 \u5929\u7684\u5907\u4EFD " + removed + " \u9879");
       policy.success();
       this.last = (/* @__PURE__ */ new Date()).toLocaleString();
-      for (const path of this.changed) {
-        check();
-        if ((await this.app.vault.adapter.stat(path))?.type === "folder") {
-          this.changed.delete(path);
-          continue;
-        }
-        const content = await local.read(path);
-        if ((content ? await blobId(content) : void 0) === state.base.get(path))
-          this.changed.delete(path);
-      }
       this.status = this.waiting.size ? "\u5C1A\u672A\u540C\u6B65 \xB7 " + this.waiting.size + " \u9879 \xB7 " + [...new Set(this.waiting.values())].join("\u3001") : this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
       if (result.changed || why === "manual")
@@ -14749,6 +14812,46 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     this.weather = new Weather(weatherRequest);
     this.stopped = false;
     this.writing = /* @__PURE__ */ new Set();
+    this.draftTitles = /* @__PURE__ */ new Set();
+    this.needsDraftReview = true;
+  }
+  rememberTitles() {
+    const count = this.draftTitles.size;
+    for (const name of this.opts.sections) this.draftTitles.add(label(name));
+    for (const pair of this.opts.aliases ?? [])
+      for (const title of pair) this.draftTitles.add(label(title));
+    if (this.draftTitles.size !== count) {
+      try {
+        this.app.saveLocalStorage("daily-folio-known-headings", [
+          ...this.draftTitles
+        ]);
+      } catch {
+        this.needsDraftReview = true;
+      }
+    }
+  }
+  findLegacyDraft(path, heading) {
+    if (!path.endsWith(".md") || path.includes(":") || path.includes(".."))
+      throw Error("\u8BF7\u8F93\u5165\u5E93\u5185 Markdown \u6587\u4EF6\u8DEF\u5F84");
+    const title = label(heading);
+    const key = "daily-folio-section:" + path + ":" + (title ? "heading:" + title : "body");
+    const value = this.app.loadLocalStorage(key);
+    if (typeof value?.text !== "string") return;
+    const index = "daily-folio-draft-keys:" + path;
+    const known = this.app.loadLocalStorage(index) ?? [];
+    if (!known.includes(key)) {
+      this.app.saveLocalStorage(index, [...known, key]);
+      const verified = this.app.loadLocalStorage(index);
+      if (!verified?.includes(key))
+        throw Error("\u65E0\u6CD5\u4FDD\u5B58\u8349\u7A3F\u7D22\u5F15\uFF0C\u8BF7\u4FDD\u6301\u6682\u505C\u5E76\u6062\u590D\u672C\u673A\u5B58\u50A8");
+    }
+    return value.text;
+  }
+  confirmDraftReview() {
+    this.app.saveLocalStorage("daily-folio-reviewed-headings", true);
+    if (this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true)
+      throw Error("\u672A\u80FD\u4FDD\u5B58\u6838\u5BF9\u7ED3\u679C");
+    this.needsDraftReview = false;
   }
   protectedEditor(path) {
     if (this.writing.has(path)) return true;
@@ -14764,16 +14867,23 @@ var DailyFolio = class extends import_obsidian14.Plugin {
         return true;
     }
     if (!/\.md$/i.test(path)) return false;
+    if (this.needsDraftReview) return true;
     const load = (key) => this.app.loadLocalStorage(key);
     const keys = new Set(
       load("daily-folio-draft-keys:" + path) ?? []
     );
     keys.add("daily-folio-section:" + path + ":body");
+    for (const title of this.draftTitles)
+      keys.add("daily-folio-section:" + path + ":heading:" + title);
+    for (const pair of this.opts.aliases ?? [])
+      for (const title of pair)
+        keys.add("daily-folio-section:" + path + ":heading:" + label(title));
     for (const [i, name] of this.opts.sections.entries()) {
       keys.add("daily-folio-section:" + path + ":heading:" + label(name));
       keys.add("daily-folio-inline:" + path + ":" + i);
     }
-    keys.add("daily-folio-inline:" + path + ":" + this.opts.sections.length);
+    for (let i = this.opts.sections.length; i <= Math.max(this.opts.sections.length, this.draftTitles.size); i++)
+      keys.add("daily-folio-inline:" + path + ":" + i);
     for (const key of keys) if (load(key)) return true;
     return false;
   }
@@ -14786,6 +14896,18 @@ var DailyFolio = class extends import_obsidian14.Plugin {
       staticTemplate: saved?.staticTemplate === true && !!saved.template,
       sourceReviewed: saved?.sourceReviewed ?? !!saved
     };
+    this.draftTitles = new Set(
+      this.app.loadLocalStorage("daily-folio-known-headings") ?? []
+    );
+    this.needsDraftReview = this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true;
+    if (this.needsDraftReview && !saved && !this.sync.c.binding && !this.draftTitles.size) {
+      try {
+        this.confirmDraftReview();
+      } catch {
+        this.needsDraftReview = true;
+      }
+    }
+    this.rememberTitles();
     this.legacy.prepare(saved?.legacyBlank);
     let source;
     try {
@@ -14952,6 +15074,7 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     m.open();
   }
   save() {
+    this.rememberTitles();
     this.app.saveLocalStorage("daily-folio-settings", this.opts);
     this.refresh();
   }

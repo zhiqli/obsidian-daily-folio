@@ -29,7 +29,7 @@ export type Run = {
   quick?: boolean;
   rules: string;
   check: () => void;
-  save: () => Promise<void>;
+  save: (checkpoint: State) => Promise<void>;
   daily: (path: string) => boolean;
   confirm: (
     report: Report,
@@ -248,7 +248,23 @@ export async function scan(
 }
 
 export async function synchronize(run: Run) {
-  const { local, remote, state, check, save } = run;
+  // A failed transaction must not publish tentative baselines or mutate
+  // nested maps in an earlier checkpoint. The bytes on disk are never rolled back.
+  const published = run.state;
+  const state = structuredClone(published);
+  const { local, remote, check } = run;
+  let saveFailed = false;
+  const save = async () => {
+    const checkpoint = structuredClone(state);
+    try {
+      await run.save(checkpoint);
+    } catch (error) {
+      saveFailed = true;
+      throw error;
+    }
+    Object.assign(published, structuredClone(checkpoint));
+  };
+  run = { ...run, state };
   let plan = await scan(run);
   if (!plan) {
     run.progress(0, 0, 0, 0);
@@ -325,6 +341,7 @@ export async function synchronize(run: Run) {
       upstream,
       bases,
       choice,
+      local.canUpdate,
     );
     if (risks.length) {
       protection.pending?.(risks);
@@ -356,6 +373,11 @@ export async function synchronize(run: Run) {
         await at(r.path, r.local);
         const answer = answers.get(r.path);
         if (!answer) throw new Paused("尚未选择 · " + r.path);
+        if (answer === "remote" && r.manualOnly)
+          throw new Paused(
+            "已阻止本地删除或非原子覆盖，请在同步状态 → 本机备份中核对 · " +
+              r.path,
+          );
         decisions.set(r.path, answer);
       }
     }
@@ -665,6 +687,6 @@ export async function synchronize(run: Run) {
       conflicts: state.conflicts.size,
     };
   } finally {
-    await save();
+    if (!saveFailed) await save();
   }
 }

@@ -6,6 +6,7 @@ export type Risk = {
   local: string | null;
   remote: string | null;
   reason: string;
+  manualOnly?: boolean;
 };
 export type Protection = {
   open: (path: string) => boolean;
@@ -94,6 +95,7 @@ export function riskPaths(
   upstream: Tree,
   base: Tree,
   choice: string,
+  canUpdate?: (path: string) => boolean,
 ) {
   const risks: Risk[] = [];
   for (const path of paths) {
@@ -102,7 +104,12 @@ export function riskPaths(
       old = base.get(path) ?? null;
     const both = local !== old && remote !== old;
     if (local === remote) continue;
+    const manualOnly =
+      !!local && (!remote || (!!canUpdate && !canUpdate(path)));
+    const incoming =
+      choice === "remote" || (choice === "merge" && local === old);
     if (
+      (manualOnly && incoming) ||
       both ||
       (old && (!local || !remote)) ||
       (choice !== "merge" && (!local || !remote))
@@ -111,6 +118,7 @@ export function riskPaths(
         path,
         local,
         remote,
+        manualOnly,
         reason: !local
           ? "本地已删除或不存在"
           : !remote

@@ -1,4 +1,5 @@
 import {
+  Vault,
   FileSystemAdapter,
   Notice,
   Platform,
@@ -68,6 +69,7 @@ export class SyncController {
       (this.c.automatic && !this.policy.manual
         ? "自动同步已开启"
         : "自动同步已暂停") +
+      (this.plugin.needsDraftReview ? " · Markdown 暂停，请核对旧草稿" : "") +
       " · 本地保存继续 · 待同步 " +
       (this.waiting.size ? this.waiting.size + " 项以上" : "数量未知")
     );
@@ -420,6 +422,19 @@ export class SyncController {
     this.stopped = true;
     this.stop();
   }
+  // The Vault contract serializes the synchronous transform with its commit.
+  // Do not infer that guarantee from an adapter or a look-alike process method.
+  private atomicUpdate() {
+    const vault = this.app.vault;
+    if (
+      typeof Vault === "function" &&
+      vault instanceof Vault &&
+      typeof vault.process === "function" &&
+      vault.process === Vault.prototype.process
+    )
+      return vault.process.bind(vault);
+    return undefined;
+  }
   private async conflictFile(path: string) {
     if (!this.store || this.busy) throw Error("请等待同步结束");
     const item = this.state.conflicts.get(path);
@@ -447,6 +462,7 @@ export class SyncController {
         ? (path) => desktop.git.safePath(desktop.root, path)
         : async () => {},
       guard.check,
+      this.atomicUpdate(),
     );
     const current = await local.read(path);
     if (!current) throw Error("请先恢复待确认的文件");
@@ -470,6 +486,8 @@ export class SyncController {
         if (hasMarkers(result)) throw Error("请清除剩余的冲突标记");
         check();
         await store.backup(path, current);
+        if (!local.canUpdate?.(path))
+          throw Error("无法安全覆盖，合并结果请复制到库外，原文件保留待审");
         const next = text.includes("\r\n")
           ? result.replaceAll("\n", "\r\n")
           : result;
@@ -482,52 +500,37 @@ export class SyncController {
     };
   }
   async resolve(path: string, remove: boolean) {
-    const { current, item, store, local, check, ready } =
-      await this.conflictFile(path);
+    const { item, local, check } = await this.conflictFile(path);
     if (item.kind === "markers") return;
     if (item.copy && !(await local.read(item.copy)))
       throw Error("请先恢复远端副本，再确认保留两份");
-    if (remove) {
-      if ((await blobId(current)) !== item.local)
-        throw Error("原文已有新修改，请先保留并检查");
-      const online = () => {
-        check();
-        if (
-          this.policy.offline ||
-          !this.policy.allow("manual") ||
-          !this.network ||
-          window.navigator.onLine === false
-        )
-          throw Error("无法核验远端删除状态，请在网络可用时重新确认");
-      };
-      online();
-      const { remote } = await this.connection(this.c, online);
-      const snapshot = await remote.snapshot();
-      if (
-        !snapshot ||
-        !remote.verifyHead ||
-        (snapshot.files.get(path) ?? null) !== item.remote
-      )
-        throw Error("远端文件已变化，请保留修改后重新同步核对");
-      await store.backup(path, current, "本地 · 旧版删除冲突");
-      await remote.verifyHead(snapshot.head);
-      await ready();
-      online();
-      await local.replace(path, item.local, null);
-    }
+    if (remove) throw Error("不支持安全删除，请先导出本机备份并手动核对");
     check();
     await this.finishConflict(path);
   }
   private async finishConflict(path: string) {
     const item = this.state.conflicts.get(path);
     if (!item || !this.store) return;
-    if (item.remote) this.state.base.set(path, item.remote);
-    else this.state.base.delete(path);
-    this.state.head = undefined;
-    this.state.conflicts.delete(path);
+    const next = structuredClone(this.state);
+    if (item.remote) next.base.set(path, item.remote);
+    else next.base.delete(path);
+    next.head = undefined;
+    next.conflicts.delete(path);
     const session = this.session;
-    await this.store.save(this.state);
+    this.busy = true;
+    try {
+      await this.store.save(next);
+    } catch (error) {
+      if (session === this.session) {
+        this.status = "待同步";
+        this.changed.add(path);
+      }
+      throw error;
+    } finally {
+      if (session === this.session) this.busy = false;
+    }
     if (session !== this.session) return;
+    this.state = next;
     this.status = "待同步";
     this.paint();
     window.clearTimeout(this.timer);
@@ -692,7 +695,14 @@ export class SyncController {
       };
       const resolved = new Set<string>();
       const { remote, safe } = await this.connection(c, check);
-      const local = localVault(this.app, store, check, safe, protection.check);
+      const local = localVault(
+        this.app,
+        store,
+        check,
+        safe,
+        protection.check,
+        this.atomicUpdate(),
+      );
       const result = await synchronize({
         state,
         protection,
@@ -712,7 +722,14 @@ export class SyncController {
         rules: c.rules,
         branch: c.branch,
         daily: (path) => !!this.plugin.catalog.source.key(path),
-        save: () => store.save(state),
+        save: async (checkpoint) => {
+          try {
+            await store.save(checkpoint);
+          } catch (error) {
+            if (id === this.session) this.changed.add("*");
+            throw error;
+          }
+        },
         confirm: async (report, first, current, changed) => {
           check();
           if (!this.awaitingUser) this.pending(true);
@@ -770,18 +787,8 @@ export class SyncController {
       if (removed) this.record("清理已解决超过 30 天的备份 " + removed + " 项");
       policy.success();
       this.last = new Date().toLocaleString();
-      for (const path of this.changed) {
-        check();
-        if ((await this.app.vault.adapter.stat(path))?.type === "folder") {
-          this.changed.delete(path);
-          continue;
-        }
-        const content = await local.read(path);
-        if (
-          (content ? await blobId(content) : undefined) === state.base.get(path)
-        )
-          this.changed.delete(path);
-      }
+      // Only the next scan can acknowledge events that arrived during this run.
+      // Comparing against a stale read here can drop a newer, already closed edit.
       this.status = this.waiting.size
         ? "尚未同步 · " +
           this.waiting.size +

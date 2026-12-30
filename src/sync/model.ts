@@ -81,6 +81,7 @@ export interface Remote {
 export interface Local {
   list(links: Set<string>): Promise<Map<string, string>>;
   read(path: string): Promise<Bytes | null>;
+  canUpdate?: (path: string) => boolean;
   stamp?(path: string): Promise<string | undefined>;
   replace(
     path: string,
