@@ -40,11 +40,7 @@ export type Run = {
   ) => Promise<Strategy>;
   reviewPending?: boolean;
   approved?: () => void;
-  scanned?: (
-    paths: string[],
-    equal: string[],
-    stamps: Map<string, string>,
-  ) => void;
+  scanned?: (paths: string[], stamps: Map<string, string>) => void;
   checking?: (checked: number, total: number) => void;
   progress: (
     done: number,
@@ -276,7 +272,7 @@ export async function synchronize(run: Run) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
+  run.scanned?.(plan.paths, plan.stamps);
   let choice: Strategy = "merge";
   if (
     run.reviewPending ||
@@ -301,7 +297,7 @@ export async function synchronize(run: Run) {
       if (!next) throw Error("无法重新核对同步范围");
       const same = matches(plan, next);
       plan = next;
-      run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
+      run.scanned?.(plan.paths, plan.stamps);
       if (same) break;
       changed = true;
     }
@@ -421,10 +417,13 @@ export async function synchronize(run: Run) {
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;
+  // Equal paths have no transfer pending. Keep editor protection separate:
+  // do not settle backups, advance their baseline or finalize a partial tree.
+  let protectedEqual = false;
   for (const p of report.equal) {
     const id = here.get(p);
     if (protection?.open(p)) {
-      waiting.set(p, "文件已打开或有草稿");
+      protectedEqual = true;
       continue;
     }
     run.resolved?.add(p);
@@ -496,7 +495,7 @@ export async function synchronize(run: Run) {
     const awaitingCopy = new Set(
       [...state.conflicts.values()].map((c) => c.copy),
     );
-    let deferred = !!waiting.size;
+    let deferred = protectedEqual || !!waiting.size;
     // Only prefetch small, unambiguous downloads. Apply and checkpoint in order.
     const pending = new Map<
       string,
@@ -690,7 +689,8 @@ export async function synchronize(run: Run) {
     if (count) await validate?.();
     for (const [p, id] of outgoing) mark(p, id);
     check();
-    if (remote.finish && !waiting.size) await remote.finish(newHead);
+    if (remote.finish && !protectedEqual && !waiting.size)
+      await remote.finish(newHead);
     if (run.resolved || run.settled) {
       for (const p of paths)
         if (

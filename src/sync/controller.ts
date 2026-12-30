@@ -782,7 +782,7 @@ export class SyncController {
         protection,
         resolved,
         settled,
-        scanned: (paths, equal, stamps) => {
+        scanned: (paths, stamps) => {
           recover = () => {
             const waiting = new Map<string, string>();
             const differences = new Set(paths);
@@ -794,10 +794,7 @@ export class SyncController {
               );
               if (reason) waiting.set(p, reason);
             }
-            for (const p of equal)
-              if (protection.open(p)) waiting.set(p, "文件已打开或有草稿");
             for (const p of differences) this.changed.add(p);
-            for (const p of waiting.keys()) this.changed.add(p);
             this.waiting = waiting;
             this.risks = this.risks.filter((r) => differences.has(r.path));
             this.app.saveLocalStorage(

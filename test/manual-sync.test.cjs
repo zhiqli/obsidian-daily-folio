@@ -1133,11 +1133,11 @@ test("an event after a verified review invalidates the count without dropping th
   assert.equal(next.risks.length, 2);
 });
 
-function openSaved(h, type, text) {
+function openSaved(h, type, text, path = "a.md") {
   const view =
     type === "markdown"
       ? {
-          file: { path: "a.md" },
+          file: { path },
           editor: { getValue: () => text, cm: { composing: false } },
         }
       : Object.assign(Object.create(h.Folio.prototype), {
@@ -1146,8 +1146,8 @@ function openSaved(h, type, text) {
           p: { path: (x) => x, opts: {} },
           active: {
             config: JSON.stringify(Array(5)),
-            d: "a.md",
-            path: "a.md",
+            d: path,
+            path,
             base: text,
             initial: text,
             area: { value: text },
@@ -1287,3 +1287,97 @@ for (const change of ["stale", "path", "opening", "unreadable", "saving"]) {
     assert.match(h.sync.waiting.get("a.md"), /不一致|无法确认|加载|保存/);
   });
 }
+
+for (const mobile of [false, true])
+  for (const type of ["markdown", "daily-folio"]) {
+    test("repeat saved 2023 " + type + " mobile=" + mobile, async (t) => {
+      const path = "2022-01-01.md",
+        saved = "## 日志\n刚保存，中文🏔️\n";
+      const h = await boot({
+        mobile,
+        automatic: true,
+        diskFiles: {
+          [path]: "初始🌙\n",
+          ...Object.fromEntries(
+            Array.from({ length: 2022 }, (_, i) => [i + ".md", "same"]),
+          ),
+        },
+      });
+      t.after(h.cleanup);
+      h.modify(path, saved);
+      openSaved(h, type, saved, path);
+      await manual(h);
+      const s = h.sync;
+      assert.match(s.log[0], /检查 1 项，上传 1 项，冲突 0 项/);
+      assert.match(s.pendingSummary, /待同步 0 项$/);
+      assert.equal(h.cloud.get(path), saved);
+      await manual(h);
+      t.diagnostic([s.log[0], s.status, s.pendingSummary].join(" "));
+      assert.match(s.log[0], /检查 0 项，上传 0 项，冲突 0 项/);
+      assert.equal(s.waiting.size, 0);
+      assert.equal(s.status, "已同步");
+      assert.equal(s.displayLabel, "已同步");
+      assert.match(s.pendingSummary, /待同步 0 项$/);
+      s.ui.panel();
+      assert.match(h.doc.body.textContent, /待同步 0 项/);
+      s.ui.dialog.close();
+    });
+    test(
+      "mixed protected differences " + type + " mobile=" + mobile,
+      async (t) => {
+        const h = await boot({
+          mobile,
+          automatic: true,
+          diskFiles: {
+            "a.md": "same",
+            "b.md": "old",
+            "c.md": "old",
+            "d.md": "old",
+          },
+        });
+        t.after(h.cleanup);
+        openSaved(h, type, "same");
+        openSaved(h, type, "unsaved", "b.md");
+        h.modify("b.md", "saved");
+        h.modify("d.md", "safe");
+        await manual(h);
+        const s = h.sync;
+        assert.equal(h.cloud.get("d.md"), "safe");
+        assert.deepEqual([...s.waiting.keys()], ["b.md"]);
+        assert.match(s.pendingSummary, /待同步 1 项$/);
+        h.setRemote("c.md", null);
+        s.ui.reviewRisks = async () => {
+          throw new h.Paused("取消");
+        };
+        await manual(h);
+        assert.deepEqual([...s.waiting.keys()], ["b.md"]);
+        assert.deepEqual(new Set(s.changed), new Set(["b.md", "c.md"]));
+        assert.match(s.pendingSummary, /待同步 2 项$/);
+        assert.equal(h.disk.get("c.md"), "old");
+      },
+    );
+  }
+
+test("protected equal notes retain their baseline and a failed rescan cannot report zero", async (t) => {
+  const h = await boot({
+    automatic: true,
+    diskFiles: { "a.md": "same" },
+    baseFiles: { "a.md": "old" },
+  });
+  t.after(h.cleanup);
+  const s = h.sync,
+    base = s.state.base.get("a.md");
+  openSaved(h, "markdown", "same");
+  s.trigger("timer");
+  await s.running;
+  assert.match(s.pendingSummary, /待同步 0 项$/);
+  assert.equal(s.state.base.get("a.md"), base);
+  assert.equal((await s.store.load()).base.get("a.md"), base);
+  assert.equal(s.state.head, undefined);
+  h.remote.snapshot = async () => {
+    throw Error("offline");
+  };
+  await manual(h);
+  assert.match(s.pendingSummary, /数量待核实/);
+  assert.doesNotMatch(s.displayLabel, /已同步/);
+});

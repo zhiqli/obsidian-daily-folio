@@ -12795,7 +12795,7 @@ async function synchronize(run) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
-  run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
+  run.scanned?.(plan.paths, plan.stamps);
   let choice = "merge";
   if (run.reviewPending || plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
     let changed = false;
@@ -12814,7 +12814,7 @@ async function synchronize(run) {
       if (!next) throw Error("\u65E0\u6CD5\u91CD\u65B0\u6838\u5BF9\u540C\u6B65\u8303\u56F4");
       const same = matches(plan, next);
       plan = next;
-      run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
+      run.scanned?.(plan.paths, plan.stamps);
       if (same) break;
       changed = true;
     }
@@ -12917,10 +12917,11 @@ async function synchronize(run) {
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;
+  let protectedEqual = false;
   for (const p of report.equal) {
     const id = here.get(p);
     if (protection?.open(p)) {
-      waiting.set(p, "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F");
+      protectedEqual = true;
       continue;
     }
     run.resolved?.add(p);
@@ -12980,7 +12981,7 @@ async function synchronize(run) {
     const awaitingCopy = new Set(
       [...state.conflicts.values()].map((c) => c.copy)
     );
-    let deferred = !!waiting.size;
+    let deferred = protectedEqual || !!waiting.size;
     const pending = /* @__PURE__ */ new Map();
     const get = async (id, path) => {
       const task = pending.get(path);
@@ -13154,7 +13155,8 @@ async function synchronize(run) {
     if (count) await validate?.();
     for (const [p, id] of outgoing) mark(p, id);
     check();
-    if (remote.finish && !waiting.size) await remote.finish(newHead);
+    if (remote.finish && !protectedEqual && !waiting.size)
+      await remote.finish(newHead);
     if (run.resolved || run.settled) {
       for (const p of paths)
         if (!waiting.has(p) && !state.conflicts.has(p) && state.base.get(p) === (outgoing.has(p) ? outgoing.get(p) ?? void 0 : upstream.get(p))) {
@@ -14819,7 +14821,7 @@ var SyncController = class {
         protection,
         resolved,
         settled,
-        scanned: (paths, equal, stamps) => {
+        scanned: (paths, stamps) => {
           recover = () => {
             const waiting = /* @__PURE__ */ new Map();
             const differences = new Set(paths);
@@ -14831,10 +14833,7 @@ var SyncController = class {
               );
               if (reason) waiting.set(p, reason);
             }
-            for (const p of equal)
-              if (protection.open(p)) waiting.set(p, "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F");
             for (const p of differences) this.changed.add(p);
-            for (const p of waiting.keys()) this.changed.add(p);
             this.waiting = waiting;
             this.risks = this.risks.filter((r) => differences.has(r.path));
             this.app.saveLocalStorage(
