@@ -40,6 +40,7 @@ export class Edits {
   begin(
     open: (path: string) => boolean,
     review: Protection["review"],
+    manual = false,
   ): Protection {
     const start = this.serial;
     const check = (p: string) => {
@@ -66,15 +67,27 @@ export class Edits {
           (stamp !== undefined && !modified)
         )
           return "修改时间异常";
-        if (
-          now - last < cooldown ||
-          (this.until.get(p) ?? 0) > performance.now()
-        )
-          return "等待冷却";
-        if (this.times.delete(p)) this.until.delete(p);
+        // Manual runs immediately process safe local and remote changes. Keep
+        // the hold for automatic/scheduled runs in both directions.
+        if (!manual) {
+          if (
+            now - last < cooldown ||
+            (this.until.get(p) ?? 0) > performance.now()
+          )
+            return "等待冷却";
+          if (this.times.delete(p)) this.until.delete(p);
+        }
         return "";
       },
     };
+  }
+  settle(paths: Iterable<string>) {
+    let changed = false;
+    for (const p of paths) {
+      if (this.times.delete(p)) changed = true;
+      this.until.delete(p);
+    }
+    if (changed) this.persist([...this.times]);
   }
   flush() {
     for (const [p, t] of this.times)

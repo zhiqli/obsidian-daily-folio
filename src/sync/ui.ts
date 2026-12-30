@@ -117,6 +117,8 @@ export class SyncUI {
   }
   private manualButton(el: HTMLElement, close?: () => void) {
     const action = el.createEl("button", { cls: "df-sync-manual" });
+    action.title =
+      "立即同步所有可安全处理的本地和远端改动；正在编辑或仍有草稿的文件会跳过并提示原因";
     action.onclick = () => {
       if (this.s.busy) return;
       close?.();
@@ -563,6 +565,9 @@ export class SyncUI {
     );
     const minutes = field(el, "自动拉取间隔（分钟）", String(c.minutes));
     const timeout = field(el, "网络超时（秒）", String(c.timeout));
+    el.createEl("small", {
+      text: "自动同步会等待最近修改满 5 分钟；手动同步会立即同步所有可安全处理的本地改动和远端变更，仍在编辑或有草稿的文件会跳过并提示原因。",
+    });
     const exclusions = el.createEl("details", { cls: "df-sync-exclusions" });
     exclusions.createEl("summary", { text: "排除规则" });
     const label = exclusions.createEl("label", {
@@ -776,6 +781,9 @@ export class SyncUI {
     const label = el.createEl("strong");
     button(el, s.c.repo + " · " + s.c.branch, () => this.setup(true));
     const message = el.createEl("small");
+    el.createEl("small", {
+      text: "自动同步等待最近修改 5 分钟；手动同步立即同步所有可安全处理的本地改动，仍在编辑或有草稿的文件会跳过并提示原因。",
+    });
     const paths = el.createDiv();
     const manual = this.manualButton(el, () => m.close());
     button(el, "同步设置", () => this.advanced());

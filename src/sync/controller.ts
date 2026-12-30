@@ -692,6 +692,7 @@ export class SyncController {
           keepAwake();
           return answers;
         },
+        why === "manual",
       );
       protection.pending = (risks) => {
         check();
@@ -700,6 +701,7 @@ export class SyncController {
         this.app.saveLocalStorage("daily-folio-risks-" + c.binding, risks);
       };
       const resolved = new Set<string>();
+      const settled = new Set<string>();
       const { remote, safe } = await this.connection(c, check);
       const local = localVault(
         this.app,
@@ -713,6 +715,7 @@ export class SyncController {
         state,
         protection,
         resolved,
+        settled,
         reviewPending: this.awaitingUser,
         quick: why === "focus" && !dirty.size && !this.waiting.size,
         local,
@@ -784,6 +787,7 @@ export class SyncController {
       });
       check();
       this.waiting = protection.waiting;
+      if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter((r) => this.waiting.has(r.path));
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);

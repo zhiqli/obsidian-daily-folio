@@ -12157,7 +12157,7 @@ var Edits = class {
     this.until.set(path, performance.now() + cooldown);
     this.persist([...this.times]);
   }
-  begin(open, review) {
+  begin(open, review, manual = false) {
     const start = this.serial;
     const check = (p) => {
       if ((this.generation.get(p) ?? 0) > start || open(p))
@@ -12175,12 +12175,22 @@ var Edits = class {
         const last = Math.max(modified, this.times.get(p) ?? 0);
         if (!Number.isSafeInteger(now) || now <= 0 || !Number.isFinite(last) || last > now || modified < 0 || stamp2 !== void 0 && !modified)
           return "\u4FEE\u6539\u65F6\u95F4\u5F02\u5E38";
-        if (now - last < cooldown || (this.until.get(p) ?? 0) > performance.now())
-          return "\u7B49\u5F85\u51B7\u5374";
-        if (this.times.delete(p)) this.until.delete(p);
+        if (!manual) {
+          if (now - last < cooldown || (this.until.get(p) ?? 0) > performance.now())
+            return "\u7B49\u5F85\u51B7\u5374";
+          if (this.times.delete(p)) this.until.delete(p);
+        }
         return "";
       }
     };
+  }
+  settle(paths) {
+    let changed = false;
+    for (const p of paths) {
+      if (this.times.delete(p)) changed = true;
+      this.until.delete(p);
+    }
+    if (changed) this.persist([...this.times]);
   }
   flush() {
     for (const [p, t] of this.times)
@@ -13083,10 +13093,12 @@ async function synchronize(run) {
     for (const [p, id] of outgoing) mark(p, id);
     check();
     if (remote.finish && !waiting.size) await remote.finish(newHead);
-    if (run.resolved) {
+    if (run.resolved || run.settled) {
       for (const p of paths)
-        if (!waiting.has(p) && !state.conflicts.has(p) && state.base.get(p) === (outgoing.has(p) ? outgoing.get(p) ?? void 0 : upstream.get(p)))
-          run.resolved.add(p);
+        if (!waiting.has(p) && !state.conflicts.has(p) && state.base.get(p) === (outgoing.has(p) ? outgoing.get(p) ?? void 0 : upstream.get(p))) {
+          run.resolved?.add(p);
+          run.settled?.add(p);
+        }
     }
     state.sent = void 0;
     state.head = deferred ? void 0 : newHead;
@@ -13236,6 +13248,7 @@ var SyncUI = class {
   }
   manualButton(el, close) {
     const action2 = el.createEl("button", { cls: "df-sync-manual" });
+    action2.title = "\u7ACB\u5373\u540C\u6B65\u6240\u6709\u53EF\u5B89\u5168\u5904\u7406\u7684\u672C\u5730\u548C\u8FDC\u7AEF\u6539\u52A8\uFF1B\u6B63\u5728\u7F16\u8F91\u6216\u4ECD\u6709\u8349\u7A3F\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0";
     action2.onclick = () => {
       if (this.s.busy) return;
       close?.();
@@ -13630,6 +13643,9 @@ var SyncUI = class {
     );
     const minutes = field(el, "\u81EA\u52A8\u62C9\u53D6\u95F4\u9694\uFF08\u5206\u949F\uFF09", String(c.minutes));
     const timeout = field(el, "\u7F51\u7EDC\u8D85\u65F6\uFF08\u79D2\uFF09", String(c.timeout));
+    el.createEl("small", {
+      text: "\u81EA\u52A8\u540C\u6B65\u4F1A\u7B49\u5F85\u6700\u8FD1\u4FEE\u6539\u6EE1 5 \u5206\u949F\uFF1B\u624B\u52A8\u540C\u6B65\u4F1A\u7ACB\u5373\u540C\u6B65\u6240\u6709\u53EF\u5B89\u5168\u5904\u7406\u7684\u672C\u5730\u6539\u52A8\u548C\u8FDC\u7AEF\u53D8\u66F4\uFF0C\u4ECD\u5728\u7F16\u8F91\u6216\u6709\u8349\u7A3F\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0\u3002"
+    });
     const exclusions2 = el.createEl("details", { cls: "df-sync-exclusions" });
     exclusions2.createEl("summary", { text: "\u6392\u9664\u89C4\u5219" });
     const label2 = exclusions2.createEl("label", {
@@ -13825,6 +13841,9 @@ var SyncUI = class {
     const label2 = el.createEl("strong");
     button2(el, s.c.repo + " \xB7 " + s.c.branch, () => this.setup(true));
     const message = el.createEl("small");
+    el.createEl("small", {
+      text: "\u81EA\u52A8\u540C\u6B65\u7B49\u5F85\u6700\u8FD1\u4FEE\u6539 5 \u5206\u949F\uFF1B\u624B\u52A8\u540C\u6B65\u7ACB\u5373\u540C\u6B65\u6240\u6709\u53EF\u5B89\u5168\u5904\u7406\u7684\u672C\u5730\u6539\u52A8\uFF0C\u4ECD\u5728\u7F16\u8F91\u6216\u6709\u8349\u7A3F\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0\u3002"
+    });
     const paths = el.createDiv();
     const manual = this.manualButton(el, () => m.close());
     button2(el, "\u540C\u6B65\u8BBE\u7F6E", () => this.advanced());
@@ -14658,7 +14677,8 @@ var SyncController = class {
           check();
           keepAwake();
           return answers;
-        }
+        },
+        why === "manual"
       );
       protection.pending = (risks) => {
         check();
@@ -14667,6 +14687,7 @@ var SyncController = class {
         this.app.saveLocalStorage("daily-folio-risks-" + c.binding, risks);
       };
       const resolved = /* @__PURE__ */ new Set();
+      const settled = /* @__PURE__ */ new Set();
       const { remote, safe } = await this.connection(c, check);
       const local = localVault(
         this.app,
@@ -14680,6 +14701,7 @@ var SyncController = class {
         state,
         protection,
         resolved,
+        settled,
         reviewPending: this.awaitingUser,
         quick: why === "focus" && !dirty.size && !this.waiting.size,
         local,
@@ -14735,6 +14757,7 @@ var SyncController = class {
       });
       check();
       this.waiting = protection.waiting;
+      if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter((r) => this.waiting.has(r.path));
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);

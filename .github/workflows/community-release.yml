@@ -45,22 +45,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.8
+            ## 拾日 0.8.9
 
             升级后沿用本机同步设置。下次扫描按实际差异和等待原因重算数量，仍需审查的操作会保留。插件无法枚举未知旧栏目名下的草稿。未识别的草稿不会进入本机备份，也无法自动保护对应文件。旧键和正文保留在本机，请勿清空本地存储。可在「同步状态 → 查找历史草稿」按路径和旧栏目名查询，查到后会加入保护索引。
 
-            - 最近修改的文件双向等待五分钟。打开的笔记、正在保存的文件和已识别的草稿继续受保护。下一轮允许的同步会重新检查，手动模式需再次发起。新连接默认手动同步，暂停自动同步后本地保存继续。
+            - 自动同步在最近修改后双向等待五分钟。手动「立即同步」忽略冷却，立即同步所有可安全处理的本地改动和待应用远端变更，并清理已完成文件的冷却记录。正在编辑、未保存、输入法组词、已识别草稿和无法安全隔离的文件仍会跳过并显示原因，不推进基线。新连接默认手动同步，暂停自动同步后本地保存继续。
             - 同步不删除本地文件。删除、同名新建和双方修改需要逐项核对。审查期间写入的新稿保留在磁盘，仍待审查。超过 100 个差异路径或 10 项删除时，整批先审查。
             - 仅在核验备份并确认可使用原生 `Vault.process` 时，才会更新现有 Markdown。现有附件的远端更新和无法安全覆盖的文件保持待审。请从「同步状态 → 本机备份」导出双方版本后手动核对。备份限本设备和当前绑定。成功同步时清理已解决超过 30 天的新版记录，未决和旧记录保留。
             - 同步状态保存成功后才更新内存基线。保存失败时保留待同步状态，存储恢复后可重试。
 
             验证使用模拟宿主、网络、IndexedDB 和临时 Git 仓库。尚未在真实 Obsidian、手机或在线同步环境中验证。写入依赖宿主的原子性保证，请保留库外独立备份。
 
-            ## Daily Folio 0.8.8
+            ## Daily Folio 0.8.9
 
             Upgrades keep your sync preferences. The next scan recounts changes and deferred files while preserving pending reviews. The host cannot list drafts under unknown former headings. Unrecognized drafts are missing from local backups and cannot protect their files automatically. Keys and text stay on this device. Avoid clearing local storage. Optionally use 同步状态 → 查找历史草稿 with the path and previous heading to find and index a draft for protection.
 
-            - Recently changed files wait five minutes in both directions. Open notes, saves in progress and recognized drafts stay protected. The next eligible run checks again. In manual mode, start another run. New connections default to manual sync. Local saving continues while automatic sync is paused.
+            - Automatic sync waits five minutes after the last change in both directions. Manual 立即同步 ignores the cooldown and immediately syncs all safely processable local changes and pending remote changes, then clears completed cooldown records. Files still editing, unsaved, composing with an IME, protected by an indexed draft or unsafe to isolate are skipped with the reason shown and keep their baseline. New connections default to manual sync. Local saving continues while automatic sync is paused.
             - Sync never deletes local files. Review deletions, same-name creations and concurrent edits individually. Text saved during deletion review stays on disk and remains pending. Batches with more than 100 changed paths or 10 deletions require review.
             - Updating existing Markdown requires a verified backup and the native `Vault.process` operation. Remote changes to existing attachments and unsafe replacements remain pending. Export both versions from 同步状态 → 本机备份 and reconcile manually. Backups belong to this device and connection. Successful syncs prune resolved new records after 30 days. Legacy and unresolved records remain.
             - In-memory baselines advance only after sync state is saved successfully. Failed saves remain pending and can be retried when storage recovers.

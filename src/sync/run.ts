@@ -22,6 +22,7 @@ export type Run = {
   local: Local;
   protection?: Protection;
   resolved?: Set<string>;
+  settled?: Set<string>;
   remote: Remote;
   state: State;
   branch: string;
@@ -661,15 +662,17 @@ export async function synchronize(run: Run) {
     for (const [p, id] of outgoing) mark(p, id);
     check();
     if (remote.finish && !waiting.size) await remote.finish(newHead);
-    if (run.resolved) {
+    if (run.resolved || run.settled) {
       for (const p of paths)
         if (
           !waiting.has(p) &&
           !state.conflicts.has(p) &&
           state.base.get(p) ===
             (outgoing.has(p) ? (outgoing.get(p) ?? undefined) : upstream.get(p))
-        )
-          run.resolved.add(p);
+        ) {
+          run.resolved?.add(p);
+          run.settled?.add(p);
+        }
     }
     state.sent = undefined;
     state.head = deferred ? undefined : newHead;

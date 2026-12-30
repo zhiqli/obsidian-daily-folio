@@ -322,10 +322,11 @@ async function run(method, t) {
     const uploaded = [];
     if (method === "changed") {
       disk.set("0.md", "world");
+      const changedAt = Date.now();
       const stat = p.app.vault.adapter.stat;
       p.app.vault.adapter.stat = async (path) =>
         path === "0.md"
-          ? { type: "file", mtime: Date.now(), size: 5 }
+          ? { type: "file", mtime: changedAt, size: 5 }
           : stat(path);
     }
     s.connection = async () => ({
@@ -343,23 +344,16 @@ async function run(method, t) {
     s.trigger("manual");
     await s.running;
     t.diagnostic(s.status + " " + s.pendingSummary);
-    assert.equal(s.waiting.size, method === "changed" ? 1 : 0);
-    assert.equal(s.state.base.get("0.md"), id);
+    assert.equal(s.waiting.size, 0);
     assert.deepEqual(settings.get("daily-folio-queue-" + binding), []);
     assert(!settings.has("daily-folio-reviewed-headings"));
-    assert.deepEqual(uploaded, []);
     if (method === "changed") {
-      assert.equal(s.waiting.get("0.md"), "等待冷却");
-      assert.match(s.pendingSummary, /待同步 1 项$/);
-      p.app.vault.adapter.stat = async () => ({
-        type: "file",
-        mtime: 2,
-        size: 5,
-      });
-      s.toggleAutomatic();
-      await s.running;
+      assert.equal(s.label, "已同步");
       assert.deepEqual(uploaded, [["0.md", "world"]]);
       assert.notEqual(s.state.base.get("0.md"), id);
+    } else {
+      assert.equal(s.state.base.get("0.md"), id);
+      assert.deepEqual(uploaded, []);
     }
     assert.match(s.pendingSummary, /待同步 0 项/);
     return;
