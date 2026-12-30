@@ -124,7 +124,11 @@ export function riskPaths(
           : !remote
             ? "远端已删除或不存在"
             : old
-              ? "双方均已修改"
+              ? both
+                ? "双方均已修改"
+                : manualOnly
+                  ? "远端更新无法安全覆盖"
+                  : "双方均已修改"
               : "同名新建",
       });
     }

@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import { Edits, cooldown, type Risk } from "../src/sync/protection";
+import {
+  Edits,
+  cooldown,
+  riskPaths,
+  type Risk,
+} from "../src/sync/protection";
 import { DeviceStore, localVault } from "../src/sync/local";
 import {
   blobId,
@@ -317,4 +322,37 @@ test("confirmed overwrite cannot invoke an unverified process implementation", a
   assert.deepEqual(h.backups, ["disk", "remote"]);
   assert.equal(disk.get(p), "disk");
   assert.equal(cloud.get(p), "remote");
+});
+
+test("manual-only remote updates report the actual risk reason", () => {
+  const old = "a";
+  const base = new Map([[p, old]]);
+  const local = new Map([[p, old]]);
+  const remote = new Map([[p, "b"]]);
+  const risk = riskPaths([p], local, remote, base, "merge", () => false);
+  assert.equal(risk.length, 1);
+  assert.equal(risk[0].manualOnly, true);
+  assert.equal(risk[0].reason, "远端更新无法安全覆盖");
+  assert.equal(
+    riskPaths([p], local, remote, base, "merge", () => true).length,
+    0,
+  );
+  const both = riskPaths(
+    [p],
+    new Map([[p, "local"]]),
+    remote,
+    base,
+    "merge",
+    () => false,
+  );
+  assert.equal(both[0].reason, "双方均已修改");
+  const deleted = riskPaths(
+    [p],
+    local,
+    new Map(),
+    base,
+    "merge",
+    () => false,
+  );
+  assert.equal(deleted[0].reason, "远端已删除或不存在");
 });

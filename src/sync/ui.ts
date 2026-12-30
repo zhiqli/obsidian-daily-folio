@@ -853,6 +853,9 @@ export class SyncUI {
     el.createEl("p", {
       text: "旧版未记录所有栏目名。核对前暂停 Markdown 同步。按路径和改名前的栏目查询本库草稿，留空查正文。未找到不能证明没有其他草稿。",
     });
+    el.createEl("p", {
+      text: "重要：未查询的旧草稿不会进入本机备份；确认核对后，未查询的旧草稿不再自动保护对应文件。旧键和草稿仍保留在本地存储，日后知道旧栏目名仍可在此找回；请勿删除旧键或旧草稿。若清空插件本地存储将无法恢复。",
+    });
     const path = field(el, "库内路径", "", "daily/2026-12-29.md"),
       heading = field(el, "旧栏目名", "", "");
     const preview = el.createEl("textarea", {
@@ -868,12 +871,27 @@ export class SyncUI {
     el.createEl("p", {
       text: "请复制到库外。找到的草稿仍受保护，可恢复原栏目名后重开该栏目处理。旧名称不确定时请关闭此窗口，保持暂停。",
     });
-    if (plugin.needsDraftReview)
-      button(el, "我已核对本库所有旧栏目及草稿", () => {
+    if (plugin.needsDraftReview) {
+      const ackRow = el.createEl("label");
+      const ack = ackRow.createEl("input", { type: "checkbox" });
+      ackRow.createSpan({
+        text: " 我已知晓：未查询的旧草稿不会进入本机备份，确认核对后不再自动保护；旧键仍保留在本地存储，可日后按旧栏目名找回。",
+      });
+      const confirm = button(el, "我已核对本库所有旧栏目及草稿", () => {
+        if (!ack.checked)
+          throw Error(
+            "请先勾选确认：未查询的旧草稿不会进入本机备份，确认核对后不再自动保护",
+          );
         plugin.confirmDraftReview();
         m.close();
         this.render?.();
+        this.s.paint?.();
       });
+      confirm.disabled = true;
+      ack.onchange = () => {
+        confirm.disabled = !ack.checked;
+      };
+    }
   }
   private async backupList() {
     const store = this.s.backups(),
@@ -952,7 +970,7 @@ export class SyncUI {
       });
       if (r.manualOnly)
         row.createEl("small", {
-          text: "本地删除或非原子覆盖已阻止。关闭可保留待审。",
+          text: "本地删除或非原子覆盖已阻止，仅可保留本地；关闭可保留待审。",
         });
       else
         select.createEl("option", {
@@ -961,6 +979,7 @@ export class SyncUI {
         });
       options.set(r.path, select);
     }
+    const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
     return new Promise<Map<string, "local" | "remote">>((resolve, reject) => {
       const close = m.onClose.bind(m);
       m.onClose = () => {
@@ -978,7 +997,11 @@ export class SyncUI {
         if (!armed) {
           armed = true;
           for (const select of options.values()) select.disabled = true;
-          confirm.setText("确认执行所选覆盖与删除");
+          confirm.setText(
+            onlyLocal
+              ? "确认保留本地版本"
+              : "确认执行所选覆盖与删除",
+          );
           return;
         }
         resolve(answers);

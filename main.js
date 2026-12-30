@@ -12205,7 +12205,7 @@ function riskPaths(paths, here, upstream, base, choice, canUpdate) {
         local,
         remote,
         manualOnly,
-        reason: !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
+        reason: !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? both ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : manualOnly ? "\u8FDC\u7AEF\u66F4\u65B0\u65E0\u6CD5\u5B89\u5168\u8986\u76D6" : "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
       });
     }
   }
@@ -13889,6 +13889,9 @@ var SyncUI = class {
     el.createEl("p", {
       text: "\u65E7\u7248\u672A\u8BB0\u5F55\u6240\u6709\u680F\u76EE\u540D\u3002\u6838\u5BF9\u524D\u6682\u505C Markdown \u540C\u6B65\u3002\u6309\u8DEF\u5F84\u548C\u6539\u540D\u524D\u7684\u680F\u76EE\u67E5\u8BE2\u672C\u5E93\u8349\u7A3F\uFF0C\u7559\u7A7A\u67E5\u6B63\u6587\u3002\u672A\u627E\u5230\u4E0D\u80FD\u8BC1\u660E\u6CA1\u6709\u5176\u4ED6\u8349\u7A3F\u3002"
     });
+    el.createEl("p", {
+      text: "\u91CD\u8981\uFF1A\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF1B\u786E\u8BA4\u6838\u5BF9\u540E\uFF0C\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u518D\u81EA\u52A8\u4FDD\u62A4\u5BF9\u5E94\u6587\u4EF6\u3002\u65E7\u952E\u548C\u8349\u7A3F\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u65E5\u540E\u77E5\u9053\u65E7\u680F\u76EE\u540D\u4ECD\u53EF\u5728\u6B64\u627E\u56DE\uFF1B\u8BF7\u52FF\u5220\u9664\u65E7\u952E\u6216\u65E7\u8349\u7A3F\u3002\u82E5\u6E05\u7A7A\u63D2\u4EF6\u672C\u5730\u5B58\u50A8\u5C06\u65E0\u6CD5\u6062\u590D\u3002"
+    });
     const path = field(el, "\u5E93\u5185\u8DEF\u5F84", "", "daily/2026-12-29.md"), heading = field(el, "\u65E7\u680F\u76EE\u540D", "", "");
     const preview = el.createEl("textarea", {
       attr: { "aria-label": "\u65E7\u8349\u7A3F\u9884\u89C8" }
@@ -13901,12 +13904,27 @@ var SyncUI = class {
     el.createEl("p", {
       text: "\u8BF7\u590D\u5236\u5230\u5E93\u5916\u3002\u627E\u5230\u7684\u8349\u7A3F\u4ECD\u53D7\u4FDD\u62A4\uFF0C\u53EF\u6062\u590D\u539F\u680F\u76EE\u540D\u540E\u91CD\u5F00\u8BE5\u680F\u76EE\u5904\u7406\u3002\u65E7\u540D\u79F0\u4E0D\u786E\u5B9A\u65F6\u8BF7\u5173\u95ED\u6B64\u7A97\u53E3\uFF0C\u4FDD\u6301\u6682\u505C\u3002"
     });
-    if (plugin.needsDraftReview)
-      button2(el, "\u6211\u5DF2\u6838\u5BF9\u672C\u5E93\u6240\u6709\u65E7\u680F\u76EE\u53CA\u8349\u7A3F", () => {
+    if (plugin.needsDraftReview) {
+      const ackRow = el.createEl("label");
+      const ack = ackRow.createEl("input", { type: "checkbox" });
+      ackRow.createSpan({
+        text: " \u6211\u5DF2\u77E5\u6653\uFF1A\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u786E\u8BA4\u6838\u5BF9\u540E\u4E0D\u518D\u81EA\u52A8\u4FDD\u62A4\uFF1B\u65E7\u952E\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u53EF\u65E5\u540E\u6309\u65E7\u680F\u76EE\u540D\u627E\u56DE\u3002"
+      });
+      const confirm = button2(el, "\u6211\u5DF2\u6838\u5BF9\u672C\u5E93\u6240\u6709\u65E7\u680F\u76EE\u53CA\u8349\u7A3F", () => {
+        if (!ack.checked)
+          throw Error(
+            "\u8BF7\u5148\u52FE\u9009\u786E\u8BA4\uFF1A\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u786E\u8BA4\u6838\u5BF9\u540E\u4E0D\u518D\u81EA\u52A8\u4FDD\u62A4"
+          );
         plugin.confirmDraftReview();
         m.close();
         this.render?.();
+        this.s.paint?.();
       });
+      confirm.disabled = true;
+      ack.onchange = () => {
+        confirm.disabled = !ack.checked;
+      };
+    }
   }
   async backupList() {
     const store = this.s.backups(), m = this.modal("\u672C\u673A\u5907\u4EFD");
@@ -13979,7 +13997,7 @@ var SyncUI = class {
       });
       if (r.manualOnly)
         row.createEl("small", {
-          text: "\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\u5DF2\u963B\u6B62\u3002\u5173\u95ED\u53EF\u4FDD\u7559\u5F85\u5BA1\u3002"
+          text: "\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\u5DF2\u963B\u6B62\uFF0C\u4EC5\u53EF\u4FDD\u7559\u672C\u5730\uFF1B\u5173\u95ED\u53EF\u4FDD\u7559\u5F85\u5BA1\u3002"
         });
       else
         select.createEl("option", {
@@ -13988,6 +14006,7 @@ var SyncUI = class {
         });
       options.set(r.path, select);
     }
+    const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
     return new Promise((resolve, reject) => {
       const close = m.onClose.bind(m);
       m.onClose = () => {
@@ -14005,7 +14024,9 @@ var SyncUI = class {
         if (!armed) {
           armed = true;
           for (const select of options.values()) select.disabled = true;
-          confirm.setText("\u786E\u8BA4\u6267\u884C\u6240\u9009\u8986\u76D6\u4E0E\u5220\u9664");
+          confirm.setText(
+            onlyLocal ? "\u786E\u8BA4\u4FDD\u7559\u672C\u5730\u7248\u672C" : "\u786E\u8BA4\u6267\u884C\u6240\u9009\u8986\u76D6\u4E0E\u5220\u9664"
+          );
           return;
         }
         resolve(answers);
