@@ -13233,7 +13233,7 @@ var SyncUI = class {
     this.s.screen.stop();
   }
   refresh() {
-    if (this.setting?.isConnected) this.setting.setText(this.s.label);
+    if (this.setting?.isConnected) this.setting.setText(this.s.displayLabel);
     if (this.manual?.isConnected) this.updateManual(this.manual);
     this.draw?.();
   }
@@ -13259,7 +13259,7 @@ var SyncUI = class {
     );
     status.createSpan({ text: c.repo });
     this.setting = status.createEl("small", {
-      text: s.label
+      text: s.displayLabel
     });
     this.manual = this.manualButton(el);
   }
@@ -13876,7 +13876,7 @@ var SyncUI = class {
       );
       pending.setText(s.pendingSummary);
       cancel.hidden = !s.busy;
-      label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.label);
+      label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.displayLabel);
       const count = s.state.conflicts.size;
       message.setText(
         s.busy ? s.progress : count ? count + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406" : s.last ? "\u4E0A\u6B21\u540C\u6B65 " + s.last : ""
@@ -14146,6 +14146,10 @@ var SyncController = class {
     this.waiting = /* @__PURE__ */ new Map();
     this.risks = [];
     this.storageFailed = false;
+    // A queue invalidates cached paths. Only a completed comparison can
+    // establish a count, including when the user cancels the subsequent review.
+    this.countVerified = false;
+    this.queueMarked = false;
     this.seenNetworkLoss = false;
     this.lastStart = 0;
     this.ready = false;
@@ -14170,15 +14174,25 @@ var SyncController = class {
       automatic: previous?.automatic ?? !!previous?.confirmed
     };
   }
+  get needsCount() {
+    return !this.countVerified || this.changed.has("*");
+  }
+  get displayLabel() {
+    const name = this.label;
+    if (!this.needsCount || this.busy) return name;
+    const reason = name !== this.status && this.status !== "\u5DF2\u540C\u6B65" && this.status !== "\u5F85\u540C\u6B65" ? " \xB7 " + this.status : "";
+    return (name === "\u5DF2\u540C\u6B65" ? "\u5F85\u540C\u6B65" : name) + reason + " \xB7 \u6570\u91CF\u5F85\u6838\u5B9E";
+  }
   get pendingSummary() {
+    const prefix = (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 ";
+    if (this.needsCount || this.busy) return prefix + "\u6570\u91CF\u5F85\u6838\u5B9E";
     const paths = /* @__PURE__ */ new Set([
       ...this.waiting.keys(),
       ...this.state.conflicts.keys(),
       ...this.changed
     ]);
-    paths.delete("*");
     for (const risk of this.risks) paths.add(risk.path);
-    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (paths.size ? paths.size + (this.changed.has("*") || this.busy ? " \u9879\u4EE5\u4E0A" : " \u9879") : this.label === "\u5DF2\u540C\u6B65" && !this.changed.size ? "0 \u9879" : "\u6570\u91CF\u672A\u77E5");
+    return prefix + (paths.size ? paths.size + " \u9879" : this.label === "\u5DF2\u540C\u6B65" ? "0 \u9879" : "\u6570\u91CF\u5F85\u6838\u5B9E");
   }
   backups() {
     if (!this.store) throw Error("\u672C\u673A\u8BB0\u5F55\u5C1A\u672A\u5C31\u7EEA");
@@ -14314,6 +14328,8 @@ var SyncController = class {
     this.lastError = "";
     this.failuresShown.clear();
     this.status = "\u5F85\u540C\u6B65";
+    this.countVerified = false;
+    this.queueMarked = false;
     this.changed.clear();
     this.waiting.clear();
     this.risks = [];
@@ -14326,9 +14342,10 @@ var SyncController = class {
     if (!this.active && !preview || this.stopped || this.store) return;
     const id = this.session;
     const sessionKey = "daily-folio-queue-" + this.c.binding;
-    this.awaitingUser = !!this.app.loadLocalStorage(
+    const review = this.app.loadLocalStorage(
       "daily-folio-review-" + this.c.binding
     );
+    this.awaitingUser = !!review;
     this.risks = this.app.loadLocalStorage(
       "daily-folio-risks-" + this.c.binding
     ) ?? [];
@@ -14336,6 +14353,7 @@ var SyncController = class {
     this.changed = new Set(
       this.app.loadLocalStorage(sessionKey)
     );
+    this.countVerified = !!review && typeof review === "object" && Array.isArray(review.queue) && review.queue.length === this.changed.size && review.queue.every((p) => this.changed.has(p));
     this.policy.manual = !!this.app.loadLocalStorage(
       "daily-folio-offline-" + this.c.binding
     );
@@ -14360,8 +14378,15 @@ var SyncController = class {
     const change = (path) => {
       if (protectedPath(path)) return;
       this.edits.changed(path);
+      this.countVerified = false;
       this.changed.add(path);
-      if (this.changed.size === 1) this.app.saveLocalStorage(sessionKey, ["*"]);
+      if (!this.queueMarked) {
+        const saved = this.app.loadLocalStorage(sessionKey);
+        this.app.saveLocalStorage(sessionKey, [
+          .../* @__PURE__ */ new Set([...saved ?? [], path, "*"])
+        ]);
+        this.queueMarked = true;
+      }
       this.state.stamps.delete(path);
       this.status = "\u5F85\u540C\u6B65";
       if (!this.busy) {
@@ -14598,8 +14623,9 @@ var SyncController = class {
     const icon = this.awaitingUser && !this.busy ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" ? "cloud-check" : "cloud-upload";
     el.empty();
     (0, import_obsidian13.setIcon)(el, icon);
-    el.setAttribute("aria-label", name);
-    el.title = [name, this.last, this.lastError].filter(Boolean).join(" \xB7 ");
+    const display = this.displayLabel;
+    el.setAttribute("aria-label", display);
+    el.title = [display, this.last, this.lastError].filter(Boolean).join(" \xB7 ");
     el.toggleClass("is-syncing", this.busy);
     el.toggleClass(
       "has-conflicts",
@@ -14687,6 +14713,8 @@ var SyncController = class {
     };
     const before = state.conflicts.size;
     let recover;
+    const quick = why === "focus" && this.countVerified && !this.waiting.size;
+    this.countVerified = false;
     const dirty = this.changed;
     this.changed = /* @__PURE__ */ new Set();
     if (dirty.has("*")) state.stamps.clear();
@@ -14754,7 +14782,7 @@ var SyncController = class {
           };
         },
         reviewPending: this.awaitingUser,
-        quick: why === "focus" && !dirty.size && !this.waiting.size,
+        quick: quick && !dirty.size,
         local,
         remote,
         check,
@@ -14824,6 +14852,7 @@ var SyncController = class {
         this.record(
           "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + " \u9879\uFF0C\u51B2\u7A81 " + result.conflicts + " \u9879"
         );
+      this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
       if (state.conflicts.size > before)
@@ -14832,8 +14861,10 @@ var SyncController = class {
       let error = failure;
       if (id !== this.session) return;
       try {
-        if (recover) recover();
-        else for (const p of dirty) this.changed.add(p);
+        if (recover) {
+          recover();
+          this.countVerified = true;
+        } else for (const p of dirty) this.changed.add(p);
       } catch (recoveryError) {
         for (const p of dirty) this.changed.add(p);
         error = recoveryError;
@@ -14854,9 +14885,14 @@ var SyncController = class {
     } finally {
       this.screen.stop();
       if (id === this.session) {
-        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, [
-          ...this.changed
-        ]);
+        const queue = [...this.changed];
+        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
+        this.queueMarked = false;
+        if (this.awaitingUser)
+          this.app.saveLocalStorage(
+            "daily-folio-review-" + c.binding,
+            this.needsCount ? true : { queue }
+          );
         this.busy = false;
         this.paint();
       }

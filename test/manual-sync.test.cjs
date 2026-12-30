@@ -944,3 +944,145 @@ test("cancel bulk confirmation refreshes holds and preserves differences before 
   t.after(() => next.unload());
   assert.match(next.pendingSummary, /待同步 101 项$/);
 });
+
+async function restartQueue(h) {
+  const previous = h.sync,
+    store = previous.store;
+  previous.unload();
+  await store.close();
+  const next = (h.sync = h.pl.sync = new h.SyncController(h.pl));
+  next.connection = previous.connection;
+  next.start();
+  await h.wait(() => next.ready);
+  await next.running;
+  return next;
+}
+
+for (const mobile of [false, true])
+  for (const folio of [false, true])
+    test(
+      [
+        "unverified startup queue",
+        mobile ? "mobile" : "desktop",
+        folio ? "folio" : "Markdown",
+      ].join(" "),
+      async (t) => {
+        const original = Object.fromEntries(
+          Array.from({ length: 3232 }, (_, i) => [i + ".md", "old"]),
+        );
+        const h = await boot({
+          mobile,
+          automatic: true,
+          baseFiles: original,
+          remoteFiles: original,
+          diskFiles: { ...original, "1.md": "new" },
+        });
+        t.after(() => {
+          h.sync.unload();
+          h.cleanup();
+        });
+        const old = retainedView(h);
+        if (!folio) h.leaves.markdown = [{ view: { file: null } }];
+        const queueKey = "daily-folio-queue-" + h.binding;
+        h.kv.set(queueKey, Object.keys(original));
+        const base = new Map(h.state.base),
+          sent = [];
+        const publish = h.remote.publish;
+        h.remote.publish = async (...args) => {
+          sent.push([...args[1].keys()]);
+          return publish(...args);
+        };
+        for (let n = 0; n < 2; n++) {
+          const s = await restartQueue(h);
+          assert.match(s.label, /旧版拾日正在加载/);
+          assert.match(s.pendingSummary, /待同步 数量待核实$/);
+          assert.equal(s.waiting.size, 0);
+          assert.equal(s.changed.size, 3232);
+          assert.deepEqual(h.kv.get(queueKey), Object.keys(original));
+          assert.deepEqual(s.state.base, base);
+          assert.deepEqual((await s.store.load()).base, base);
+          assert.equal(h.snapshots.length, 0);
+          assert.deepEqual(sent, []);
+          const icon = h.doc.body.createDiv();
+          s.icon(icon);
+          const settings = h.doc.body.createDiv();
+          s.ui.controls(settings, () => {});
+          h.commands.get("sync-status")();
+          for (const value of [
+            icon.title,
+            icon.getAttribute("aria-label"),
+            settings.textContent,
+            s.ui.dialog.contentEl.textContent,
+          ]) {
+            assert.match(value, /旧版拾日正在加载/);
+            assert.match(value, /数量待核实/);
+            assert.doesNotMatch(value, /3232 项|待同步 0 项|已同步/);
+          }
+          s.ui.dialog.close();
+        }
+        old.opening.clear();
+        await manual(h);
+        assert.deepEqual(sent, [["1.md"]]);
+        assert.equal(h.cloud.get("1.md"), "new");
+        assert.equal(
+          (await h.sync.store.load()).base.get("1.md"),
+          await h.blobId(h.encode("new")),
+        );
+        assert.deepEqual(h.kv.get(queueKey), []);
+        assert.match(h.sync.pendingSummary, /待同步 0 项$/);
+        assert.equal(h.sync.label, "已同步");
+        await manual(h);
+        assert.deepEqual(sent, [["1.md"]]);
+        assert.match(h.sync.pendingSummary, /待同步 0 项$/);
+      },
+    );
+
+test("unscanned legacy review queue retains risk and events through failed snapshot and restart", async (t) => {
+  const h = await boot();
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  const risk = { path: "a.md", reason: "远端已删除" };
+  h.kv.set("daily-folio-queue-" + h.binding, ["a.md", "stale.md"]);
+  h.kv.set("daily-folio-review-" + h.binding, true);
+  h.kv.set("daily-folio-risks-" + h.binding, [risk]);
+  const s = await restartQueue(h);
+  assert.match(s.pendingSummary, /数量待核实/);
+  h.remote.snapshot = async () => {
+    h.modify("new.md", "new");
+    throw Error("offline");
+  };
+  await manual(h);
+  for (const controller of [s, await restartQueue(h)]) {
+    assert.match(controller.pendingSummary, /数量待核实/);
+    assert.deepEqual(controller.risks, [risk]);
+    assert.deepEqual([...controller.changed].sort(), [
+      "a.md",
+      "new.md",
+      "stale.md",
+    ]);
+    assert.deepEqual(controller.state.base, h.state.base);
+  }
+});
+
+test("an event after a verified review invalidates the count without dropping the persisted queue", async (t) => {
+  const h = await boot({
+    diskFiles: { "a.md": "old", "b.md": "old" },
+    remoteFiles: {},
+  });
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  h.sync.ui.reviewRisks = async () => {
+    throw new h.Paused("取消");
+  };
+  await manual(h);
+  assert.match(h.sync.pendingSummary, /待同步 2 项$/);
+  h.modify("c.md", "late");
+  const next = await restartQueue(h);
+  assert.match(next.pendingSummary, /数量待核实/);
+  for (const p of ["a.md", "b.md", "c.md"]) assert(next.changed.has(p));
+  assert.equal(next.risks.length, 2);
+});

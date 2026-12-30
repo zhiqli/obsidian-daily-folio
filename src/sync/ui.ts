@@ -84,7 +84,7 @@ export class SyncUI {
   }
 
   refresh() {
-    if (this.setting?.isConnected) this.setting.setText(this.s.label);
+    if (this.setting?.isConnected) this.setting.setText(this.s.displayLabel);
     if (this.manual?.isConnected) this.updateManual(this.manual);
     this.draw?.();
   }
@@ -111,7 +111,7 @@ export class SyncUI {
     );
     status.createSpan({ text: c.repo });
     this.setting = status.createEl("small", {
-      text: s.label,
+      text: s.displayLabel,
     });
     this.manual = this.manualButton(el);
   }
@@ -799,7 +799,7 @@ export class SyncUI {
       );
       pending.setText(s.pendingSummary);
       cancel.hidden = !s.busy;
-      label.setText(s.busy ? "同步进度" : s.label);
+      label.setText(s.busy ? "同步进度" : s.displayLabel);
       const count = s.state.conflicts.size;
       message.setText(
         s.busy

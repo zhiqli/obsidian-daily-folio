@@ -64,24 +64,43 @@ export class SyncController {
   waiting = new Map<string, string>();
   risks: Risk[] = [];
   private storageFailed = false;
+  // A queue invalidates cached paths. Only a completed comparison can
+  // establish a count, including when the user cancels the subsequent review.
+  private countVerified = false;
+  private queueMarked = false;
+  private get needsCount() {
+    return !this.countVerified || this.changed.has("*");
+  }
+  get displayLabel() {
+    const name = this.label;
+    if (!this.needsCount || this.busy) return name;
+    const reason =
+      name !== this.status &&
+      this.status !== "已同步" &&
+      this.status !== "待同步"
+        ? " · " + this.status
+        : "";
+    return (name === "已同步" ? "待同步" : name) + reason + " · 数量待核实";
+  }
   get pendingSummary() {
+    const prefix =
+      (this.c.automatic && !this.policy.manual
+        ? "自动同步已开启"
+        : "自动同步已暂停") + " · 本地保存继续 · 待同步 ";
+    if (this.needsCount || this.busy) return prefix + "数量待核实";
     const paths = new Set([
       ...this.waiting.keys(),
       ...this.state.conflicts.keys(),
       ...this.changed,
     ]);
-    paths.delete("*");
     for (const risk of this.risks) paths.add(risk.path);
     return (
-      (this.c.automatic && !this.policy.manual
-        ? "自动同步已开启"
-        : "自动同步已暂停") +
-      " · 本地保存继续 · 待同步 " +
+      prefix +
       (paths.size
-        ? paths.size + (this.changed.has("*") || this.busy ? " 项以上" : " 项")
-        : this.label === "已同步" && !this.changed.size
+        ? paths.size + " 项"
+        : this.label === "已同步"
           ? "0 项"
-          : "数量未知")
+          : "数量待核实")
     );
   }
   backups() {
@@ -258,6 +277,8 @@ export class SyncController {
     this.lastError = "";
     this.failuresShown.clear();
     this.status = "待同步";
+    this.countVerified = false;
+    this.queueMarked = false;
     this.changed.clear();
     this.waiting.clear();
     this.risks = [];
@@ -270,9 +291,10 @@ export class SyncController {
     if ((!this.active && !preview) || this.stopped || this.store) return;
     const id = this.session;
     const sessionKey = "daily-folio-queue-" + this.c.binding;
-    this.awaitingUser = !!this.app.loadLocalStorage(
+    const review = this.app.loadLocalStorage(
       "daily-folio-review-" + this.c.binding,
-    );
+    ) as boolean | { queue: string[] } | null;
+    this.awaitingUser = !!review;
     this.risks = (this.app.loadLocalStorage(
       "daily-folio-risks-" + this.c.binding,
     ) ?? []) as Risk[];
@@ -280,6 +302,13 @@ export class SyncController {
     this.changed = new Set(
       this.app.loadLocalStorage(sessionKey) as string[] | null,
     );
+    // Legacy review flags and queues carry no evidence of a completed scan.
+    this.countVerified =
+      !!review &&
+      typeof review === "object" &&
+      Array.isArray(review.queue) &&
+      review.queue.length === this.changed.size &&
+      review.queue.every((p) => this.changed.has(p));
     this.policy.manual = !!this.app.loadLocalStorage(
       "daily-folio-offline-" + this.c.binding,
     );
@@ -306,8 +335,17 @@ export class SyncController {
     const change = (path: string) => {
       if (protectedPath(path)) return;
       this.edits.changed(path);
+      this.countVerified = false;
       this.changed.add(path);
-      if (this.changed.size === 1) this.app.saveLocalStorage(sessionKey, ["*"]);
+      // A restored queue may already contain thousands of paths. Keep those
+      // entries and force a rescan on restart even if we exit before finally.
+      if (!this.queueMarked) {
+        const saved = this.app.loadLocalStorage(sessionKey) as string[] | null;
+        this.app.saveLocalStorage(sessionKey, [
+          ...new Set([...(saved ?? []), path, "*"]),
+        ]);
+        this.queueMarked = true;
+      }
       this.state.stamps.delete(path);
       this.status = "待同步";
       if (!this.busy) {
@@ -578,8 +616,9 @@ export class SyncController {
                 : "cloud-upload";
     el.empty();
     setIcon(el, icon);
-    el.setAttribute("aria-label", name);
-    el.title = [name, this.last, this.lastError].filter(Boolean).join(" · ");
+    const display = this.displayLabel;
+    el.setAttribute("aria-label", display);
+    el.title = [display, this.last, this.lastError].filter(Boolean).join(" · ");
     el.toggleClass("is-syncing", this.busy);
     el.toggleClass(
       "has-conflicts",
@@ -681,6 +720,8 @@ export class SyncController {
     // Install a recovery snapshot only after a complete scan. No checkpoint
     // or baseline is acknowledged when review or a later operation aborts.
     let recover: (() => void) | undefined;
+    const quick = why === "focus" && this.countVerified && !this.waiting.size;
+    this.countVerified = false;
     const dirty = this.changed;
     this.changed = new Set();
     if (dirty.has("*")) state.stamps.clear();
@@ -748,7 +789,7 @@ export class SyncController {
           };
         },
         reviewPending: this.awaitingUser,
-        quick: why === "focus" && !dirty.size && !this.waiting.size,
+        quick: quick && !dirty.size,
         local,
         remote,
         check,
@@ -849,6 +890,7 @@ export class SyncController {
             result.conflicts +
             " 项",
         );
+      this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
       if (state.conflicts.size > before)
@@ -857,8 +899,10 @@ export class SyncController {
       let error = failure;
       if (id !== this.session) return;
       try {
-        if (recover) recover();
-        else for (const p of dirty) this.changed.add(p);
+        if (recover) {
+          recover();
+          this.countVerified = true;
+        } else for (const p of dirty) this.changed.add(p);
       } catch (recoveryError) {
         for (const p of dirty) this.changed.add(p);
         error = recoveryError;
@@ -886,9 +930,14 @@ export class SyncController {
       this.screen.stop();
 
       if (id === this.session) {
-        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, [
-          ...this.changed,
-        ]);
+        const queue = [...this.changed];
+        this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
+        this.queueMarked = false;
+        if (this.awaitingUser)
+          this.app.saveLocalStorage(
+            "daily-folio-review-" + c.binding,
+            this.needsCount ? true : { queue },
+          );
         this.busy = false;
 
         this.paint();
