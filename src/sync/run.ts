@@ -40,6 +40,11 @@ export type Run = {
   ) => Promise<Strategy>;
   reviewPending?: boolean;
   approved?: () => void;
+  scanned?: (
+    paths: string[],
+    equal: string[],
+    stamps: Map<string, string>,
+  ) => void;
   checking?: (checked: number, total: number) => void;
   progress: (
     done: number,
@@ -271,6 +276,7 @@ export async function synchronize(run: Run) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
+  run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
   let choice: Strategy = "merge";
   if (
     run.reviewPending ||
@@ -295,6 +301,7 @@ export async function synchronize(run: Run) {
       if (!next) throw Error("无法重新核对同步范围");
       const same = matches(plan, next);
       plan = next;
+      run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
       if (same) break;
       changed = true;
     }

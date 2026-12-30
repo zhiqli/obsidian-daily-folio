@@ -31,6 +31,7 @@ import { defaultDateFormat, JournalSource } from "./journal-source";
 import { LegacyTemplate } from "./legacy-template";
 import { readTemplate, templateControls } from "./template-picker";
 import { openSourcePreview } from "./source-preview";
+import { Paused } from "./sync/model";
 import { SyncController } from "./sync/controller";
 import {
   Weather,
@@ -40,6 +41,52 @@ import {
   type City,
 } from "./weather";
 import { weatherRequest, weatherSettings } from "./weather-ui";
+// A retained view belongs to the previous plugin instance after hot reload.
+type RetainedView = {
+  protects?: (path: string) => boolean;
+  active?: { d: string };
+  opening?: Set<number>;
+  p?: {
+    path?: (day: string) => string;
+    writing?: Set<string>;
+    sync?: {
+      failedDrafts?: Map<string, { path: string }>;
+      edits?: { generation?: Map<string, number> };
+    };
+  };
+};
+
+function legacyTargets(view: RetainedView) {
+  if (
+    view.active &&
+    !view.p?.path &&
+    (view.opening?.size || typeof view.protects !== "function")
+  )
+    throw new Paused("无法确认旧版拾日的编辑路径，请先保存并关闭旧编辑器");
+  if (view.opening instanceof Set && view.opening.size) {
+    // 0.8.9 stores only request numbers in opening. Before awaiting read()
+    // it registers each target in generation, which never drops paths.
+    // Other edits can interleave, so the latest entry alone is unsafe.
+    const candidates = view.p?.sync?.edits?.generation;
+    if (!candidates?.size)
+      throw new Paused(
+        "旧版拾日正在加载，无法确认笔记路径，请等加载结束后重新同步",
+      );
+    return candidates;
+  }
+}
+
+function retainedProtection(view: RetainedView, path: string) {
+  const owner = view.p;
+  if (owner?.writing?.has(path)) return true;
+  for (const draft of owner?.sync?.failedDrafts?.values() ?? [])
+    if (draft.path === path) return true;
+  if (view.active && owner?.path?.(view.active.d) === path) return true;
+  const targets = legacyTargets(view);
+  if (targets) return targets.has(path);
+  return typeof view.protects === "function" && view.protects(path);
+}
+
 const defaults = {
   city: null as City | null,
   autoWeather: true,
@@ -104,6 +151,10 @@ export default class DailyFolio extends Plugin {
     }
     return value.text;
   }
+  checkLegacyEditors() {
+    for (const { view } of this.app.workspace.getLeavesOfType(TYPE))
+      if (!(view instanceof Folio)) legacyTargets(view as RetainedView);
+  }
   protectedEditor(path: string) {
     if (this.writing.has(path)) return true;
     for (const draft of this.sync.failedDrafts.values())
@@ -115,9 +166,12 @@ export default class DailyFolio extends Plugin {
       if (file?.path === path) return true;
     }
     for (const leaf of w.getLeavesOfType(TYPE)) {
-      // Views can survive plugin reloads or still be deferred placeholders.
-      const view = leaf.view as { protects?: (path: string) => boolean };
-      if (typeof view.protects === "function" && view.protects(path))
+      const view = leaf.view;
+      if (
+        view instanceof Folio
+          ? view.protects(path)
+          : retainedProtection(view as RetainedView, path)
+      )
         return true;
     }
     const load = (key: string) => this.app.loadLocalStorage(key) as unknown;

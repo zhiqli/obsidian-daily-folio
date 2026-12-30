@@ -116,6 +116,7 @@ async function boot(options = {}) {
   const {
     DailyFolio,
     GitHub,
+    Paused,
     Folio,
     DeviceStore,
     SyncController,
@@ -127,7 +128,7 @@ async function boot(options = {}) {
     "module",
     "require",
     bundle +
-      "\nreturn {GitHub,DailyFolio,Folio,DeviceStore,SyncController,encode,decode,blobId,emptyState,DailyFolio}",
+      "\nreturn {Paused,GitHub,DailyFolio,Folio,DeviceStore,SyncController,encode,decode,blobId,emptyState,DailyFolio}",
   )({}, (name) => (name === "obsidian" ? fake : require(name)));
   const vault = new Vault();
   Object.assign(vault, {
@@ -284,6 +285,8 @@ async function boot(options = {}) {
     window,
     doc,
     pl,
+    Paused,
+    SyncController,
     GitHub,
     sync,
     disk,
@@ -706,3 +709,238 @@ async function publicationRace(t, { mobile, folio, remove, change }) {
     assert.equal(s.label, "已同步");
   }
 }
+
+function retainedView(h) {
+  const view = {
+    containerEl: h.doc.body,
+    opening: new Set([1]),
+    protects(path) {
+      return (
+        this.opening.size > 0 ||
+        (!!this.active && this.p.path(this.active.d) === path)
+      );
+    },
+  };
+  h.leaves["daily-folio"] = [{ view }];
+  return view;
+}
+async function manual(h) {
+  h.sync.trigger("manual");
+  await h.sync.running;
+}
+for (const mobile of [false, true])
+  for (const n of [2022, 2023, 3232])
+    test(
+      "retained editor " + (mobile ? "mobile " : "desktop ") + n,
+      async (t) => {
+        const diskFiles = Object.fromEntries(
+          Array.from({ length: n }, (_, i) => [
+            i + (i % 10 ? ".md" : ".jpg"),
+            "text",
+          ]),
+        );
+        const h = await boot({
+          diskFiles,
+          baseFiles: {},
+          remoteFiles: {},
+          mobile,
+        });
+        t.after(h.cleanup);
+        const old = retainedView(h);
+        h.sync.ui.confirm = async () => "merge";
+        await manual(h);
+        assert.match(h.sync.label, /旧版拾日正在加载/);
+        assert.equal(h.sync.waiting.size, 0);
+        assert.equal(h.cloud.size, 0);
+        assert.equal(h.sync.state.base.size, 0);
+        old.p = {
+          path: (d) => d + ".md",
+          writing: new Set(["3.md"]),
+          sync: {
+            edits: {
+              generation: new Map([
+                ["1.md", 1],
+                ["6.md", 2],
+              ]),
+            },
+            failedDrafts: new Map([["k", { path: "4.md" }]]),
+          },
+        };
+        old.active = { d: "2" };
+        h.kv.set("daily-folio-draft-keys:5.md", ["draft"]);
+        h.kv.set("draft", { text: "draft" });
+        await manual(h);
+        assert.deepEqual([...h.sync.waiting.keys()].sort(), [
+          "1.md",
+          "2.md",
+          "3.md",
+          "4.md",
+          "5.md",
+          "6.md",
+        ]);
+        assert.deepEqual([...old.opening], [1]);
+        assert.equal(h.cloud.size, n - 6);
+        assert.equal(h.cloud.get("7.md"), "text");
+        assert.equal(h.cloud.get("0.jpg"), "text");
+        old.opening.clear();
+        await manual(h);
+        assert.deepEqual([...h.sync.waiting.keys()].sort(), [
+          "2.md",
+          "3.md",
+          "4.md",
+          "5.md",
+        ]);
+        assert.equal(h.cloud.size, n - 4);
+        old.active = undefined;
+        old.p.writing.clear();
+        old.p.sync.failedDrafts.clear();
+        h.kv.delete("draft");
+        await manual(h);
+        assert.equal(h.cloud.size, n);
+        assert.equal(h.sync.label, "已同步");
+      },
+    );
+
+async function restartPending(h) {
+  const s = h.sync;
+  const store = s.store;
+  s.unload();
+  await store.close();
+  const next = (h.pl.sync = new h.SyncController(h.pl));
+  next.start();
+  await h.wait(() => next.ready);
+  assert.equal(next.label, "待审查");
+  assert(!next.busy);
+  return next;
+}
+for (const mobile of [false, true])
+  for (const folio of [false, true])
+    for (const size of [1, 3232])
+      test(
+        [
+          "cancel review",
+          mobile ? "mobile" : "desktop",
+          folio ? "folio" : "markdown",
+          size,
+        ].join(" "),
+        async (t) => {
+          const diskFiles = Object.fromEntries(
+            Array.from({ length: size }, (_, i) => [i + ".md", "local"]),
+          );
+          const baseFiles = size === 1 ? { "0.md": "old" } : {};
+          const h = await boot({
+            mobile,
+            diskFiles,
+            baseFiles,
+            remoteFiles: baseFiles,
+          });
+          t.after(h.cleanup);
+          const s = h.sync;
+          s.ui.confirm = async () => "merge";
+          if (folio) {
+            const view = retainedView(h);
+            view.p = {
+              sync: {
+                edits: {
+                  generation: new Map(
+                    Object.keys(diskFiles).map((p, i) => [p, i + 1]),
+                  ),
+                },
+              },
+            };
+          } else h.leaves.markdown = [{ view: { file: { path: "0.md" } } }];
+          if (size > 1 && !folio)
+            for (const p of Object.keys(diskFiles))
+              s.failedDrafts.set(p, { path: p });
+          await manual(h);
+          assert.equal(s.waiting.size, size);
+          h.leaves.markdown = [];
+          h.leaves["daily-folio"] = [];
+          s.failedDrafts.clear();
+          if (size === 1) {
+            h.modify("0.md", "old");
+            h.cloud.delete("0.md");
+          } else {
+            for (const [p, text] of h.disk) h.cloud.set(p, text);
+            h.cloud.set("0.md", "remote");
+          }
+          s.ui.reviewRisks = async () => {
+            throw new h.Paused("取消");
+          };
+          const base = new Map(s.state.base);
+          await manual(h);
+          assert.deepEqual(s.state.base, base);
+          assert.deepEqual((await s.store.load()).base, base);
+          assert.equal(s.waiting.size, 0);
+          assert.deepEqual(
+            s.risks.map((r) => r.path),
+            ["0.md"],
+          );
+          assert.match(s.pendingSummary, /待同步 1 项$/);
+          assert.equal(s.label, "待审查");
+          s.ui.panel();
+          assert(!h.doc.body.textContent.includes("文件已打开或有草稿"));
+          s.ui.dialog.close();
+          const next = await restartPending(h);
+          t.after(() => next.unload());
+          assert.deepEqual(
+            next.risks.map((r) => r.path),
+            ["0.md"],
+          );
+          assert.match(next.pendingSummary, /待同步 1 项$/);
+          assert.deepEqual(next.state.base, base);
+        },
+      );
+
+test("incomplete scan retains previous holds; cancelled review keeps live edits and newly queued events", async (t) => {
+  const h = await boot({
+    diskFiles: { "a.md": "old", "b.md": "new" },
+    baseFiles: { "a.md": "old", "b.md": "old" },
+    remoteFiles: { "a.md": "old", "b.md": "old" },
+  });
+  t.after(h.cleanup);
+  h.leaves.markdown = [{ view: { file: { path: "b.md" } } }];
+  await manual(h);
+  const snapshot = h.remote.snapshot;
+  h.remote.snapshot = async () => {
+    throw Error("offline");
+  };
+  await manual(h);
+  assert(h.sync.waiting.has("b.md"));
+  h.remote.snapshot = snapshot;
+  h.cloud.delete("a.md");
+  h.sync.ui.reviewRisks = async () => {
+    h.modify("c.md", "late");
+    throw new h.Paused("取消");
+  };
+  await manual(h);
+  assert(h.sync.waiting.has("b.md"));
+  assert(h.sync.changed.has("c.md"));
+  assert.match(h.sync.pendingSummary, /待同步 3 项$/);
+  const next = await restartPending(h);
+  t.after(() => next.unload());
+  assert(next.changed.has("c.md"));
+  assert(next.changed.has("b.md"));
+  assert.match(next.pendingSummary, /待同步 3 项$/);
+});
+
+test("cancel bulk confirmation refreshes holds and preserves differences before risk review", async (t) => {
+  const files = Object.fromEntries(
+    Array.from({ length: 101 }, (_, i) => [i + ".md", "x"]),
+  );
+  const h = await boot({ diskFiles: files, remoteFiles: {}, baseFiles: {} });
+  t.after(h.cleanup);
+  h.sync.waiting.set("obsolete.md", "文件已打开或有草稿");
+  h.sync.ui.confirm = async () => {
+    h.leaves.markdown = [{ view: { file: { path: "1.md" } } }];
+    throw new h.Paused("取消");
+  };
+  await manual(h);
+  assert.deepEqual([...h.sync.waiting.keys()], ["1.md"]);
+  assert.equal(h.cloud.size, 0);
+  assert.equal(h.state.base.size, 0);
+  assert.match(h.sync.pendingSummary, /待同步 101 项$/);
+  const next = await restartPending(h);
+  t.after(() => next.unload());
+  assert.match(next.pendingSummary, /待同步 101 项$/);
+});

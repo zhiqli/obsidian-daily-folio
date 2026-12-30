@@ -11576,6 +11576,9 @@ function openSourcePreview(plugin, detect, onApply) {
   return modal;
 }
 
+// src/main.ts
+init_model();
+
 // src/sync/controller.ts
 var import_obsidian13 = require("obsidian");
 
@@ -12759,6 +12762,7 @@ async function synchronize(run) {
     run.progress(0, 0, 0, 0);
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
+  run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
   let choice = "merge";
   if (run.reviewPending || plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
     let changed = false;
@@ -12777,6 +12781,7 @@ async function synchronize(run) {
       if (!next) throw Error("\u65E0\u6CD5\u91CD\u65B0\u6838\u5BF9\u540C\u6B65\u8303\u56F4");
       const same = matches(plan, next);
       plan = next;
+      run.scanned?.(plan.paths, plan.report.equal, plan.stamps);
       if (same) break;
       changed = true;
     }
@@ -13878,11 +13883,13 @@ var SyncUI = class {
       );
       this.updateManual(manual);
       paths.empty();
+      const reviewPaths = new Set(s.risks.map((r) => r.path));
       for (const [p, reason] of s.waiting)
-        paths.createEl("small", { text: p + " \xB7 " + reason });
+        if (!reviewPaths.has(p))
+          paths.createEl("small", { text: p + " \xB7 " + reason });
       for (const r of s.risks)
         paths.createEl("small", {
-          text: r.path + " \xB7 " + r.reason + " \xB7 \u5F85\u5BA1\u67E5" + (r.manualOnly ? "\u3002\u5DF2\u963B\u6B62\u672C\u5730\u5199\u5220\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9\uFF0C\u624B\u52A8\u5904\u7406\u540E\u91CD\u65B0\u540C\u6B65\u3002" : "")
+          text: r.path + " \xB7 " + r.reason + (s.waiting.has(r.path) ? " \xB7 " + s.waiting.get(r.path) : "") + " \xB7 \u5F85\u5BA1\u67E5" + (r.manualOnly ? "\u3002\u5DF2\u963B\u6B62\u672C\u5730\u5199\u5220\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9\uFF0C\u624B\u52A8\u5904\u7406\u540E\u91CD\u65B0\u540C\u6B65\u3002" : "")
         });
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -14164,7 +14171,14 @@ var SyncController = class {
     };
   }
   get pendingSummary() {
-    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (this.waiting.size ? this.waiting.size + (this.changed.size || this.busy || this.awaitingUser ? " \u9879\u4EE5\u4E0A" : " \u9879") : this.label === "\u5DF2\u540C\u6B65" && !this.changed.size ? "0 \u9879" : "\u6570\u91CF\u672A\u77E5");
+    const paths = /* @__PURE__ */ new Set([
+      ...this.waiting.keys(),
+      ...this.state.conflicts.keys(),
+      ...this.changed
+    ]);
+    paths.delete("*");
+    for (const risk of this.risks) paths.add(risk.path);
+    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (paths.size ? paths.size + (this.changed.has("*") || this.busy ? " \u9879\u4EE5\u4E0A" : " \u9879") : this.label === "\u5DF2\u540C\u6B65" && !this.changed.size ? "0 \u9879" : "\u6570\u91CF\u672A\u77E5");
   }
   backups() {
     if (!this.store) throw Error("\u672C\u673A\u8BB0\u5F55\u5C1A\u672A\u5C31\u7EEA");
@@ -14672,11 +14686,13 @@ var SyncController = class {
         this.screen.start(this.app.workspace.containerEl.ownerDocument);
     };
     const before = state.conflicts.size;
+    let recover;
     const dirty = this.changed;
     this.changed = /* @__PURE__ */ new Set();
     if (dirty.has("*")) state.stamps.clear();
     else for (const p of dirty) state.stamps.delete(p);
     try {
+      this.plugin.checkLegacyEditors?.();
       keepAwake();
       if (this.storageFailed) this.edits.flush();
       const protection = this.edits.begin(
@@ -14694,9 +14710,12 @@ var SyncController = class {
       );
       protection.pending = (risks) => {
         check();
-        this.risks = risks;
+        this.risks = [
+          ...risks,
+          ...this.risks.filter((r) => protection.waiting.has(r.path))
+        ];
         this.pending(true);
-        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, risks);
+        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       };
       const resolved = /* @__PURE__ */ new Set();
       const settled = /* @__PURE__ */ new Set();
@@ -14714,6 +14733,26 @@ var SyncController = class {
         protection,
         resolved,
         settled,
+        scanned: (paths, equal, stamps) => {
+          recover = () => {
+            const waiting = /* @__PURE__ */ new Map();
+            const differences = new Set(paths);
+            for (const p of paths) {
+              const reason = protection.blocked(p, stamps.get(p));
+              if (reason) waiting.set(p, reason);
+            }
+            for (const p of equal)
+              if (protection.open(p)) waiting.set(p, "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F");
+            for (const p of differences) this.changed.add(p);
+            for (const p of waiting.keys()) this.changed.add(p);
+            this.waiting = waiting;
+            this.risks = this.risks.filter((r) => differences.has(r.path));
+            this.app.saveLocalStorage(
+              "daily-folio-risks-" + c.binding,
+              this.risks
+            );
+          };
+        },
         reviewPending: this.awaitingUser,
         quick: why === "focus" && !dirty.size && !this.waiting.size,
         local,
@@ -14789,9 +14828,16 @@ var SyncController = class {
       this.failuresShown.clear();
       if (state.conflicts.size > before)
         new import_obsidian13.Notice(state.conflicts.size + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406\uFF0C\u8BF7\u67E5\u770B\u540C\u6B65\u72B6\u6001");
-    } catch (error) {
+    } catch (failure) {
+      let error = failure;
       if (id !== this.session) return;
-      for (const p of dirty) this.changed.add(p);
+      try {
+        if (recover) recover();
+        else for (const p of dirty) this.changed.add(p);
+      } catch (recoveryError) {
+        for (const p of dirty) this.changed.add(p);
+        error = recoveryError;
+      }
       if (error instanceof Paused) {
         this.status = error.message;
         return;
@@ -14819,6 +14865,28 @@ var SyncController = class {
 };
 
 // src/main.ts
+function legacyTargets(view) {
+  if (view.active && !view.p?.path && (view.opening?.size || typeof view.protects !== "function"))
+    throw new Paused("\u65E0\u6CD5\u786E\u8BA4\u65E7\u7248\u62FE\u65E5\u7684\u7F16\u8F91\u8DEF\u5F84\uFF0C\u8BF7\u5148\u4FDD\u5B58\u5E76\u5173\u95ED\u65E7\u7F16\u8F91\u5668");
+  if (view.opening instanceof Set && view.opening.size) {
+    const candidates = view.p?.sync?.edits?.generation;
+    if (!candidates?.size)
+      throw new Paused(
+        "\u65E7\u7248\u62FE\u65E5\u6B63\u5728\u52A0\u8F7D\uFF0C\u65E0\u6CD5\u786E\u8BA4\u7B14\u8BB0\u8DEF\u5F84\uFF0C\u8BF7\u7B49\u52A0\u8F7D\u7ED3\u675F\u540E\u91CD\u65B0\u540C\u6B65"
+      );
+    return candidates;
+  }
+}
+function retainedProtection(view, path) {
+  const owner = view.p;
+  if (owner?.writing?.has(path)) return true;
+  for (const draft of owner?.sync?.failedDrafts?.values() ?? [])
+    if (draft.path === path) return true;
+  if (view.active && owner?.path?.(view.active.d) === path) return true;
+  const targets = legacyTargets(view);
+  if (targets) return targets.has(path);
+  return typeof view.protects === "function" && view.protects(path);
+}
 var defaults3 = {
   city: null,
   autoWeather: true,
@@ -14878,6 +14946,10 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     }
     return value.text;
   }
+  checkLegacyEditors() {
+    for (const { view } of this.app.workspace.getLeavesOfType(TYPE))
+      if (!(view instanceof Folio)) legacyTargets(view);
+  }
   protectedEditor(path) {
     if (this.writing.has(path)) return true;
     for (const draft of this.sync.failedDrafts.values())
@@ -14890,7 +14962,7 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     }
     for (const leaf of w.getLeavesOfType(TYPE)) {
       const view = leaf.view;
-      if (typeof view.protects === "function" && view.protects(path))
+      if (view instanceof Folio ? view.protects(path) : retainedProtection(view, path))
         return true;
     }
     const load = (key) => this.app.loadLocalStorage(key);

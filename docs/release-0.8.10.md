@@ -1,10 +1,10 @@
 # Daily Folio 0.8.10 · 最终本地候选版
 
-令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。
+令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。热重载后，旧版拾日加载中的笔记只有数字请求编号。加载结束前，旧会话编辑记录中的其他笔记也可能暂缓同步。无法确认路径时，同步会暂停，请等加载结束后重试。完整扫描后取消审查，待同步数量按路径去重，保留未决风险和扫描期间的新改动。
 
 [安装与恢复 / Installation and recovery](install-0.8.10.md)
 
-最终候选包：`daily-folio-0.8.10.zip`（manifest 版本 0.8.10，`isDesktopOnly: false`，桌面和移动端通用），随附校验文件 `daily-folio-0.8.10.zip.sha256`。请在 `dist/` 顶层取包并用 `shasum -a 256 -c daily-folio-0.8.10.zip.sha256`（或计算 SHA-256 与随附文件比对）验证；`dist/not-for-delivery/` 下为旧阻断候选或仅桌面构建，不交付、不用于验收。
+本轮通用候选包为 `daily-folio-0.8.10-<提交短号>.zip`，桌面和移动端通用。请使用本轮交付目录中对应的同名 `.sha256` 校验文件，命令中的 `<提交短号>` 替换成实际短号。
 
 - 自动同步在最近修改后双向等待五分钟，定时、聚焦、恢复联网和启动触发的自动检查保持该冷却。手动同步（「立即同步」、同步状态里的手动入口、命令面板和重新连接）忽略五分钟冷却，立即同步所有可安全处理的本地改动和待应用远端变更；成功后清理已完成文件的冷却记录，避免残留计时误判。打开、编辑中、未保存、输入法组词和已索引草稿仍受保护，手动同步遇到时跳过并在状态和等待列表中显示原因，不推进其基线，不误报已同步。无法安全隔离的文件不会为了“全同步”被覆盖。
 - 正在编辑、保存和可识别的草稿优先。待同步文件保留原基线，其他可安全处理的文件继续。无法确定编辑目标、覆盖范围仍有保护项或操作中版本变化时，可能暂停整轮。批量差异超过 100 或涉及删除超过 10 时仍先审查。
@@ -15,9 +15,9 @@
 
 ## English
 
-After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected.
+After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.
 
-Final candidate package: `daily-folio-0.8.10.zip` (manifest version 0.8.10, `isDesktopOnly: false`, desktop and mobile), with sidecar `daily-folio-0.8.10.zip.sha256`. Take the package from the top level of `dist/` and verify it with `shasum -a 256 -c daily-folio-0.8.10.zip.sha256` (or compare a computed SHA-256 hash with the sidecar). Everything under `dist/not-for-delivery/` is an old blocked candidate or desktop-only build and is not delivered or valid for acceptance.
+Use the desktop and mobile candidate `daily-folio-0.8.10-<commit>.zip` and its matching `.sha256` file from the same delivery directory. Substitute the short commit ID for `<commit>` in the commands.
 
 - Automatic sync waits five minutes after the last local change in both directions; timer, focus, reconnect and startup checks keep that hold. Manual sync (立即同步, the sync status manual action, the command palette and reconnect) ignores the five-minute cooldown and immediately syncs every safely processable local change and pending remote change. Completed cooldown records are cleared after a successful manual run so stale timers do not misclassify files. Open notes, active editors, unsaved text, IME composition and indexed drafts remain protected; manual runs skip them with the reason shown in status and the waiting list, keep their baseline and never report a false sync. Files that cannot be safely isolated are not overwritten for the sake of syncing everything.
 - Editing, saving and recognized drafts take priority. Deferred files keep their baseline. Unrelated work can continue unless targeting or review is unsafe. The existing review thresholds remain more than 100 changed paths or more than 10 deletions.

@@ -101,7 +101,7 @@ Saved entries are ordinary vault files and sync through your existing setup. Dai
 
 ### Optional GitHub sync
 
-After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected.
+After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.
 
 **Writing protection in 0.8.10** New connections start in manual mode. Previously confirmed connections retain their automatic setting. Open the journal cloud icon and select 暂停自动同步 to pause or 开启自动同步 to enable. Local saves continue. 立即同步 runs once without changing that preference. Pausing cannot undo writes already dispatched. If text appears to be missing, copy visible text outside the vault and pause each device. See [installation and recovery](docs/install-0.8.10.md) and [candidate notes](docs/release-0.8.10.md).
 

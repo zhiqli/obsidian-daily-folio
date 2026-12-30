@@ -65,16 +65,20 @@ export class SyncController {
   risks: Risk[] = [];
   private storageFailed = false;
   get pendingSummary() {
+    const paths = new Set([
+      ...this.waiting.keys(),
+      ...this.state.conflicts.keys(),
+      ...this.changed,
+    ]);
+    paths.delete("*");
+    for (const risk of this.risks) paths.add(risk.path);
     return (
       (this.c.automatic && !this.policy.manual
         ? "自动同步已开启"
         : "自动同步已暂停") +
       " · 本地保存继续 · 待同步 " +
-      (this.waiting.size
-        ? this.waiting.size +
-          (this.changed.size || this.busy || this.awaitingUser
-            ? " 项以上"
-            : " 项")
+      (paths.size
+        ? paths.size + (this.changed.has("*") || this.busy ? " 项以上" : " 项")
         : this.label === "已同步" && !this.changed.size
           ? "0 项"
           : "数量未知")
@@ -674,11 +678,15 @@ export class SyncController {
     };
 
     const before = state.conflicts.size;
+    // Install a recovery snapshot only after a complete scan. No checkpoint
+    // or baseline is acknowledged when review or a later operation aborts.
+    let recover: (() => void) | undefined;
     const dirty = this.changed;
     this.changed = new Set();
     if (dirty.has("*")) state.stamps.clear();
     else for (const p of dirty) state.stamps.delete(p);
     try {
+      this.plugin.checkLegacyEditors?.();
       keepAwake();
       if (this.storageFailed) this.edits.flush();
       const protection = this.edits.begin(
@@ -696,9 +704,12 @@ export class SyncController {
       );
       protection.pending = (risks) => {
         check();
-        this.risks = risks;
+        this.risks = [
+          ...risks,
+          ...this.risks.filter((r) => protection.waiting.has(r.path)),
+        ];
         this.pending(true);
-        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, risks);
+        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       };
       const resolved = new Set<string>();
       const settled = new Set<string>();
@@ -716,6 +727,26 @@ export class SyncController {
         protection,
         resolved,
         settled,
+        scanned: (paths, equal, stamps) => {
+          recover = () => {
+            const waiting = new Map<string, string>();
+            const differences = new Set(paths);
+            for (const p of paths) {
+              const reason = protection.blocked(p, stamps.get(p));
+              if (reason) waiting.set(p, reason);
+            }
+            for (const p of equal)
+              if (protection.open(p)) waiting.set(p, "文件已打开或有草稿");
+            for (const p of differences) this.changed.add(p);
+            for (const p of waiting.keys()) this.changed.add(p);
+            this.waiting = waiting;
+            this.risks = this.risks.filter((r) => differences.has(r.path));
+            this.app.saveLocalStorage(
+              "daily-folio-risks-" + c.binding,
+              this.risks,
+            );
+          };
+        },
         reviewPending: this.awaitingUser,
         quick: why === "focus" && !dirty.size && !this.waiting.size,
         local,
@@ -822,9 +853,16 @@ export class SyncController {
       this.failuresShown.clear();
       if (state.conflicts.size > before)
         new Notice(state.conflicts.size + " 个文件需要处理，请查看同步状态");
-    } catch (error) {
+    } catch (failure) {
+      let error = failure;
       if (id !== this.session) return;
-      for (const p of dirty) this.changed.add(p);
+      try {
+        if (recover) recover();
+        else for (const p of dirty) this.changed.add(p);
+      } catch (recoveryError) {
+        for (const p of dirty) this.changed.add(p);
+        error = recoveryError;
+      }
       if (error instanceof Paused) {
         this.status = error.message;
         return;

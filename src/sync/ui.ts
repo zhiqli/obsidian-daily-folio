@@ -812,14 +812,17 @@ export class SyncUI {
       );
       this.updateManual(manual);
       paths.empty();
+      const reviewPaths = new Set(s.risks.map((r) => r.path));
       for (const [p, reason] of s.waiting)
-        paths.createEl("small", { text: p + " · " + reason });
+        if (!reviewPaths.has(p))
+          paths.createEl("small", { text: p + " · " + reason });
       for (const r of s.risks)
         paths.createEl("small", {
           text:
             r.path +
             " · " +
             r.reason +
+            (s.waiting.has(r.path) ? " · " + s.waiting.get(r.path) : "") +
             " · 待审查" +
             (r.manualOnly
               ? "。已阻止本地写删，请从本机备份导出核对，手动处理后重新同步。"
@@ -983,9 +986,7 @@ export class SyncUI {
           armed = true;
           for (const select of options.values()) select.disabled = true;
           confirm.setText(
-            onlyLocal
-              ? "确认保留本地版本"
-              : "确认执行所选覆盖与删除",
+            onlyLocal ? "确认保留本地版本" : "确认执行所选覆盖与删除",
           );
           return;
         }

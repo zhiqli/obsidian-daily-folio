@@ -1,13 +1,13 @@
 # 拾日 0.8.10 最终候选版安装与恢复
 
-令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。
+令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。热重载后，旧版拾日加载中的笔记只有数字请求编号。加载结束前，旧会话编辑记录中的其他笔记也可能暂缓同步。无法确认路径时，同步会暂停，请等加载结束后重试。完整扫描后取消审查，待同步数量按路径去重，保留未决风险和扫描期间的新改动。
 
-最终候选包文件名：`daily-folio-0.8.10.zip`（manifest 版本 0.8.10，`isDesktopOnly: false`，包含桌面与移动端）。同目录随附 `daily-folio-0.8.10.zip.sha256`。交付目录 `dist/` 顶层仅保留此最终候选包与其校验文件；`dist/not-for-delivery/` 下是旧阻断候选或仅桌面构建，不用于本次验收，请勿取用。
+本轮通用候选包为 `daily-folio-0.8.10-<提交短号>.zip`，桌面和移动端通用。请使用本轮交付目录中对应的同名 `.sha256` 校验文件，命令中的 `<提交短号>` 替换成实际短号。
 
 在 Obsidian 1.8.7 或更新版本的独立临时库测试。只用样例文件，不填真实凭据，不连接真实仓库。
 
 1. 在所有设备复制尚未落盘的文字到库外。旧版如在同步，点云图标 →「取消本次同步」，再到「设置 → Daily Folio → 启用 GitHub 同步」关闭。先备份测试库和旧插件目录。
-2. 校验 `daily-folio-0.8.10.zip` 的 SHA-256：在压缩包同目录运行 `shasum -a 256 -c daily-folio-0.8.10.zip.sha256`（macOS/Linux），或运行 `shasum -a 256 daily-folio-0.8.10.zip`（macOS/Linux）或 `certutil -hashfile daily-folio-0.8.10.zip SHA256`（Windows），再与随附 `.sha256` 中的值比对。校验通过后再解压，将单层 `daily-folio` 放到临时库的 `.obsidian/plugins/`。自定义配置目录按实际替换。目录内应只有 `main.js`、`styles.css`、`manifest.json`。
+2. 校验 `daily-folio-0.8.10-<提交短号>.zip` 的 SHA-256：在压缩包同目录运行 `shasum -a 256 -c daily-folio-0.8.10-<提交短号>.zip.sha256`（macOS/Linux），或运行 `shasum -a 256 daily-folio-0.8.10-<提交短号>.zip`（macOS/Linux）或 `certutil -hashfile daily-folio-0.8.10-<提交短号>.zip SHA256`（Windows），再与随附 `.sha256` 中的值比对。校验通过后再解压，将单层 `daily-folio` 放到临时库的 `.obsidian/plugins/`。自定义配置目录按实际替换。目录内应只有 `main.js`、`styles.css`、`manifest.json`。
 3. 重启临时库，确认「第三方插件」中版本为 0.8.10。新装自动同步关闭。已有连接请先确认云图标内显示的开关状态。点击「暂停自动同步」会保留本地写作和保存能力。各设备分别设置，正在执行的系统操作可能已经写入。
 4. 自动同步会等待最近修改满 5 分钟；手动点「立即同步」会忽略冷却，立即同步所有可安全处理的本地改动和待应用远端变更，并清理已完成文件的冷却记录。仍在编辑、未保存、输入法组词或有已索引草稿的文件会跳过，并在同步状态和等待列表中显示原因，不会推进基线或显示为已同步。请先保存并关闭编辑器，或导出草稿后再试。
 5. 若出现「尚未保存，请先复制或导出」，保持编辑器打开，复制正文或点下载图标「导出草稿」保存到库外。存储失败时内存副本可能随关闭应用丢失。原生 Markdown 编辑器的未保存文字需直接复制。
@@ -25,14 +25,14 @@
 
 ## English
 
-After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected.
+After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.
 
-Final candidate package: `daily-folio-0.8.10.zip` (manifest version 0.8.10, `isDesktopOnly: false`, for desktop and mobile). Its sidecar checksum is `daily-folio-0.8.10.zip.sha256`. Only this package and its checksum are delivered at the top level of `dist/`; `dist/not-for-delivery/` contains old blocked candidates or desktop-only builds and must not be used for this acceptance.
+Use the desktop and mobile candidate `daily-folio-0.8.10-<commit>.zip` and its matching `.sha256` file from the same delivery directory. Substitute the short commit ID for `<commit>` in the commands.
 
 Use a disposable vault with Obsidian 1.8.7 or later, sample notes and no live credentials or remote.
 
 1. Copy pending text outside the vault, cancel any current run and disable GitHub sync on every device before replacing the old plugin. Back up the vault and plugin directory.
-2. Verify the SHA-256 of `daily-folio-0.8.10.zip`: run `shasum -a 256 -c daily-folio-0.8.10.zip.sha256` (macOS/Linux), or compute `shasum -a 256 daily-folio-0.8.10.zip` / `certutil -hashfile daily-folio-0.8.10.zip SHA256` (Windows) and compare it with the sidecar `.sha256` file. Only after verification, extract one `daily-folio` directory containing only `main.js`, `styles.css` and `manifest.json` into the test vault’s `.obsidian/plugins/` or equivalent configuration directory. Restart and check version 0.8.10. Review the automatic setting on each device.
+2. Verify the SHA-256 of `daily-folio-0.8.10-<commit>.zip`: run `shasum -a 256 -c daily-folio-0.8.10-<commit>.zip.sha256` (macOS/Linux), or compute `shasum -a 256 daily-folio-0.8.10-<commit>.zip` / `certutil -hashfile daily-folio-0.8.10-<commit>.zip SHA256` (Windows) and compare it with the sidecar `.sha256` file. Only after verification, extract one `daily-folio` directory containing only `main.js`, `styles.css` and `manifest.json` into the test vault’s `.obsidian/plugins/` or equivalent configuration directory. Restart and check version 0.8.10. Review the automatic setting on each device.
 3. Automatic sync waits five minutes after the last local change in both directions. Manual 立即同步 ignores that cooldown and immediately syncs all safely processable local changes and pending remote changes, then clears completed cooldown records. Files that are open, still editing, unsaved, composing with an IME or backed by an indexed draft are skipped with the reason shown in sync status and the waiting list; their baseline does not advance and they are never reported as synced. Save and close the editor or export drafts first.
 4. If draft storage fails, keep the editor open. Copy the text or use the download icon to export the draft outside the vault. In-memory text may disappear on exit. Copy unsaved native Markdown text directly.
 5. Open 同步状态 → 本机备份, filter by path, expand an entry and choose 预览和导出. Download outside the vault and compare the copy before merging manually. A deletion record documents absence. If mobile downloads are unavailable, copy the preview text. Export before changing exclusions or connections. Unrecognized legacy drafts are not included in local backups.
