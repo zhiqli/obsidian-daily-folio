@@ -11,6 +11,26 @@ import {
   type State,
 } from "./model";
 
+export type Backup = {
+  path: string;
+  time: number;
+  source: string;
+  version: string;
+  resolved?: number;
+  key: string;
+};
+function describe(key: string): Backup {
+  if (key.startsWith("087:"))
+    return { ...(JSON.parse(key.slice(4)) as Backup), key };
+  const end = key.lastIndexOf("@");
+  return {
+    path: key.slice(0, end),
+    time: 0,
+    source: "旧版",
+    version: key.slice(end + 1),
+    key,
+  };
+}
 // Structured cloning keeps binary backups and the sync index out of the vault.
 export class DeviceStore {
   private db: Promise<IDBDatabase>;
@@ -47,8 +67,78 @@ export class DeviceStore {
   save(state: State) {
     return this.put("state", "current", state);
   }
-  async backup(path: string, bytes: Bytes) {
-    await this.put("backup", path + "@" + (await blobId(bytes)), bytes);
+  async listBackups() {
+    const db = await this.db;
+    return new Promise<Backup[]>((resolve, reject) => {
+      const req = db.transaction("backup").objectStore("backup").getAllKeys();
+      req.onerror = () => reject(req.error ?? Error("备份读取失败"));
+      req.onsuccess = () =>
+        resolve(
+          req.result
+            .map((k) => describe(k as string))
+            .sort((a, b) => b.time - a.time),
+        );
+    });
+  }
+  async restore(key: string) {
+    const db = await this.db;
+    const bytes = await new Promise<Bytes>((resolve, reject) => {
+      const req = db.transaction("backup").objectStore("backup").get(key);
+      req.onerror = () => reject(req.error ?? Error("备份读取失败"));
+      req.onsuccess = () => resolve(req.result as Bytes);
+    });
+    if (!bytes || (await blobId(bytes)) !== describe(key).version)
+      throw Error("备份校验失败，已停止");
+    return bytes;
+  }
+  async backup(path: string, bytes: Bytes, source = "本地") {
+    const version = await blobId(bytes);
+    const key =
+      "087:" +
+      JSON.stringify({
+        path,
+        time: Date.now(),
+        source,
+        version,
+        id: crypto.randomUUID(),
+      });
+    await this.put("backup", key, bytes);
+    const saved = await this.restore(key);
+    if (saved.length !== bytes.length || saved.some((x, i) => x !== bytes[i]))
+      throw Error("备份读回不一致，已停止");
+  }
+  // Only acknowledge records for paths proven equal or completed this run.
+  async settle(paths: Set<string>) {
+    const now = Date.now(),
+      db = await this.db;
+    const rows = await this.listBackups();
+    let removed = 0;
+    for (const row of rows) {
+      if (!row.time || now < row.time) continue;
+      const expired = row.resolved && now - row.resolved > 30 * 86400000;
+      if (!expired && (row.resolved || !paths.has(row.path))) continue;
+      const bytes = expired ? null : await this.restore(row.key);
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("backup", "readwrite"),
+          store = tx.objectStore("backup");
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? Error("备份更新失败"));
+        if (bytes)
+          store.put(
+            bytes,
+            "087:" +
+              JSON.stringify({
+                ...row,
+                key: undefined,
+                resolved: now,
+                id: crypto.randomUUID(),
+              }),
+          );
+        store.delete(row.key);
+      });
+      if (expired) removed++;
+    }
+    return removed;
   }
   async close() {
     (await this.db).close();
@@ -116,6 +206,7 @@ export function localVault(
   store: DeviceStore,
   check: () => void,
   safe: (path: string) => Promise<void>,
+  guard?: (path: string) => void,
 ): Local {
   const v = app.vault,
     adapter = v.adapter;
@@ -123,7 +214,13 @@ export function localVault(
   return {
     read,
     list,
-    backup: (p, b) => store.backup(p, b),
+    async stamp(path) {
+      const stat = await adapter.stat(path);
+      if (!stat) return;
+      if (stat.type !== "file") throw Error("路径已变化 · " + path);
+      return stat.mtime + ":" + stat.size;
+    },
+    backup: (p, b, source) => store.backup(p, b, source),
     async replace(path, expected, next) {
       const old = await read(path);
       if ((old ? await blobId(old) : null) !== expected)
@@ -142,6 +239,7 @@ export function localVault(
         }
       }
       check();
+      guard?.(path);
       const file = v.getFileByPath(path);
       if (!next) {
         if (file) await app.fileManager.trashFile(file);
@@ -155,14 +253,18 @@ export function localVault(
           if (!(await adapter.exists(parent))) await adapter.mkdir(parent);
         }
         check();
+        guard?.(path);
         await v.createBinary(path, next.buffer);
-      } else if (file && path.toLowerCase().endsWith(".md")) {
+      } else if (path.toLowerCase().endsWith(".md")) {
         const before = decode(old);
-        await v.process(file, (text) => {
+        const update = (text: string) => {
           check();
+          guard?.(path);
           if (text !== before) throw Error("本地原文已变化");
           return decode(next);
-        });
+        };
+        if (file) await v.process(file, update);
+        else await adapter.process(path, update);
       } else if (file) await v.modifyBinary(file, next.buffer);
       else await adapter.writeBinary(path, next.buffer);
     },

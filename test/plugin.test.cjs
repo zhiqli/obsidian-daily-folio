@@ -1069,6 +1069,147 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   await new Promise((r) => setTimeout(r, 10));
   const area = c.querySelector("textarea");
   assert.equal(area.value, "new");
+  async function matrix(area, path, phone, native) {
+    const original = p.sync,
+      workspace = p.app.workspace,
+      adapter = vault.adapter;
+    const sync = (p.sync = new original.constructor(p));
+    const before = files.get(path),
+      initial = area.value;
+    const hash = (text) =>
+      require("node:crypto")
+        .createHash("sha1")
+        .update("blob " + Buffer.byteLength(text) + "\0" + text)
+        .digest("hex");
+    const editor = native ? window.document.body.createEl("textarea") : area;
+    editor.value = initial;
+    const view = {
+      file: new TFile(path),
+      editor: { getValue: () => editor.value },
+    };
+    v.containerEl = c;
+    p.app.workspace = {
+      ...workspace,
+      containerEl: c,
+      getLeavesOfType: (type) =>
+        type === "markdown" && native
+          ? [{ view: { file: new TFile("other.md") } }, { view }]
+          : type === "daily-folio"
+            ? [{ view: v }]
+            : [],
+    };
+    fake.Platform.isMobile = phone;
+    const names = ["桌面", "移动"],
+      mark = names[+phone] + (native ? "原生" : "拾日");
+    const backups = [];
+    sync.store = {
+      save: async () => {},
+      settle: async () => 0,
+      backup: async (...args) => backups.push(args),
+    };
+    Object.assign(sync.c, {
+      enabled: true,
+      confirmed: true,
+      automatic: true,
+      mobileData: true,
+      binding: "sample",
+    });
+    sync.state.initialized = true;
+    sync.state.base.set(path, hash(before));
+    sync.ready = true;
+    vault.adapter = {
+      ...adapter,
+      exists: async (x) => x === path,
+      list: async () => ({ files: [path], folders: [] }),
+      stat: async () => ({ type: "file", mtime: 1, size: before.length }),
+      readBinary: async () => new TextEncoder().encode(files.get(path)).buffer,
+    };
+    let remote = before,
+      calls = 0;
+    sync.connection = async () => ({
+      safe: async () => {},
+      remote: {
+        snapshot: async () => {
+          calls++;
+          return {
+            head: "mock-" + calls,
+            files:
+              remote === null ? new Map() : new Map([[path, hash(remote)]]),
+          };
+        },
+        read: async () => {
+          throw Error("protected download");
+        },
+        publish: async () => {
+          throw Error("protected publish");
+        },
+      },
+    });
+    const input = (text, type) => {
+      editor.value = text;
+      editor.dispatchEvent(new window.InputEvent("input", { inputType: type }));
+    };
+    const cycle = async () => {
+      const prev = calls;
+      sync.trigger("timer");
+      sync.trigger("manual");
+      sync.trigger("hide");
+      await sync.running;
+      assert.equal(calls, prev + 1);
+      assert.equal(files.get(path), before);
+      assert.equal(backups.length, 0);
+      assert.equal(sync.state.base.get(path), hash(before));
+      assert.equal(sync.lastError, "");
+    };
+    editor.focus();
+    editor.dispatchEvent(new window.CompositionEvent("compositionstart"));
+    input(mark, "insertCompositionText");
+    await cycle();
+    editor.dispatchEvent(new window.CompositionEvent("compositionend"));
+    input(mark + "粘贴", "insertFromPaste");
+    input(mark + "粘", "deleteContentBackward");
+    editor.setSelectionRange(0, 2);
+    await cycle();
+    remote = "remote-" + mark;
+    await cycle();
+    assert(sync.waiting.has(path));
+    remote = null;
+    await cycle();
+    assert(sync.waiting.has(path));
+    v.update();
+    assert.equal(editor.value, mark + "粘");
+    assert.equal(editor.selectionStart, 0);
+    assert.equal(editor.selectionEnd, 2);
+    assert.equal(window.document.activeElement, editor);
+    if (!native) {
+      editor.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          key: "z",
+          metaKey: true,
+          cancelable: true,
+        }),
+      );
+      assert.equal(editor.value, mark + "粘贴");
+      const save = p.app.saveLocalStorage;
+      p.app.saveLocalStorage = () => {
+        throw Error("quota");
+      };
+      input("未落盘-" + mark, "insertText");
+      assert(c.textContent.includes("尚未保存，请先复制或导出"));
+      assert.equal(
+        [...sync.failedDrafts.values()].find((x) => x.path === path).text,
+        editor.value,
+      );
+      p.app.saveLocalStorage = save;
+      input(initial, "insertFromPaste");
+      assert.equal(sync.failedDrafts.size, 0);
+    } else editor.remove();
+    p.sync = original;
+    p.app.workspace = workspace;
+    vault.adapter = adapter;
+    fake.Platform.isMobile = false;
+  }
+  await matrix(area, path, false, false);
   const reading = new TFile("reading/读书笔记.md"),
     archive = new TFile("archive/读书笔记.md");
   const allFiles = vault.getFiles;
@@ -1193,6 +1334,8 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   c.querySelector('.df-body[data-source="daily/2026-12-19.md"]').click();
   await wait();
   assert.equal(focused, true);
+  await matrix({ value: files.get(path) }, path, false, true);
+  await matrix({ value: files.get(path) }, path, true, true);
   assert.equal(
     position,
     files.get(path).indexOf("#^quote]]") + "#^quote]]".length,
@@ -1224,6 +1367,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert(surface && c.classList.contains("df-writing"));
   assert.equal(surface.style.top, "");
   const longArea = surface.querySelector("textarea");
+  await matrix(longArea, longPath, true, false);
   assert.equal(longArea.selectionStart, longText.length);
   assert.equal(longArea.scrollTop, 14000);
   const fixedSave = surface.querySelector(

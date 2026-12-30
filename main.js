@@ -522,6 +522,7 @@ async function blobId(data) {
 function defaults2(configDir) {
   return {
     enabled: false,
+    automatic: false,
     engine: "api",
     repo: "",
     branch: "main",
@@ -785,7 +786,16 @@ function createGit(Platform3, timeout = 10, check = () => {
         return { head, files, links, checkout };
       },
       read: (id) => run(root, ["cat-file", "blob", id]),
-      async publish(head, changes, load, message) {
+      async verifyHead(head) {
+        const row = await g(
+          "ls-remote",
+          "--refs",
+          repo.remote,
+          "refs/heads/" + repo.branch
+        );
+        if (row.split("	")[0] !== head) throw Error("\u8FDC\u7AEF\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65");
+      },
+      async publish(head, changes, load, message, validate) {
         await guard();
         return temporary(async (index) => {
           await run(root, ["read-tree", head], void 0, index);
@@ -819,7 +829,13 @@ function createGit(Platform3, timeout = 10, check = () => {
             message
           );
           await guard();
-          await g("push", repo.remote, commit + ":refs/heads/" + repo.branch);
+          await validate?.();
+          await g(
+            "push",
+            "--force-with-lease=refs/heads/" + repo.branch + ":" + head,
+            repo.remote,
+            commit + ":refs/heads/" + repo.branch
+          );
           return commit;
         });
       },
@@ -9650,6 +9666,7 @@ var Folio = class extends import_obsidian8.ItemView {
     this.indent = { unit: "	", width: 4 };
     this.todoPage = 0;
     this.taskDay = "";
+    this.opening = /* @__PURE__ */ new Set();
     this.pendingEdit = 0;
     this.cards = /* @__PURE__ */ new Map();
     this.offsets = [0];
@@ -10155,6 +10172,9 @@ var Folio = class extends import_obsidian8.ItemView {
       return !row || row.count || row.cover;
     });
   }
+  protects(path) {
+    return this.opening.size > 0 || !!this.active && this.p.path(this.active.d) === path;
+  }
   clearCards() {
     for (const card of this.cards.values()) {
       this.dispose(card);
@@ -10474,6 +10494,8 @@ var Folio = class extends import_obsidian8.ItemView {
     const names = this.p.opts.sections, config = this.config;
     const token = ++this.pendingEdit;
     const folder = this.p.opts.folder, path = this.p.path(d), draft = "daily-folio-section:" + path + ":" + (names[i] === void 0 ? "body" : "heading:" + label(names[i]));
+    this.opening.add(token);
+    this.p.sync.edits.changed(path, false);
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
       const base = file instanceof import_obsidian8.TFile ? await this.app.vault.read(file) : null;
@@ -10493,7 +10515,7 @@ var Folio = class extends import_obsidian8.ItemView {
         this.app.saveLocalStorage(draft, previous);
         this.app.saveLocalStorage(legacy, null);
       }
-      const saved = readDraft(draft);
+      const saved = this.p.sync.failedDrafts.get(draft) ?? readDraft(draft);
       this.endEdit();
       if (this.p.opts.nativeEditor && file instanceof import_obsidian8.TFile && section && !saved) {
         this.update();
@@ -10580,6 +10602,7 @@ var Folio = class extends import_obsidian8.ItemView {
       pasteImages(area, (file2) => void insert(file2));
       const discard = button(head, "\u53D6\u6D88", () => {
         this.app.saveLocalStorage(draft, null);
+        this.p.sync.failedDrafts.delete(draft);
         finish();
       });
       discard.title = "\u53D6\u6D88\u7F16\u8F91\u5E76\u4E22\u5F03\u6B64\u8349\u7A3F";
@@ -10597,10 +10620,12 @@ var Folio = class extends import_obsidian8.ItemView {
             if (config !== this.config)
               throw Error("\u680F\u76EE\u8BBE\u7F6E\u5DF2\u4FEE\u6539\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8349\u7A3F");
             await this.p.write(d, i, area.value, folder, base, true, path);
+            this.p.sync.failedDrafts.delete(draft);
             if (readDraft(draft)?.text === area.value)
               this.app.saveLocalStorage(draft, null);
             finish();
           } catch (err) {
+            warning.setText("\u5C1A\u672A\u4FDD\u5B58\uFF0C\u8BF7\u5148\u590D\u5236\u6216\u5BFC\u51FA");
             if (err instanceof TemplateFailure)
               diagnostic(errors, err.path, err);
             new import_obsidian8.Notice(String(err), 8e3);
@@ -10613,13 +10638,51 @@ var Folio = class extends import_obsidian8.ItemView {
       );
       save.disabled = !!conflict;
       area.readOnly = !!conflict;
-      const history = editHistory(
-        area,
-        () => this.app.saveLocalStorage(
-          draft,
-          area.value === initial ? null : { initial, text: area.value }
-        )
+      const warning = el.createEl("small", {
+        cls: "df-save-warning",
+        attr: { role: "alert" }
+      });
+      head.after(warning);
+      if (this.p.sync.failedDrafts.has(draft))
+        warning.setText("\u5C1A\u672A\u4FDD\u5B58\uFF0C\u8BF7\u5148\u590D\u5236\u6216\u5BFC\u51FA");
+      button(
+        footer,
+        "\u5BFC\u51FA\u8349\u7A3F",
+        () => {
+          const link3 = area.ownerDocument.createElement("a");
+          link3.href = URL.createObjectURL(
+            new Blob([area.value], { type: "text/plain;charset=utf-8" })
+          );
+          link3.download = d + "-draft.txt";
+          link3.click();
+          window.setTimeout(() => URL.revokeObjectURL(link3.href), 6e4);
+        },
+        "download"
       );
+      const history = editHistory(area, () => {
+        this.p.sync.edits.changed(path, false);
+        try {
+          const index = "daily-folio-draft-keys:" + path;
+          const keys = this.app.loadLocalStorage(index) ?? [];
+          if (!keys.includes(draft))
+            this.app.saveLocalStorage(index, [...keys, draft]);
+          this.app.saveLocalStorage(
+            draft,
+            area.value === initial ? null : { initial, text: area.value }
+          );
+          if (area.value !== initial && readDraft(draft)?.text !== area.value)
+            throw Error();
+          this.p.sync.failedDrafts.delete(draft);
+          warning.setText("");
+        } catch {
+          this.p.sync.failedDrafts.set(draft, {
+            initial,
+            text: area.value,
+            path
+          });
+          warning.setText("\u5C1A\u672A\u4FDD\u5B58\uFF0C\u8BF7\u5148\u590D\u5236\u6216\u5BFC\u51FA");
+        }
+      });
       const remember = () => history.record();
       const links = wikiSuggest(this.app, area, path, remember);
       const markdown = markdownInput(area, indent2, history, links.close);
@@ -10653,6 +10716,7 @@ var Folio = class extends import_obsidian8.ItemView {
         links.update();
       };
       area.addEventListener("compositionstart", () => {
+        this.p.sync.edits.changed(path, false);
         composing = true;
         history.before();
         links.close();
@@ -10675,7 +10739,7 @@ var Folio = class extends import_obsidian8.ItemView {
         if (links.keydown(e)) return;
         if (e.key === "Escape") {
           e.stopPropagation();
-          finish();
+          if (!warning.textContent) finish();
         }
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
@@ -10691,6 +10755,8 @@ var Folio = class extends import_obsidian8.ItemView {
       if (!phone) el.scrollIntoView({ block: "nearest" });
     } catch (e) {
       new import_obsidian8.Notice(String(e));
+    } finally {
+      this.opening.delete(token);
     }
   }
   async original(d) {
@@ -10752,6 +10818,10 @@ var Folio = class extends import_obsidian8.ItemView {
       this.buffered = true;
       this.queuePaint();
     }
+  }
+  refreshWhenIdle() {
+    if (this.active && this.active.config === this.config && !this.mode) return;
+    this.update();
   }
   update() {
     if (!this.ready) return;
@@ -11709,6 +11779,10 @@ var GitHub = class {
       return "";
     }
   }
+  async verifyHead(head) {
+    if (await this.latest() !== head)
+      throw new Paused("\u8FDC\u7AEF\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65");
+  }
   async snapshot(previous) {
     const head = this.head = await this.latest();
     if (previous === head) return;
@@ -11779,7 +11853,7 @@ var GitHub = class {
       }
     }
   }
-  async publish(head, changes, load, message) {
+  async publish(head, changes, load, message, validate) {
     if (head && !this.tree) await this.snapshot();
     if (this.head !== head || await this.latest() !== head)
       throw Error("\u8FDC\u7AEF\u6709\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65");
@@ -11787,10 +11861,13 @@ var GitHub = class {
       const first = [...changes].find(([, id]) => id);
       if (!first) throw Error("\u7A7A\u4ED3\u5E93\u6CA1\u6709\u53EF\u63D0\u4EA4\u5185\u5BB9");
       const path = first[0];
+      const content = base64(await load(path));
+      await this.verifyHead(head);
+      await validate?.();
       const init = await this.get(
         "/contents/" + path.split("/").map(segment).join("/"),
         "PUT",
-        { message, content: base64(await load(path)) }
+        { message, content }
       );
       head = init.commit.sha;
       if (changes.size === 1) return head;
@@ -11828,6 +11905,8 @@ var GitHub = class {
       tree: next.sha,
       parents: [head]
     });
+    if (validate) await this.verifyHead(head);
+    await validate?.();
     await this.get("/git/refs/" + this.ref(), "PATCH", {
       sha: commit.sha,
       force: false
@@ -11844,6 +11923,18 @@ var HttpError = class extends Error {
 
 // src/sync/local.ts
 init_model();
+function describe(key) {
+  if (key.startsWith("087:"))
+    return { ...JSON.parse(key.slice(4)), key };
+  const end = key.lastIndexOf("@");
+  return {
+    path: key.slice(0, end),
+    time: 0,
+    source: "\u65E7\u7248",
+    version: key.slice(end + 1),
+    key
+  };
+}
 var DeviceStore = class {
   constructor(id) {
     this.db = new Promise((resolve, reject) => {
@@ -11876,8 +11967,70 @@ var DeviceStore = class {
   save(state) {
     return this.put("state", "current", state);
   }
-  async backup(path, bytes) {
-    await this.put("backup", path + "@" + await blobId(bytes), bytes);
+  async listBackups() {
+    const db = await this.db;
+    return new Promise((resolve, reject) => {
+      const req = db.transaction("backup").objectStore("backup").getAllKeys();
+      req.onerror = () => reject(req.error ?? Error("\u5907\u4EFD\u8BFB\u53D6\u5931\u8D25"));
+      req.onsuccess = () => resolve(
+        req.result.map((k) => describe(k)).sort((a, b) => b.time - a.time)
+      );
+    });
+  }
+  async restore(key) {
+    const db = await this.db;
+    const bytes = await new Promise((resolve, reject) => {
+      const req = db.transaction("backup").objectStore("backup").get(key);
+      req.onerror = () => reject(req.error ?? Error("\u5907\u4EFD\u8BFB\u53D6\u5931\u8D25"));
+      req.onsuccess = () => resolve(req.result);
+    });
+    if (!bytes || await blobId(bytes) !== describe(key).version)
+      throw Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62");
+    return bytes;
+  }
+  async backup(path, bytes, source = "\u672C\u5730") {
+    const version = await blobId(bytes);
+    const key = "087:" + JSON.stringify({
+      path,
+      time: Date.now(),
+      source,
+      version,
+      id: crypto.randomUUID()
+    });
+    await this.put("backup", key, bytes);
+    const saved = await this.restore(key);
+    if (saved.length !== bytes.length || saved.some((x, i) => x !== bytes[i]))
+      throw Error("\u5907\u4EFD\u8BFB\u56DE\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62");
+  }
+  // Only acknowledge records for paths proven equal or completed this run.
+  async settle(paths) {
+    const now = Date.now(), db = await this.db;
+    const rows = await this.listBackups();
+    let removed = 0;
+    for (const row of rows) {
+      if (!row.time || now < row.time) continue;
+      const expired = row.resolved && now - row.resolved > 30 * 864e5;
+      if (!expired && (row.resolved || !paths.has(row.path))) continue;
+      const bytes = expired ? null : await this.restore(row.key);
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("backup", "readwrite"), store = tx.objectStore("backup");
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? Error("\u5907\u4EFD\u66F4\u65B0\u5931\u8D25"));
+        if (bytes)
+          store.put(
+            bytes,
+            "087:" + JSON.stringify({
+              ...row,
+              key: void 0,
+              resolved: now,
+              id: crypto.randomUUID()
+            })
+          );
+        store.delete(row.key);
+      });
+      if (expired) removed++;
+    }
+    return removed;
   }
   async close() {
     (await this.db).close();
@@ -11928,13 +12081,19 @@ function readVault(app, check, safe) {
     read
   };
 }
-function localVault(app, store, check, safe) {
+function localVault(app, store, check, safe, guard) {
   const v = app.vault, adapter = v.adapter;
   const { read, list } = readVault(app, check, safe);
   return {
     read,
     list,
-    backup: (p, b) => store.backup(p, b),
+    async stamp(path) {
+      const stat = await adapter.stat(path);
+      if (!stat) return;
+      if (stat.type !== "file") throw Error("\u8DEF\u5F84\u5DF2\u53D8\u5316 \xB7 " + path);
+      return stat.mtime + ":" + stat.size;
+    },
+    backup: (p, b, source) => store.backup(p, b, source),
     async replace(path, expected, next) {
       const old = await read(path);
       if ((old ? await blobId(old) : null) !== expected)
@@ -11948,6 +12107,7 @@ function localVault(app, store, check, safe) {
         }
       }
       check();
+      guard?.(path);
       const file = v.getFileByPath(path);
       if (!next) {
         if (file) await app.fileManager.trashFile(file);
@@ -11961,14 +12121,18 @@ function localVault(app, store, check, safe) {
           if (!await adapter.exists(parent)) await adapter.mkdir(parent);
         }
         check();
+        guard?.(path);
         await v.createBinary(path, next.buffer);
-      } else if (file && path.toLowerCase().endsWith(".md")) {
+      } else if (path.toLowerCase().endsWith(".md")) {
         const before = decode(old);
-        await v.process(file, (text) => {
+        const update = (text) => {
           check();
+          guard?.(path);
           if (text !== before) throw Error("\u672C\u5730\u539F\u6587\u5DF2\u53D8\u5316");
           return decode(next);
-        });
+        };
+        if (file) await v.process(file, update);
+        else await adapter.process(path, update);
       } else if (file) await v.modifyBinary(file, next.buffer);
       else await adapter.writeBinary(path, next.buffer);
     }
@@ -11977,6 +12141,77 @@ function localVault(app, store, check, safe) {
 
 // src/sync/controller.ts
 init_model();
+
+// src/sync/protection.ts
+init_model();
+var cooldown = 5 * 6e4;
+var Edits = class {
+  constructor(saved = [], persist = () => {
+  }) {
+    this.persist = persist;
+    this.serial = 0;
+    this.generation = /* @__PURE__ */ new Map();
+    this.until = /* @__PURE__ */ new Map();
+    this.times = new Map(saved);
+  }
+  changed(path, saved = true) {
+    this.generation.set(path, ++this.serial);
+    if (!saved) return;
+    this.times.set(path, Date.now());
+    this.until.set(path, performance.now() + cooldown);
+    this.persist([...this.times]);
+  }
+  begin(open, review) {
+    const start = this.serial;
+    const check = (p) => {
+      if ((this.generation.get(p) ?? 0) > start || open(p))
+        throw new Paused("\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u5C1A\u672A\u540C\u6B65 \xB7 " + p);
+    };
+    return {
+      review,
+      open,
+      check,
+      waiting: /* @__PURE__ */ new Map(),
+      blocked: (p, stamp2) => {
+        if (open(p)) return "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F";
+        if ((this.generation.get(p) ?? 0) > start) return "\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316";
+        const now = Date.now(), modified = stamp2 === void 0 ? 0 : Number(stamp2.split(":")[0]);
+        const last = Math.max(modified, this.times.get(p) ?? 0);
+        if (!Number.isSafeInteger(now) || now <= 0 || !Number.isFinite(last) || last > now || modified < 0 || stamp2 !== void 0 && !modified)
+          return "\u4FEE\u6539\u65F6\u95F4\u5F02\u5E38";
+        if (now - last < cooldown || (this.until.get(p) ?? 0) > performance.now())
+          return "\u7B49\u5F85\u51B7\u5374";
+        if (this.times.delete(p)) this.until.delete(p);
+        return "";
+      }
+    };
+  }
+  flush() {
+    for (const [p, t] of this.times)
+      if (Date.now() - t >= cooldown && (this.until.get(p) ?? 0) <= performance.now()) {
+        this.times.delete(p);
+        this.until.delete(p);
+      }
+    this.persist([...this.times]);
+  }
+};
+function riskPaths(paths, here, upstream, base, choice) {
+  const risks = [];
+  for (const path of paths) {
+    const local = here.get(path) ?? null, remote = upstream.get(path) ?? null, old = base.get(path) ?? null;
+    const both = local !== old && remote !== old;
+    if (local === remote) continue;
+    if (both || old && (!local || !remote) || choice !== "merge" && (!local || !remote)) {
+      risks.push({
+        path,
+        local,
+        remote,
+        reason: !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
+      });
+    }
+  }
+  return risks;
+}
 
 // src/sync/policy.ts
 function wifiAllowed(mobile, cellular, type) {
@@ -12478,6 +12713,7 @@ async function scan2(run) {
     paths,
     upstream,
     taken,
+    stamps,
     mark
   };
 }
@@ -12509,15 +12745,96 @@ async function synchronize(run) {
       if (same) break;
       changed = true;
     }
-    run.approved?.();
   }
   const { head, here, report, initial, links, paths, upstream, taken, mark } = plan;
   check();
-  for (const [p, id] of initial) state.base.set(p, id);
+  const protection = run.protection;
+  const waiting = protection?.waiting ?? /* @__PURE__ */ new Map();
+  const decisions = /* @__PURE__ */ new Map();
+  const verify = async () => {
+    check();
+    if (protection) {
+      if (!remote.verifyHead) throw new Paused("\u65E0\u6CD5\u6838\u9A8C\u8FDC\u7AEF\u7248\u672C\uFF0C\u5DF2\u6682\u505C");
+      await remote.verifyHead(head);
+    }
+    check();
+  };
+  const recheck = async (p) => {
+    if (!protection) return;
+    if (local.stamp && await local.stamp(p) !== plan.stamps.get(p))
+      throw new Paused("\u6587\u4EF6\u65F6\u95F4\u6216\u5B58\u5728\u72B6\u6001\u5DF2\u53D8\u5316 \xB7 " + p);
+    protection.check(p);
+    check();
+  };
+  const at = async (p, expected) => {
+    const content = await local.read(p);
+    if ((content ? await blobId(content) : null) !== expected)
+      throw new Paused("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
+    await recheck(p);
+    return content;
+  };
+  const bases = initial.size ? new Map(state.base) : state.base;
+  for (const [p, id] of initial) bases.set(p, id);
+  if (protection) {
+    for (const p of paths) {
+      const reason = protection.blocked(p, plan.stamps.get(p));
+      if (reason) waiting.set(p, reason);
+    }
+    if (waiting.size && choice !== "merge")
+      throw new Paused("\u8986\u76D6\u8303\u56F4\u5185\u6709\u7F16\u8F91\u6216\u51B7\u5374\u4E2D\u7684\u6587\u4EF6\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u786E\u8BA4");
+    const risks = riskPaths(
+      paths.filter((p) => !waiting.has(p) && !state.conflicts.has(p)),
+      here,
+      upstream,
+      bases,
+      choice
+    );
+    if (risks.length) {
+      protection.pending?.(risks);
+      for (const r of risks) {
+        const bytes = await at(r.path, r.local);
+        if (bytes) await local.backup(r.path, bytes, "\u672C\u5730 \xB7 " + r.reason);
+        else
+          await local.backup(
+            r.path,
+            encode("\u672C\u5730\u4E0D\u5B58\u5728 \xB7 " + r.path),
+            "\u672C\u5730\u5220\u9664\u8BB0\u5F55"
+          );
+        if (r.remote) {
+          const other = await remote.read(r.remote, r.path);
+          if (await blobId(other) !== r.remote)
+            throw Error("\u8FDC\u7AEF\u5907\u4EFD\u6821\u9A8C\u5931\u8D25");
+          await local.backup(r.path, other, "\u8FDC\u7AEF \xB7 " + r.reason);
+        } else
+          await local.backup(
+            r.path,
+            encode("\u8FDC\u7AEF\u4E0D\u5B58\u5728 \xB7 " + r.path),
+            "\u8FDC\u7AEF\u5220\u9664\u8BB0\u5F55"
+          );
+      }
+      await verify();
+      const answers = await protection.review(risks);
+      await verify();
+      for (const r of risks) {
+        await at(r.path, r.local);
+        const answer = answers.get(r.path);
+        if (!answer) throw new Paused("\u5C1A\u672A\u9009\u62E9 \xB7 " + r.path);
+        decisions.set(r.path, answer);
+      }
+    }
+  }
+  if (run.reviewPending || plan.first || report.removed.length > 10 || paths.length > 100)
+    run.approved?.();
+  for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;
   for (const p of report.equal) {
     const id = here.get(p);
+    if (protection?.open(p)) {
+      waiting.set(p, "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F");
+      continue;
+    }
+    run.resolved?.add(p);
     if (id) state.base.set(p, id);
     else state.base.delete(p);
   }
@@ -12535,21 +12852,23 @@ async function synchronize(run) {
     }
     return false;
   }
-  const at = async (p, expected) => {
-    const content = await local.read(p);
-    if ((content ? await blobId(content) : null) !== expected)
-      throw Error("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
-    return content;
-  };
   const put = async (p, old, bytes) => {
     check();
-    if (old && (choice === "remote" || state.conflicts.has(p))) {
+    if (old && !decisions.has(p) && (protection || choice === "remote" || state.conflicts.has(p))) {
       const current = await at(p, old);
       if (current) await local.backup(p, current);
     }
     check();
+    await verify();
+    await recheck(p);
     await local.replace(p, old, bytes);
     state.stamps.delete(p);
+    if (protection) {
+      check();
+      const written = await local.read(p);
+      if ((written ? await blobId(written) : null) !== (bytes ? await blobId(bytes) : null) || protection.open(p))
+        throw new Paused("\u843D\u76D8\u671F\u95F4\u6587\u4EF6\u6216\u7F16\u8F91\u72B6\u6001\u53D8\u5316\uFF0C\u5F85\u590D\u6838 \xB7 " + p);
+    }
   };
   const download = async (id, p) => {
     check();
@@ -12572,7 +12891,7 @@ async function synchronize(run) {
     const awaitingCopy = new Set(
       [...state.conflicts.values()].map((c) => c.copy)
     );
-    let deferred = false;
+    let deferred = !!waiting.size;
     const pending = /* @__PURE__ */ new Map();
     const get = async (id, path) => {
       const task = pending.get(path);
@@ -12584,10 +12903,12 @@ async function synchronize(run) {
     };
     for (const [index, p] of paths.entries()) {
       check();
+      if (waiting.has(p)) continue;
+      protection?.check(p);
       if (remote.size && !state.conflicts.size && choice === "merge") {
         for (const path of paths.slice(index, index + 4)) {
           const id = upstream.get(path);
-          if (!id || here.get(path) !== state.base.get(path) || (remote.size(id) ?? Infinity) > 512 * 1024)
+          if (waiting.has(path) || !id || here.get(path) !== state.base.get(path) || (remote.size(id) ?? Infinity) > 512 * 1024)
             break;
           if (!pending.has(path))
             pending.set(
@@ -12625,13 +12946,15 @@ async function synchronize(run) {
           continue;
         }
       }
-      if (choice === "remote" || choice === "merge" && l === base) {
+      const direction = decisions.get(p) ?? choice;
+      if (direction === "remote" || direction === "merge" && l === base) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);
         continue;
       }
-      if (choice === "local" || r === base) {
-        if (choice === "local" && r) await local.backup(p, await readRemote(r));
+      if (direction === "local" || r === base) {
+        if (direction === "local" && r && !decisions.has(p))
+          await local.backup(p, await readRemote(r), "\u8FDC\u7AEF");
         outgoing.set(p, l);
         continue;
       }
@@ -12713,6 +13036,16 @@ async function synchronize(run) {
       await save();
       check();
     }
+    const validate = protection ? async () => {
+      check();
+      for (const [p, id] of outgoing) await at(p, id);
+      for (const p of outgoing.keys()) protection.check(p);
+      check();
+    } : void 0;
+    if (validate && count) {
+      await verify();
+      await validate();
+    }
     const newHead = count ? await remote.publish(
       head,
       outgoing,
@@ -12722,11 +13055,21 @@ async function synchronize(run) {
         if (!data) throw new Paused("\u6587\u4EF6\u5DF2\u79FB\u52A8");
         return data;
       },
-      "Sync " + count + " file" + (count === 1 ? "" : "s") + " from " + run.device
+      "Sync " + count + " file" + (count === 1 ? "" : "s") + " from " + run.device,
+      validate
     ) : head;
+    check();
+    if (protection && paths.some((p) => !waiting.has(p)))
+      await remote.verifyHead?.(newHead);
+    if (count) await validate?.();
     for (const [p, id] of outgoing) mark(p, id);
     check();
-    if (remote.finish) await remote.finish(newHead);
+    if (remote.finish && !waiting.size) await remote.finish(newHead);
+    if (run.resolved) {
+      for (const p of paths)
+        if (!waiting.has(p) && !state.conflicts.has(p) && state.base.get(p) === (outgoing.has(p) ? outgoing.get(p) ?? void 0 : upstream.get(p)))
+          run.resolved.add(p);
+    }
     state.sent = void 0;
     state.head = deferred ? void 0 : newHead;
     run.progress(
@@ -12888,7 +13231,7 @@ var SyncUI = class {
     action2.disabled = s.busy;
     action2.toggleClass("mod-cta", !s.busy);
     action2.setText(
-      s.busy ? "\u540C\u6B65\u4E2D\u2026" : !s.c.confirmed ? "\u7EE7\u7EED\u540C\u6B65\u8BBE\u7F6E" : s.policy.offline ? "\u91CD\u65B0\u8FDE\u63A5" : "\u7ACB\u5373\u540C\u6B65"
+      s.busy ? "\u540C\u6B65\u4E2D\u2026" : !s.c.confirmed ? "\u7EE7\u7EED\u540C\u6B65\u8BBE\u7F6E" : s.policy.offline && !s.policy.manual ? "\u91CD\u65B0\u8FDE\u63A5" : "\u7ACB\u5373\u540C\u6B65"
     );
   }
   async setup(reuse = false) {
@@ -12951,6 +13294,7 @@ var SyncUI = class {
       check();
       const same = s.c.engine === c.engine && s.c.repo === c.repo && s.c.branch === c.branch;
       if (same && s.c.binding) c.binding = s.c.binding;
+      else c.automatic = false;
       const previous = s.c;
       keep = true;
       m.close();
@@ -12960,7 +13304,7 @@ var SyncUI = class {
       this.render?.();
     };
     el.createEl("p", {
-      text: "\u786E\u8BA4\u540E\u5C06\u540C\u6B65\u6574\u4E2A\u7B14\u8BB0\u5E93\uFF0C\u5E76\u5F00\u542F\u81EA\u52A8\u540C\u6B65\u3002"
+      text: "\u786E\u8BA4\u540E\u540C\u6B65\u6574\u4E2A\u7B14\u8BB0\u5E93\u3002\u65B0\u8FDE\u63A5\u9ED8\u8BA4\u53EA\u540C\u6B65\u672C\u6B21\uFF0C\u53EF\u5728\u540C\u6B65\u72B6\u6001\u4E2D\u5F00\u542F\u81EA\u52A8\u540C\u6B65\u3002"
     });
     let revision = 0;
     const review = async (target, guard) => {
@@ -13453,7 +13797,7 @@ var SyncUI = class {
   }
   panel() {
     const s = this.s;
-    if (s.awaitingUser && !s.busy && !s.policy.auth && Date.now() >= s.policy.retryAt && window.navigator.onLine !== false) {
+    if (s.awaitingUser && !s.risks.length && !s.busy && !s.policy.auth && Date.now() >= s.policy.retryAt && window.navigator.onLine !== false) {
       s.trigger("manual");
       return;
     }
@@ -13467,8 +13811,15 @@ var SyncUI = class {
     const manual = this.manualButton(el, () => m.close());
     button2(el, "\u540C\u6B65\u8BBE\u7F6E", () => this.advanced());
     button2(el, "\u6536\u8D77", () => m.close());
+    const automatic = button2(el, "", () => s.toggleAutomatic());
+    const pending = el.createEl("small");
+    button2(el, "\u672C\u673A\u5907\u4EFD", () => this.backupList());
     const cancel = button2(el, "\u53D6\u6D88\u672C\u6B21\u540C\u6B65", () => this.cancel());
     this.draw = () => {
+      automatic.setText(
+        s.c.automatic && !s.policy.manual ? "\u6682\u505C\u81EA\u52A8\u540C\u6B65" : "\u5F00\u542F\u81EA\u52A8\u540C\u6B65"
+      );
+      pending.setText(s.pendingSummary);
       cancel.hidden = !s.busy;
       label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.label);
       const count = s.state.conflicts.size;
@@ -13477,6 +13828,12 @@ var SyncUI = class {
       );
       this.updateManual(manual);
       paths.empty();
+      for (const [p, reason] of s.waiting)
+        paths.createEl("small", { text: p + " \xB7 " + reason });
+      for (const r of s.risks)
+        paths.createEl("small", {
+          text: r.path + " \xB7 " + r.reason + " \xB7 \u5F85\u5BA1\u67E5"
+        });
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
         if (item.kind === "markers")
@@ -13502,6 +13859,106 @@ var SyncUI = class {
       }
     };
     this.draw();
+  }
+  async backupList() {
+    const store = this.s.backups(), m = this.modal("\u672C\u673A\u5907\u4EFD");
+    const el = m.contentEl;
+    el.createEl("p", {
+      text: "\u9884\u89C8\u540E\u4E0B\u8F7D\u5230\u5E93\u5916\uFF0C\u539F\u6587\u4EF6\u4E0D\u53D8\u3002\u672A\u51B3\u5907\u4EFD\u4FDD\u7559\uFF0C\u5DF2\u89E3\u51B3\u5907\u4EFD\u5728 30 \u5929\u540E\u6E05\u7406\u3002"
+    });
+    const filter = field(el, "\u6309\u8DEF\u5F84\u67E5\u627E", "", "\u6587\u4EF6\u540D");
+    const items = el.createDiv();
+    const rows = await store.listBackups();
+    const show = () => {
+      items.empty();
+      for (const row of rows) {
+        if (!row.path.includes(filter.value)) continue;
+        const group = items.createEl("details");
+        group.createEl("summary", {
+          text: [
+            row.path,
+            row.time ? new Date(row.time).toLocaleString() : "\u65E5\u671F\u672A\u77E5",
+            row.source,
+            row.resolved ? "\u5DF2\u89E3\u51B3" : "\u4FDD\u7559"
+          ].join(" \xB7 ")
+        });
+        group.createEl("small", { text: row.version });
+        button2(group, "\u9884\u89C8\u548C\u5BFC\u51FA", async () => {
+          const bytes = await store.restore(row.key);
+          const view = group.createEl("textarea", {
+            attr: { "aria-label": "\u5907\u4EFD\u5185\u5BB9" }
+          });
+          view.readOnly = true;
+          try {
+            view.value = new TextDecoder("utf-8", { fatal: true }).decode(
+              bytes
+            );
+          } catch {
+            view.value = "\u4E8C\u8FDB\u5236\u5907\u4EFD\uFF0C\u8BF7\u4E0B\u8F7D\u6838\u5BF9";
+          }
+          const link3 = group.createEl("a", { text: "\u4E0B\u8F7D\u526F\u672C\uFF0C\u8BF7\u4FDD\u5B58\u5230\u5E93\u5916" });
+          const url = URL.createObjectURL(
+            new Blob([bytes], { type: "application/octet-stream" })
+          );
+          link3.href = url;
+          link3.download = "backup-" + row.time + "-" + row.path.split("/").pop();
+          const close = m.onClose.bind(m);
+          m.onClose = () => {
+            URL.revokeObjectURL(url);
+            close();
+          };
+        });
+      }
+      if (!items.childElementCount)
+        items.createEl("small", { text: "\u6CA1\u6709\u5339\u914D\u7684\u5907\u4EFD" });
+    };
+    filter.oninput = show;
+    show();
+  }
+  reviewRisks(rows) {
+    const m = this.modal("\u9009\u62E9\u8981\u4FDD\u7559\u7684\u7248\u672C"), el = m.contentEl;
+    el.createEl("p", {
+      text: "\u5DF2\u6838\u9A8C\u5907\u4EFD\u3002\u9009\u62E9\u4E0D\u5B58\u5728\u7684\u4E00\u7AEF\u4F1A\u5220\u9664\u53E6\u4E00\u7AEF\u3002\u5173\u95ED\u540E\u4FDD\u6301\u5F85\u5BA1\uFF0C\u53EF\u5728\u540C\u6B65\u72B6\u6001\u67E5\u770B\u672C\u673A\u5907\u4EFD\u3002"
+    });
+    const options = /* @__PURE__ */ new Map();
+    for (const r of rows) {
+      const row = el.createEl("label", { text: r.path + " \xB7 " + r.reason });
+      const select = row.createEl("select", { attr: { "aria-label": r.path } });
+      select.createEl("option", { text: "\u8BF7\u9009\u62E9", value: "" });
+      select.createEl("option", {
+        text: r.local ? "\u4FDD\u7559\u672C\u5730 " + r.local.slice(0, 8) : "\u5220\u9664\u8FDC\u7AEF\u6587\u4EF6",
+        value: "local"
+      });
+      select.createEl("option", {
+        text: r.remote ? "\u4FDD\u7559\u8FDC\u7AEF " + r.remote.slice(0, 8) : "\u5220\u9664\u672C\u5730\u6587\u4EF6",
+        value: "remote"
+      });
+      options.set(r.path, select);
+    }
+    return new Promise((resolve, reject) => {
+      const close = m.onClose.bind(m);
+      m.onClose = () => {
+        close();
+        reject(new Paused("\u7B49\u5F85\u786E\u8BA4"));
+      };
+      let armed = false;
+      const confirm = button2(el, "\u6838\u5BF9\u9009\u62E9", () => {
+        const answers = /* @__PURE__ */ new Map();
+        for (const [p, select] of options) {
+          if (select.value !== "local" && select.value !== "remote")
+            throw Error("\u8BF7\u9009\u62E9\u7248\u672C \xB7 " + p);
+          answers.set(p, select.value);
+        }
+        if (!armed) {
+          armed = true;
+          for (const select of options.values()) select.disabled = true;
+          confirm.setText("\u786E\u8BA4\u6267\u884C\u6240\u9009\u8986\u76D6\u4E0E\u5220\u9664");
+          return;
+        }
+        resolve(answers);
+        m.close();
+      });
+    });
   }
   reviewControls(el, report, first, submit) {
     const summary = el.createEl("details", { cls: "df-sync-summary" });
@@ -13596,15 +14053,54 @@ var SyncController = class {
     this.cleanup = [];
     this.changed = /* @__PURE__ */ new Set();
     this.lastError = "";
+    this.failedDrafts = /* @__PURE__ */ new Map();
+    this.waiting = /* @__PURE__ */ new Map();
+    this.risks = [];
+    this.storageFailed = false;
     this.seenNetworkLoss = false;
     this.lastStart = 0;
     this.ready = false;
     this.awaitingUser = false;
     this.failuresShown = /* @__PURE__ */ new Set();
+    const key = "daily-folio-edits";
+    this.edits = new Edits(
+      this.app.loadLocalStorage(key) ?? [],
+      (entries) => {
+        try {
+          this.app.saveLocalStorage(key, entries);
+          this.storageFailed = false;
+        } catch {
+          this.storageFailed = true;
+        }
+      }
+    );
+    const previous = this.app.loadLocalStorage(configKey);
     this.c = {
       ...defaults2(this.app.vault.configDir),
-      ...this.app.loadLocalStorage(configKey)
+      ...previous,
+      automatic: previous?.automatic ?? !!previous?.confirmed
     };
+  }
+  get pendingSummary() {
+    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (this.waiting.size ? this.waiting.size + " \u9879\u4EE5\u4E0A" : "\u6570\u91CF\u672A\u77E5");
+  }
+  backups() {
+    if (!this.store) throw Error("\u672C\u673A\u8BB0\u5F55\u5C1A\u672A\u5C31\u7EEA");
+    return this.store;
+  }
+  toggleAutomatic() {
+    const enable = !this.c.automatic || this.policy.manual;
+    this.c.automatic = enable;
+    if (!enable) {
+      this.currentUI?.cancel();
+      window.clearTimeout(this.timer);
+    } else {
+      this.policy.manual = false;
+      this.app.saveLocalStorage("daily-folio-offline-" + this.c.binding, false);
+      this.trigger("start");
+    }
+    this.persist();
+    this.paint();
   }
   get app() {
     return this.plugin.app;
@@ -13723,6 +14219,8 @@ var SyncController = class {
     this.failuresShown.clear();
     this.status = "\u5F85\u540C\u6B65";
     this.changed.clear();
+    this.waiting.clear();
+    this.risks = [];
     this.last = "";
     this.progress = "";
     if (this.active || preview) this.start(preview, once);
@@ -13735,6 +14233,10 @@ var SyncController = class {
     this.awaitingUser = !!this.app.loadLocalStorage(
       "daily-folio-review-" + this.c.binding
     );
+    this.risks = this.app.loadLocalStorage(
+      "daily-folio-risks-" + this.c.binding
+    ) ?? [];
+    if (this.risks.length) this.awaitingUser = true;
     this.changed = new Set(
       this.app.loadLocalStorage(sessionKey)
     );
@@ -13761,6 +14263,7 @@ var SyncController = class {
     const vault = this.app.vault;
     const change = (path) => {
       if (protectedPath(path)) return;
+      this.edits.changed(path);
       this.changed.add(path);
       if (this.changed.size === 1) this.app.saveLocalStorage(sessionKey, ["*"]);
       this.state.stamps.delete(path);
@@ -13783,6 +14286,19 @@ var SyncController = class {
       target.addEventListener(event, fn);
       this.cleanup.push(() => target.removeEventListener(event, fn));
     };
+    const w = this.app.workspace;
+    if (w.on) {
+      const edit = w.on("editor-change", (_, info) => {
+        if (info.file) this.edits.changed(info.file.path);
+      });
+      const open = w.on("file-open", (f) => {
+        if (f) this.edits.changed(f.path, false);
+      });
+      this.cleanup.push(
+        () => w.offref(edit),
+        () => w.offref(open)
+      );
+    }
     const doc = this.app.workspace.containerEl.ownerDocument;
     listen(
       doc,
@@ -13835,7 +14351,7 @@ var SyncController = class {
   }
   schedule() {
     window.clearTimeout(this.timer);
-    if (!this.policy.offline)
+    if (this.c.automatic && !this.policy.offline)
       this.timer = window.setTimeout(
         () => this.trigger("change"),
         this.mobile ? 3e3 : 3e4
@@ -13875,7 +14391,13 @@ var SyncController = class {
       if (id !== this.session || this.state.conflicts.get(path) !== item)
         throw Error("\u51B2\u7A81\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
       if (this.busy) throw Error("\u8BF7\u7B49\u5F85\u540C\u6B65\u7ED3\u675F");
+      if (this.plugin.protectedEditor(path))
+        throw new Error("\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5");
     };
+    const guard = this.edits.begin(
+      (p) => this.plugin.protectedEditor(p),
+      async () => /* @__PURE__ */ new Map()
+    );
     const store = this.store;
     const desktop = this.c.engine === "git" ? await this.desktop(this.c, check) : null;
     const local = localVault(
@@ -13883,14 +14405,21 @@ var SyncController = class {
       store,
       check,
       desktop ? (path2) => desktop.git.safePath(desktop.root, path2) : async () => {
-      }
+      },
+      guard.check
     );
     const current = await local.read(path);
     if (!current) throw Error("\u8BF7\u5148\u6062\u590D\u5F85\u786E\u8BA4\u7684\u6587\u4EF6");
-    return { current, item, store, local, check };
+    const ready = async () => {
+      check();
+      const reason = guard.blocked(path, await local.stamp?.(path));
+      if (reason) throw Error(reason + " \xB7 " + path);
+      guard.check(path);
+    };
+    return { current, item, store, local, check, ready };
   }
   async textConflict(path) {
-    const { current, item, store, local, check } = await this.conflictFile(path);
+    const { current, item, store, local, check, ready } = await this.conflictFile(path);
     if (item.kind !== "markers") throw Error("\u8BF7\u91CD\u65B0\u6253\u5F00\u540C\u6B65\u72B6\u6001");
     const text = decode(current);
     const expected = await blobId(current);
@@ -13901,6 +14430,7 @@ var SyncController = class {
         check();
         await store.backup(path, current);
         const next = text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
+        await ready();
         await local.replace(path, expected, encode(next));
         check();
         this.state.stamps.delete(path);
@@ -13909,14 +14439,27 @@ var SyncController = class {
     };
   }
   async resolve(path, remove) {
-    const { current, item, store, local, check } = await this.conflictFile(path);
+    const { current, item, store, local, check, ready } = await this.conflictFile(path);
     if (item.kind === "markers") return;
     if (item.copy && !await local.read(item.copy))
       throw Error("\u8BF7\u5148\u6062\u590D\u8FDC\u7AEF\u526F\u672C\uFF0C\u518D\u786E\u8BA4\u4FDD\u7559\u4E24\u4EFD");
     if (remove) {
       if (await blobId(current) !== item.local)
         throw Error("\u539F\u6587\u5DF2\u6709\u65B0\u4FEE\u6539\uFF0C\u8BF7\u5148\u4FDD\u7559\u5E76\u68C0\u67E5");
-      await store.backup(path, current);
+      const online = () => {
+        check();
+        if (this.policy.offline || !this.policy.allow("manual") || !this.network || window.navigator.onLine === false)
+          throw Error("\u65E0\u6CD5\u6838\u9A8C\u8FDC\u7AEF\u5220\u9664\u72B6\u6001\uFF0C\u8BF7\u5728\u7F51\u7EDC\u53EF\u7528\u65F6\u91CD\u65B0\u786E\u8BA4");
+      };
+      online();
+      const { remote } = await this.connection(this.c, online);
+      const snapshot = await remote.snapshot();
+      if (!snapshot || !remote.verifyHead || (snapshot.files.get(path) ?? null) !== item.remote)
+        throw Error("\u8FDC\u7AEF\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u4FDD\u7559\u4FEE\u6539\u540E\u91CD\u65B0\u540C\u6B65\u6838\u5BF9");
+      await store.backup(path, current, "\u672C\u5730 \xB7 \u65E7\u7248\u5220\u9664\u51B2\u7A81");
+      await remote.verifyHead(snapshot.head);
+      await ready();
+      online();
       await local.replace(path, item.local, null);
     }
     check();
@@ -13990,7 +14533,8 @@ var SyncController = class {
       return;
     }
     if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
-    if (why !== "manual" && (!this.active || this.awaitingUser)) return;
+    if (why !== "manual" && (!this.c.automatic || !this.active || this.awaitingUser))
+      return;
     if (!this.policy.allow(why)) {
       if (why === "manual")
         new import_obsidian13.Notice(
@@ -14004,10 +14548,6 @@ var SyncController = class {
       this.paint();
       if (why === "manual") this.ui.allowNetwork();
       return;
-    }
-    if (why === "manual") {
-      this.policy.manual = false;
-      this.app.saveLocalStorage("daily-folio-offline-" + this.c.binding, false);
     }
     if (window.navigator.onLine === false) {
       this.seenNetworkLoss = true;
@@ -14034,7 +14574,8 @@ var SyncController = class {
     const store = this.store;
     const ui = this.ui;
     const check = () => {
-      if (id !== this.session || policy.manual || ui.cancelled)
+      if (this.storageFailed) throw new Paused("\u65E0\u6CD5\u8BB0\u5F55\u7F16\u8F91\u65F6\u95F4\uFF0C\u5C1A\u672A\u540C\u6B65");
+      if (id !== this.session || policy.manual && why !== "manual" || ui.cancelled)
         throw new Paused("\u5DF2\u6682\u505C");
       if (!once && !this.network) throw new Paused("\u7B49\u5F85 Wi-Fi");
     };
@@ -14049,12 +14590,34 @@ var SyncController = class {
     else for (const p of dirty) state.stamps.delete(p);
     try {
       keepAwake();
+      if (this.storageFailed) this.edits.flush();
+      const protection = this.edits.begin(
+        (p) => this.plugin.protectedEditor(p),
+        async (risks) => {
+          check();
+          if (why !== "manual") throw new Paused("\u7B49\u5F85\u786E\u8BA4");
+          this.screen.stop();
+          const answers = await ui.reviewRisks(risks);
+          check();
+          keepAwake();
+          return answers;
+        }
+      );
+      protection.pending = (risks) => {
+        check();
+        this.risks = risks;
+        this.pending(true);
+        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, risks);
+      };
+      const resolved = /* @__PURE__ */ new Set();
       const { remote, safe } = await this.connection(c, check);
-      const local = localVault(this.app, store, check, safe);
+      const local = localVault(this.app, store, check, safe, protection.check);
       const result = await synchronize({
         state,
+        protection,
+        resolved,
         reviewPending: this.awaitingUser,
-        quick: why === "focus" && !dirty.size,
+        quick: why === "focus" && !dirty.size && !this.waiting.size,
         local,
         remote,
         check,
@@ -14088,7 +14651,6 @@ var SyncController = class {
             ui.connected();
             this.plugin.refresh();
           }
-          this.pending(false);
         },
         checking: (checked, total) => {
           this.progress = "\u6838\u5BF9\u672C\u5730\u6587\u4EF6 " + checked + " / " + total;
@@ -14101,7 +14663,14 @@ var SyncController = class {
         }
       });
       check();
-      if (this.awaitingUser) this.pending(false);
+      this.waiting = protection.waiting;
+      this.edits.flush();
+      this.risks = this.risks.filter((r) => this.waiting.has(r.path));
+      this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
+      if (this.awaitingUser && !this.risks.length) this.pending(false);
+      const removed = await store.settle(resolved);
+      check();
+      if (removed) this.record("\u6E05\u7406\u5DF2\u89E3\u51B3\u8D85\u8FC7 30 \u5929\u7684\u5907\u4EFD " + removed + " \u9879");
       policy.success();
       this.last = (/* @__PURE__ */ new Date()).toLocaleString();
       for (const path of this.changed) {
@@ -14114,8 +14683,8 @@ var SyncController = class {
         if ((content ? await blobId(content) : void 0) === state.base.get(path))
           this.changed.delete(path);
       }
-      this.status = this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
-      if (this.changed.size) this.schedule();
+      this.status = this.waiting.size ? "\u5C1A\u672A\u540C\u6B65 \xB7 " + this.waiting.size + " \u9879 \xB7 " + [...new Set(this.waiting.values())].join("\u3001") : this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
+      if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
       if (result.changed || why === "manual")
         this.record(
           "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + " \u9879\uFF0C\u51B2\u7A81 " + result.conflicts + " \u9879"
@@ -14180,6 +14749,33 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     this.weather = new Weather(weatherRequest);
     this.stopped = false;
     this.writing = /* @__PURE__ */ new Set();
+  }
+  protectedEditor(path) {
+    if (this.writing.has(path)) return true;
+    for (const draft of this.sync.failedDrafts.values())
+      if (draft.path === path) return true;
+    const w = this.app.workspace;
+    for (const leaf of w.getLeavesOfType("markdown")) {
+      const file = leaf.view.file;
+      if (!file || file.path === path) return true;
+    }
+    for (const leaf of w.getLeavesOfType(TYPE)) {
+      if (!(leaf.view instanceof Folio) || leaf.view.protects(path))
+        return true;
+    }
+    if (!/\.md$/i.test(path)) return false;
+    const load = (key) => this.app.loadLocalStorage(key);
+    const keys = new Set(
+      load("daily-folio-draft-keys:" + path) ?? []
+    );
+    keys.add("daily-folio-section:" + path + ":body");
+    for (const [i, name] of this.opts.sections.entries()) {
+      keys.add("daily-folio-section:" + path + ":heading:" + label(name));
+      keys.add("daily-folio-inline:" + path + ":" + i);
+    }
+    keys.add("daily-folio-inline:" + path + ":" + this.opts.sections.length);
+    for (const key of keys) if (load(key)) return true;
+    return false;
   }
   async onload() {
     this.sync = new SyncController(this);
@@ -14364,7 +14960,7 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     this.redraw = window.setTimeout(() => {
       this.redraw = void 0;
       for (const leaf of this.app.workspace.getLeavesOfType(TYPE))
-        if (leaf.view instanceof Folio) leaf.view.update();
+        if (leaf.view instanceof Folio) leaf.view.refreshWhenIdle();
     }, 110);
   }
   async open() {
@@ -14383,6 +14979,7 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     if (!path || !(file instanceof import_obsidian14.TFile) || !row?.todos.includes(todo))
       throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
+    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       await vault.process(file, (raw) => {
@@ -14420,6 +15017,7 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     if (expectedPath !== void 0 && expectedPath !== path)
       throw Error("\u65E5\u8BB0\u6765\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5C01\u9762");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
+    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const file = v.getAbstractFileByPath(path);
@@ -14469,6 +15067,7 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     };
     check();
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
+    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const v = this.app.vault;

@@ -1,0 +1,125 @@
+import { Paused, type Tree } from "./model";
+
+export const cooldown = 5 * 60_000;
+export type Risk = {
+  path: string;
+  local: string | null;
+  remote: string | null;
+  reason: string;
+};
+export type Protection = {
+  open: (path: string) => boolean;
+  blocked: (path: string, stamp?: string) => string;
+  check: (path: string) => void;
+  pending?: (risks: Risk[]) => void;
+  review: (risks: Risk[]) => Promise<Map<string, "local" | "remote">>;
+  waiting: Map<string, string>;
+};
+
+// Wall time survives restart. A monotonic deadline prevents a clock jump
+// from expiring an observed edit during this session.
+export class Edits {
+  private serial = 0;
+  private generation = new Map<string, number>();
+  private until = new Map<string, number>();
+  private times: Map<string, number>;
+  constructor(
+    saved: [string, number][] = [],
+    private persist: (entries: [string, number][]) => void = () => {},
+  ) {
+    this.times = new Map(saved);
+  }
+  changed(path: string, saved = true) {
+    this.generation.set(path, ++this.serial);
+    if (!saved) return;
+    this.times.set(path, Date.now());
+    this.until.set(path, performance.now() + cooldown);
+    this.persist([...this.times]);
+  }
+  begin(
+    open: (path: string) => boolean,
+    review: Protection["review"],
+  ): Protection {
+    const start = this.serial;
+    const check = (p: string) => {
+      if ((this.generation.get(p) ?? 0) > start || open(p))
+        throw new Paused("编辑状态已变化，尚未同步 · " + p);
+    };
+    return {
+      review,
+      open,
+      check,
+      waiting: new Map(),
+      blocked: (p, stamp) => {
+        if (open(p)) return "文件已打开或有草稿";
+        if ((this.generation.get(p) ?? 0) > start) return "编辑状态已变化";
+        const now = Date.now(),
+          modified = stamp === undefined ? 0 : Number(stamp.split(":")[0]);
+        const last = Math.max(modified, this.times.get(p) ?? 0);
+        if (
+          !Number.isSafeInteger(now) ||
+          now <= 0 ||
+          !Number.isFinite(last) ||
+          last > now ||
+          modified < 0 ||
+          (stamp !== undefined && !modified)
+        )
+          return "修改时间异常";
+        if (
+          now - last < cooldown ||
+          (this.until.get(p) ?? 0) > performance.now()
+        )
+          return "等待冷却";
+        if (this.times.delete(p)) this.until.delete(p);
+        return "";
+      },
+    };
+  }
+  flush() {
+    for (const [p, t] of this.times)
+      if (
+        Date.now() - t >= cooldown &&
+        (this.until.get(p) ?? 0) <= performance.now()
+      ) {
+        this.times.delete(p);
+        this.until.delete(p);
+      }
+    this.persist([...this.times]);
+  }
+}
+
+export function riskPaths(
+  paths: string[],
+  here: Tree,
+  upstream: Tree,
+  base: Tree,
+  choice: string,
+) {
+  const risks: Risk[] = [];
+  for (const path of paths) {
+    const local = here.get(path) ?? null,
+      remote = upstream.get(path) ?? null,
+      old = base.get(path) ?? null;
+    const both = local !== old && remote !== old;
+    if (local === remote) continue;
+    if (
+      both ||
+      (old && (!local || !remote)) ||
+      (choice !== "merge" && (!local || !remote))
+    ) {
+      risks.push({
+        path,
+        local,
+        remote,
+        reason: !local
+          ? "本地已删除或不存在"
+          : !remote
+            ? "远端已删除或不存在"
+            : old
+              ? "双方均已修改"
+              : "同名新建",
+      });
+    }
+  }
+  return risks;
+}

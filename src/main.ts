@@ -13,6 +13,7 @@ import { imagePath, withCover } from "./covers";
 import { Catalog } from "./catalog";
 import {
   append,
+  label,
   completeTodo,
   type Todo,
   builtinFor,
@@ -66,6 +67,33 @@ export default class DailyFolio extends Plugin {
   private redraw?: number;
   private stopped = false;
   private writing = new Set<string>();
+  protectedEditor(path: string) {
+    if (this.writing.has(path)) return true;
+    for (const draft of this.sync.failedDrafts.values())
+      if (draft.path === path) return true;
+    const w = this.app.workspace;
+    for (const leaf of w.getLeavesOfType("markdown")) {
+      const file = (leaf.view as { file?: TFile }).file;
+      if (!file || file.path === path) return true;
+    }
+    for (const leaf of w.getLeavesOfType(TYPE)) {
+      if (!(leaf.view instanceof Folio) || leaf.view.protects(path))
+        return true;
+    }
+    if (!/\.md$/i.test(path)) return false;
+    const load = (key: string) => this.app.loadLocalStorage(key) as unknown;
+    const keys = new Set(
+      (load("daily-folio-draft-keys:" + path) ?? []) as string[],
+    );
+    keys.add("daily-folio-section:" + path + ":body");
+    for (const [i, name] of this.opts.sections.entries()) {
+      keys.add("daily-folio-section:" + path + ":heading:" + label(name));
+      keys.add("daily-folio-inline:" + path + ":" + i);
+    }
+    keys.add("daily-folio-inline:" + path + ":" + this.opts.sections.length);
+    for (const key of keys) if (load(key)) return true;
+    return false;
+  }
   private sourceModal?: Modal;
   async onload() {
     this.sync = new SyncController(this);
@@ -269,7 +297,7 @@ export default class DailyFolio extends Plugin {
     this.redraw = window.setTimeout(() => {
       this.redraw = undefined;
       for (const leaf of this.app.workspace.getLeavesOfType(TYPE))
-        if (leaf.view instanceof Folio) leaf.view.update();
+        if (leaf.view instanceof Folio) leaf.view.refreshWhenIdle();
     }, 110);
   }
   async open() {
@@ -288,6 +316,7 @@ export default class DailyFolio extends Plugin {
     if (!path || !(file instanceof TFile) || !row?.todos.includes(todo))
       throw Error("待办已变化，请刷新后重试");
     if (this.writing.has(path)) throw Error("正在保存");
+    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       await vault.process(file, (raw) => {
@@ -334,6 +363,7 @@ export default class DailyFolio extends Plugin {
     if (expectedPath !== undefined && expectedPath !== path)
       throw Error("日记来源已变化，请重新选择封面");
     if (this.writing.has(path)) throw Error("正在保存");
+    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const file = v.getAbstractFileByPath(path);
@@ -408,6 +438,7 @@ export default class DailyFolio extends Plugin {
     };
     check();
     if (this.writing.has(path)) throw Error("正在保存");
+    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const v = this.app.vault;

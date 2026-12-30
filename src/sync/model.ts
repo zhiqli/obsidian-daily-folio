@@ -15,6 +15,7 @@ export async function blobId(data: Bytes) {
 }
 export type Config = {
   enabled: boolean;
+  automatic?: boolean;
   confirmed?: boolean;
   engine: "api" | "git";
   repo: string;
@@ -32,6 +33,7 @@ export type Config = {
 export function defaults(configDir: string): Config {
   return {
     enabled: false,
+    automatic: false,
     engine: "api",
     repo: "",
     branch: "main",
@@ -64,6 +66,7 @@ export type Snapshot = {
 };
 export interface Remote {
   snapshot(previous?: string): Promise<Snapshot | undefined>;
+  verifyHead?(head: string): Promise<void>;
   size?(sha: string): number | undefined;
   read(sha: string, path?: string): Promise<Bytes>;
   publish(
@@ -71,18 +74,20 @@ export interface Remote {
     changes: Map<string, string | null>,
     load: (path: string) => Promise<Bytes>,
     message: string,
+    validate?: () => Promise<void>,
   ): Promise<string>;
   finish?(head: string): Promise<void>;
 }
 export interface Local {
   list(links: Set<string>): Promise<Map<string, string>>;
   read(path: string): Promise<Bytes | null>;
+  stamp?(path: string): Promise<string | undefined>;
   replace(
     path: string,
     expected: string | null,
     next: Bytes | null,
   ): Promise<void>;
-  backup(path: string, bytes: Bytes): Promise<void>;
+  backup(path: string, bytes: Bytes, source?: string): Promise<void>;
 }
 export type Conflict = {
   kind: "markers" | "delete" | "both";

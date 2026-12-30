@@ -1,4 +1,5 @@
 import { Modal, Notice, Setting } from "obsidian";
+import type { Risk } from "./protection";
 import type { Review } from "./run";
 import type { SyncController } from "./controller";
 import { splitConflict, type Choice } from "./merge";
@@ -133,7 +134,7 @@ export class SyncUI {
         ? "同步中…"
         : !s.c.confirmed
           ? "继续同步设置"
-          : s.policy.offline
+          : s.policy.offline && !s.policy.manual
             ? "重新连接"
             : "立即同步",
     );
@@ -209,6 +210,7 @@ export class SyncUI {
         s.c.repo === c.repo &&
         s.c.branch === c.branch;
       if (same && s.c.binding) c.binding = s.c.binding;
+      else c.automatic = false;
       const previous = s.c;
       keep = true;
       m.close();
@@ -218,7 +220,7 @@ export class SyncUI {
       this.render?.();
     };
     el.createEl("p", {
-      text: "确认后将同步整个笔记库，并开启自动同步。",
+      text: "确认后同步整个笔记库。新连接默认只同步本次，可在同步状态中开启自动同步。",
     });
     let revision = 0;
     const review = async (target: HTMLElement, guard: () => void) => {
@@ -759,6 +761,7 @@ export class SyncUI {
     const s = this.s;
     if (
       s.awaitingUser &&
+      !s.risks.length &&
       !s.busy &&
       !s.policy.auth &&
       Date.now() >= s.policy.retryAt &&
@@ -777,8 +780,15 @@ export class SyncUI {
     const manual = this.manualButton(el, () => m.close());
     button(el, "同步设置", () => this.advanced());
     button(el, "收起", () => m.close());
+    const automatic = button(el, "", () => s.toggleAutomatic());
+    const pending = el.createEl("small");
+    button(el, "本机备份", () => this.backupList());
     const cancel = button(el, "取消本次同步", () => this.cancel());
     this.draw = () => {
+      automatic.setText(
+        s.c.automatic && !s.policy.manual ? "暂停自动同步" : "开启自动同步",
+      );
+      pending.setText(s.pendingSummary);
       cancel.hidden = !s.busy;
       label.setText(s.busy ? "同步进度" : s.label);
       const count = s.state.conflicts.size;
@@ -793,6 +803,12 @@ export class SyncUI {
       );
       this.updateManual(manual);
       paths.empty();
+      for (const [p, reason] of s.waiting)
+        paths.createEl("small", { text: p + " · " + reason });
+      for (const r of s.risks)
+        paths.createEl("small", {
+          text: r.path + " · " + r.reason + " · 待审查",
+        });
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
         if (item.kind === "markers")
@@ -816,6 +832,109 @@ export class SyncUI {
       }
     };
     this.draw();
+  }
+  private async backupList() {
+    const store = this.s.backups(),
+      m = this.modal("本机备份");
+    const el = m.contentEl;
+    el.createEl("p", {
+      text: "预览后下载到库外，原文件不变。未决备份保留，已解决备份在 30 天后清理。",
+    });
+    const filter = field(el, "按路径查找", "", "文件名");
+    const items = el.createDiv();
+    const rows = await store.listBackups();
+    const show = () => {
+      items.empty();
+      for (const row of rows) {
+        if (!row.path.includes(filter.value)) continue;
+        const group = items.createEl("details");
+        group.createEl("summary", {
+          text: [
+            row.path,
+            row.time ? new Date(row.time).toLocaleString() : "日期未知",
+            row.source,
+            row.resolved ? "已解决" : "保留",
+          ].join(" · "),
+        });
+        group.createEl("small", { text: row.version });
+        button(group, "预览和导出", async () => {
+          const bytes = await store.restore(row.key);
+          const view = group.createEl("textarea", {
+            attr: { "aria-label": "备份内容" },
+          });
+          view.readOnly = true;
+          try {
+            view.value = new TextDecoder("utf-8", { fatal: true }).decode(
+              bytes,
+            );
+          } catch {
+            view.value = "二进制备份，请下载核对";
+          }
+          const link = group.createEl("a", { text: "下载副本，请保存到库外" });
+          const url = URL.createObjectURL(
+            new Blob([bytes], { type: "application/octet-stream" }),
+          );
+          link.href = url;
+          link.download =
+            "backup-" + row.time + "-" + row.path.split("/").pop();
+          const close = m.onClose.bind(m);
+          m.onClose = () => {
+            URL.revokeObjectURL(url);
+            close();
+          };
+        });
+      }
+      if (!items.childElementCount)
+        items.createEl("small", { text: "没有匹配的备份" });
+    };
+    filter.oninput = show;
+    show();
+  }
+  reviewRisks(rows: Risk[]) {
+    const m = this.modal("选择要保留的版本"),
+      el = m.contentEl;
+    el.createEl("p", {
+      text: "已核验备份。选择不存在的一端会删除另一端。关闭后保持待审，可在同步状态查看本机备份。",
+    });
+    const options = new Map<string, HTMLSelectElement>();
+    for (const r of rows) {
+      const row = el.createEl("label", { text: r.path + " · " + r.reason });
+      const select = row.createEl("select", { attr: { "aria-label": r.path } });
+      select.createEl("option", { text: "请选择", value: "" });
+      select.createEl("option", {
+        text: r.local ? "保留本地 " + r.local.slice(0, 8) : "删除远端文件",
+        value: "local",
+      });
+      select.createEl("option", {
+        text: r.remote ? "保留远端 " + r.remote.slice(0, 8) : "删除本地文件",
+        value: "remote",
+      });
+      options.set(r.path, select);
+    }
+    return new Promise<Map<string, "local" | "remote">>((resolve, reject) => {
+      const close = m.onClose.bind(m);
+      m.onClose = () => {
+        close();
+        reject(new Paused("等待确认"));
+      };
+      let armed = false;
+      const confirm = button(el, "核对选择", () => {
+        const answers = new Map<string, "local" | "remote">();
+        for (const [p, select] of options) {
+          if (select.value !== "local" && select.value !== "remote")
+            throw Error("请选择版本 · " + p);
+          answers.set(p, select.value);
+        }
+        if (!armed) {
+          armed = true;
+          for (const select of options.values()) select.disabled = true;
+          confirm.setText("确认执行所选覆盖与删除");
+          return;
+        }
+        resolve(answers);
+        m.close();
+      });
+    });
   }
   private reviewControls(
     el: HTMLElement,

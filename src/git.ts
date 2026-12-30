@@ -227,7 +227,16 @@ export function createGit(
         return { head, files, links, checkout };
       },
       read: (id) => run(root, ["cat-file", "blob", id]),
-      async publish(head, changes, load, message) {
+      async verifyHead(head) {
+        const row = await g(
+          "ls-remote",
+          "--refs",
+          repo.remote,
+          "refs/heads/" + repo.branch,
+        );
+        if (row.split("\t")[0] !== head) throw Error("远端已变化，请重新同步");
+      },
+      async publish(head, changes, load, message, validate) {
         await guard();
         return temporary(async (index) => {
           await run(root, ["read-tree", head], undefined, index);
@@ -270,7 +279,13 @@ export function createGit(
             message,
           );
           await guard();
-          await g("push", repo.remote, commit + ":refs/heads/" + repo.branch);
+          await validate?.();
+          await g(
+            "push",
+            "--force-with-lease=refs/heads/" + repo.branch + ":" + head,
+            repo.remote,
+            commit + ":refs/heads/" + repo.branch,
+          );
           return commit;
         });
       },

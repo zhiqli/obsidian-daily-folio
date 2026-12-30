@@ -1926,3 +1926,17 @@ textarea.df-aliases {
   white-space: normal;
   height: auto;
 }
+
+.df .df-save-warning:empty {
+  display: none;
+}
+.df .df-save-warning:not(:empty) {
+  color: var(--text-error);
+  font-weight: 600;
+  flex: none;
+}
+.df-sync-sheet details > textarea[readonly] {
+  width: 100%;
+  min-height: 12em;
+  white-space: pre-wrap;
+}

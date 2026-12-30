@@ -48,6 +48,7 @@ test("temporary Git index, two clones, stale push, excluded files, staging and r
     async () => bytes,
     "sync",
   );
+  await driver.verifyHead!(next);
   await driver.finish!(next);
   assert.equal(await g("rev-parse", "HEAD"), next);
   assert.equal(
@@ -73,6 +74,7 @@ test("temporary Git index, two clones, stale push, excluded files, staging and r
     "phone",
   );
   await git(two, "push");
+  await assert.rejects(driver.verifyHead!(next), /远端已变化/);
   await assert.rejects(
     driver.publish(next, new Map([[path, null]]), async () => bytes, "stale"),
   );

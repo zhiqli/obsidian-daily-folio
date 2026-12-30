@@ -25,6 +25,7 @@ import {
   type Remote,
   type Strategy,
 } from "./model";
+import { Edits, type Risk } from "./protection";
 import { Policy, wifiAllowed, type Trigger } from "./policy";
 import { matches, scan, synchronize, type Review } from "./run";
 import { hasMarkers } from "./merge";
@@ -54,15 +55,64 @@ export class SyncController {
   private changed = new Set<string>();
   private lastError = "";
   private store?: DeviceStore;
+  edits: Edits;
+  failedDrafts = new Map<
+    string,
+    { text: string; initial: string; path: string }
+  >();
+  waiting = new Map<string, string>();
+  risks: Risk[] = [];
+  private storageFailed = false;
+  get pendingSummary() {
+    return (
+      (this.c.automatic && !this.policy.manual
+        ? "自动同步已开启"
+        : "自动同步已暂停") +
+      " · 本地保存继续 · 待同步 " +
+      (this.waiting.size ? this.waiting.size + " 项以上" : "数量未知")
+    );
+  }
+  backups() {
+    if (!this.store) throw Error("本机记录尚未就绪");
+    return this.store;
+  }
+  toggleAutomatic() {
+    const enable = !this.c.automatic || this.policy.manual;
+    this.c.automatic = enable;
+    if (!enable) {
+      this.currentUI?.cancel();
+      window.clearTimeout(this.timer);
+    } else {
+      this.policy.manual = false;
+      this.app.saveLocalStorage("daily-folio-offline-" + this.c.binding, false);
+      this.trigger("start");
+    }
+    this.persist();
+    this.paint();
+  }
   private bar?: HTMLElement;
   private running?: Promise<void>;
   private currentUI?: SyncUI;
   private seenNetworkLoss = false;
   private lastStart = 0;
   constructor(readonly plugin: DailyFolio) {
+    const key = "daily-folio-edits";
+    this.edits = new Edits(
+      (this.app.loadLocalStorage(key) ?? []) as [string, number][],
+      (entries) => {
+        try {
+          this.app.saveLocalStorage(key, entries);
+          this.storageFailed = false;
+        } catch {
+          this.storageFailed = true;
+        }
+      },
+    );
+    const previous = this.app.loadLocalStorage(configKey) as Config | null;
     this.c = {
       ...defaults(this.app.vault.configDir),
-      ...(this.app.loadLocalStorage(configKey) as Partial<Config> | null),
+      ...previous,
+      automatic: previous?.automatic ?? !!previous?.confirmed,
     };
   }
   get app() {
@@ -197,6 +247,8 @@ export class SyncController {
     this.failuresShown.clear();
     this.status = "待同步";
     this.changed.clear();
+    this.waiting.clear();
+    this.risks = [];
     this.last = "";
     this.progress = "";
     if (this.active || preview) this.start(preview, once);
@@ -209,6 +261,10 @@ export class SyncController {
     this.awaitingUser = !!this.app.loadLocalStorage(
       "daily-folio-review-" + this.c.binding,
     );
+    this.risks = (this.app.loadLocalStorage(
+      "daily-folio-risks-" + this.c.binding,
+    ) ?? []) as Risk[];
+    if (this.risks.length) this.awaitingUser = true;
     this.changed = new Set(
       this.app.loadLocalStorage(sessionKey) as string[] | null,
     );
@@ -237,6 +293,7 @@ export class SyncController {
     const vault = this.app.vault;
     const change = (path: string) => {
       if (protectedPath(path)) return;
+      this.edits.changed(path);
       this.changed.add(path);
       if (this.changed.size === 1) this.app.saveLocalStorage(sessionKey, ["*"]);
       this.state.stamps.delete(path);
@@ -259,6 +316,19 @@ export class SyncController {
       target.addEventListener(event, fn);
       this.cleanup.push(() => target.removeEventListener(event, fn));
     };
+    const w = this.app.workspace;
+    if (w.on) {
+      const edit = w.on("editor-change", (_, info) => {
+        if (info.file) this.edits.changed(info.file.path);
+      });
+      const open = w.on("file-open", (f) => {
+        if (f) this.edits.changed(f.path, false);
+      });
+      this.cleanup.push(
+        () => w.offref(edit),
+        () => w.offref(open),
+      );
+    }
     const doc = this.app.workspace.containerEl.ownerDocument;
     listen(doc, "visibilitychange", () =>
       this.trigger(doc.hidden ? "hide" : "focus"),
@@ -316,7 +386,7 @@ export class SyncController {
   }
   private schedule() {
     window.clearTimeout(this.timer);
-    if (!this.policy.offline)
+    if (this.c.automatic && !this.policy.offline)
       this.timer = window.setTimeout(
         () => this.trigger("change"),
         this.mobile ? 3000 : 30000,
@@ -359,7 +429,13 @@ export class SyncController {
       if (id !== this.session || this.state.conflicts.get(path) !== item)
         throw Error("冲突已变化，请重新打开");
       if (this.busy) throw Error("请等待同步结束");
+      if (this.plugin.protectedEditor(path))
+        throw new Error("文件已打开或有草稿，请稍后再试");
     };
+    const guard = this.edits.begin(
+      (p) => this.plugin.protectedEditor(p),
+      async () => new Map(),
+    );
     const store = this.store;
     const desktop =
       this.c.engine === "git" ? await this.desktop(this.c, check) : null;
@@ -370,13 +446,20 @@ export class SyncController {
       desktop
         ? (path) => desktop.git.safePath(desktop.root, path)
         : async () => {},
+      guard.check,
     );
     const current = await local.read(path);
     if (!current) throw Error("请先恢复待确认的文件");
-    return { current, item, store, local, check };
+    const ready = async () => {
+      check();
+      const reason = guard.blocked(path, await local.stamp?.(path));
+      if (reason) throw Error(reason + " · " + path);
+      guard.check(path);
+    };
+    return { current, item, store, local, check, ready };
   }
   async textConflict(path: string) {
-    const { current, item, store, local, check } =
+    const { current, item, store, local, check, ready } =
       await this.conflictFile(path);
     if (item.kind !== "markers") throw Error("请重新打开同步状态");
     const text = decode(current);
@@ -390,6 +473,7 @@ export class SyncController {
         const next = text.includes("\r\n")
           ? result.replaceAll("\n", "\r\n")
           : result;
+        await ready();
         await local.replace(path, expected, encode(next));
         check();
         this.state.stamps.delete(path);
@@ -398,7 +482,7 @@ export class SyncController {
     };
   }
   async resolve(path: string, remove: boolean) {
-    const { current, item, store, local, check } =
+    const { current, item, store, local, check, ready } =
       await this.conflictFile(path);
     if (item.kind === "markers") return;
     if (item.copy && !(await local.read(item.copy)))
@@ -406,7 +490,29 @@ export class SyncController {
     if (remove) {
       if ((await blobId(current)) !== item.local)
         throw Error("原文已有新修改，请先保留并检查");
-      await store.backup(path, current);
+      const online = () => {
+        check();
+        if (
+          this.policy.offline ||
+          !this.policy.allow("manual") ||
+          !this.network ||
+          window.navigator.onLine === false
+        )
+          throw Error("无法核验远端删除状态，请在网络可用时重新确认");
+      };
+      online();
+      const { remote } = await this.connection(this.c, online);
+      const snapshot = await remote.snapshot();
+      if (
+        !snapshot ||
+        !remote.verifyHead ||
+        (snapshot.files.get(path) ?? null) !== item.remote
+      )
+        throw Error("远端文件已变化，请保留修改后重新同步核对");
+      await store.backup(path, current, "本地 · 旧版删除冲突");
+      await remote.verifyHead(snapshot.head);
+      await ready();
+      online();
       await local.replace(path, item.local, null);
     }
     check();
@@ -498,7 +604,11 @@ export class SyncController {
       return;
     }
     if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
-    if (why !== "manual" && (!this.active || this.awaitingUser)) return;
+    if (
+      why !== "manual" &&
+      (!this.c.automatic || !this.active || this.awaitingUser)
+    )
+      return;
     if (!this.policy.allow(why)) {
       if (why === "manual")
         new Notice(
@@ -513,10 +623,7 @@ export class SyncController {
       if (why === "manual") this.ui.allowNetwork();
       return;
     }
-    if (why === "manual") {
-      this.policy.manual = false;
-      this.app.saveLocalStorage("daily-folio-offline-" + this.c.binding, false);
-    }
+
     if (window.navigator.onLine === false) {
       this.seenNetworkLoss = true;
       this.status = "离线使用";
@@ -542,7 +649,12 @@ export class SyncController {
     const store = this.store!;
     const ui = this.ui;
     const check = () => {
-      if (id !== this.session || policy.manual || ui.cancelled)
+      if (this.storageFailed) throw new Paused("无法记录编辑时间，尚未同步");
+      if (
+        id !== this.session ||
+        (policy.manual && why !== "manual") ||
+        ui.cancelled
+      )
         throw new Paused("已暂停");
       if (!once && !this.network) throw new Paused("等待 Wi-Fi");
     };
@@ -559,12 +671,34 @@ export class SyncController {
     else for (const p of dirty) state.stamps.delete(p);
     try {
       keepAwake();
+      if (this.storageFailed) this.edits.flush();
+      const protection = this.edits.begin(
+        (p) => this.plugin.protectedEditor(p),
+        async (risks) => {
+          check();
+          if (why !== "manual") throw new Paused("等待确认");
+          this.screen.stop();
+          const answers = await ui.reviewRisks(risks);
+          check();
+          keepAwake();
+          return answers;
+        },
+      );
+      protection.pending = (risks) => {
+        check();
+        this.risks = risks;
+        this.pending(true);
+        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, risks);
+      };
+      const resolved = new Set<string>();
       const { remote, safe } = await this.connection(c, check);
-      const local = localVault(this.app, store, check, safe);
+      const local = localVault(this.app, store, check, safe, protection.check);
       const result = await synchronize({
         state,
+        protection,
+        resolved,
         reviewPending: this.awaitingUser,
-        quick: why === "focus" && !dirty.size,
+        quick: why === "focus" && !dirty.size && !this.waiting.size,
         local,
         remote,
         check,
@@ -609,7 +743,6 @@ export class SyncController {
             ui.connected();
             this.plugin.refresh();
           }
-          this.pending(false);
         },
         checking: (checked, total) => {
           this.progress = "核对本地文件 " + checked + " / " + total;
@@ -627,7 +760,14 @@ export class SyncController {
         },
       });
       check();
-      if (this.awaitingUser) this.pending(false);
+      this.waiting = protection.waiting;
+      this.edits.flush();
+      this.risks = this.risks.filter((r) => this.waiting.has(r.path));
+      this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
+      if (this.awaitingUser && !this.risks.length) this.pending(false);
+      const removed = await store.settle(resolved);
+      check();
+      if (removed) this.record("清理已解决超过 30 天的备份 " + removed + " 项");
       policy.success();
       this.last = new Date().toLocaleString();
       for (const path of this.changed) {
@@ -642,8 +782,15 @@ export class SyncController {
         )
           this.changed.delete(path);
       }
-      this.status = this.changed.size ? "待同步" : "已同步";
-      if (this.changed.size) this.schedule();
+      this.status = this.waiting.size
+        ? "尚未同步 · " +
+          this.waiting.size +
+          " 项 · " +
+          [...new Set(this.waiting.values())].join("、")
+        : this.changed.size
+          ? "待同步"
+          : "已同步";
+      if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
       if (result.changed || why === "manual")
         this.record(
           "检查 " +

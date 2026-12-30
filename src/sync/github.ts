@@ -1,5 +1,6 @@
 import {
   AuthError,
+  Paused,
   Timeout,
   RetryAfter,
   type Bytes,
@@ -287,6 +288,10 @@ export class GitHub implements Remote {
       return "";
     }
   }
+  async verifyHead(head: string) {
+    if ((await this.latest()) !== head)
+      throw new Paused("远端已变化，请重新同步");
+  }
   async snapshot(previous?: string) {
     const head = (this.head = await this.latest());
     if (previous === head) return;
@@ -390,6 +395,7 @@ export class GitHub implements Remote {
     changes: Map<string, string | null>,
     load: (p: string) => Promise<Bytes>,
     message: string,
+    validate?: () => Promise<void>,
   ) {
     if (head && !this.tree) await this.snapshot();
     if (this.head !== head || (await this.latest()) !== head)
@@ -399,10 +405,13 @@ export class GitHub implements Remote {
       const first = [...changes].find(([, id]) => id);
       if (!first) throw Error("空仓库没有可提交内容");
       const path = first[0];
+      const content = base64(await load(path));
+      await this.verifyHead(head);
+      await validate?.();
       const init = await this.get<{ commit: { sha: string } }>(
         "/contents/" + path.split("/").map(segment).join("/"),
         "PUT",
-        { message, content: base64(await load(path)) },
+        { message, content },
       );
       head = init.commit.sha;
       if (changes.size === 1) return head;
@@ -442,6 +451,8 @@ export class GitHub implements Remote {
       tree: next.sha,
       parents: [head],
     });
+    if (validate) await this.verifyHead(head);
+    await validate?.();
     await this.get("/git/refs/" + this.ref(), "PATCH", {
       sha: commit.sha,
       force: false,

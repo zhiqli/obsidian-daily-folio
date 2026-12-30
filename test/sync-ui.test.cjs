@@ -233,6 +233,7 @@ async function run(method, t) {
         stat: async (p) =>
           disk.has(p) ? { type: "file", mtime: 1, size: 5 } : null,
         list: async () => ({ files: [...disk.keys()], folders: [] }),
+        process: async (p, update) => disk.set(p, update(disk.get(p))),
         writeBinary: async (p, data) =>
           disk.set(p, Buffer.from(data).toString()),
         readBinary: async (p) => new TextEncoder().encode(disk.get(p)).buffer,
@@ -418,6 +419,20 @@ async function run(method, t) {
   assert.equal(summary.querySelector("small").textContent, "已同步");
   assert.equal(doc.querySelectorAll(".df-sync-controls button").length, 2);
   summary.click();
+  assert.equal(p.sync.c.automatic, false);
+  const preAuto = requests.length;
+  p.sync.trigger("timer");
+  assert.equal(requests.length, preAuto);
+  await click("开启自动同步");
+  await wait(() => p.sync.c.automatic && !p.sync.busy);
+  await click("暂停自动同步");
+  await wait(() => !p.sync.c.automatic);
+  assert.equal(settings.get("daily-folio-sync").automatic, false);
+  commands.get("sync")();
+  await wait(() => !p.sync.busy);
+  assert.equal(p.sync.c.automatic, false);
+  await click("开启自动同步");
+  await wait(() => p.sync.c.automatic && !p.sync.busy);
   await click("owner/notes · main");
   await wait(() => find("确认同步"));
   assert(!find("使用 GitHub 登录"));
@@ -487,6 +502,8 @@ async function run(method, t) {
     fn();
   };
   const change = [...events][initial + 1];
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.method(performance, "now", () => Date.now());
   change({ path: "phone.md" });
   change({ path: "phone.md" });
   assert.equal(due(30000).length, 1);
@@ -521,6 +538,8 @@ async function run(method, t) {
         await new Promise((resolve) => window.setTimeout(resolve, 6001));
         return { head: "bulk", files: new Map(base) };
       },
+      verifyHead: async (head) => assert(["bulk", "done"].includes(head)),
+      read: async () => new Uint8Array(blob),
       publish: async () => {
         writes++;
         return "done";
@@ -568,9 +587,18 @@ async function run(method, t) {
   await slow();
   await click("确认同步");
   await slow();
+  assert.equal(opened, beforeManual + 1);
+  await wait(() => find("核对选择"));
+  assert.equal(writes, 0);
+  const deletes = doc.querySelectorAll("aside select");
+  assert.equal(deletes.length, 11);
+  for (const select of deletes) pick(select, "local");
+  await click("核对选择");
+  assert.equal(writes, 0);
+  await click("确认执行所选覆盖与删除");
   await wait(() => !p.sync.busy);
   adapter.list = originalList;
-  assert.equal(opened, beforeManual + 1);
+  assert.equal(opened, beforeManual + 2);
   assert.equal(writes, 1);
   assert.equal(notices.length, 0);
   p.sync.connection = originalConnection;
@@ -699,6 +727,11 @@ async function run(method, t) {
   await click("保留两边（本地在前）");
   await click("编辑合并结果");
   await wait(() => editor()?.value === "top\nmac\nphone\nend");
+  await click("保存到本地");
+  await wait(() => notices.length > 0);
+  assert.match(notices.pop(), /等待冷却/);
+  assert.equal(disk.get("phone.md"), marked);
+  t.mock.timers.tick(300000);
   disk.set("phone.md", marked + "new");
   await click("保存到本地");
   await wait(() => notices.length > 0);
@@ -715,6 +748,65 @@ async function run(method, t) {
   const n = requests.length;
   window.dispatchEvent(new window.Event("focus"));
   assert.equal(requests.length, n);
+  // Re-open the verified backup through the actual status UI; download is a
+  // separate blob, never a write to the vault adapter.
+  commands.get("sync-status")();
+  await click("本机备份");
+  await wait(() => find("预览和导出"));
+  const filter = doc.querySelector("aside input");
+  filter.value = "phone.md";
+  filter.dispatchEvent(new window.Event("input"));
+  const detail = [...doc.querySelectorAll("aside details")].find((d) =>
+    d.textContent.includes("phone.md"),
+  );
+  assert(detail);
+  detail.open = true;
+  detail.querySelector("button").click();
+  await wait(() => detail.querySelector("a"));
+  const bytes = await require("node:buffer")
+    .resolveObjectURL(detail.querySelector("a").href)
+    .arrayBuffer();
+  assert.equal(
+    Buffer.from(bytes).toString(),
+    detail.querySelector("textarea").value,
+  );
+  assert.equal(disk.get("phone.md"), "top\ncustom\nend");
+  p.sync.ui.dialog.close();
+  // A new conflict, cancel, restart this binding and verify no background retry.
+  const left = "local-distinct",
+    right = "cloud-distinct";
+  disk.set("phone.md", left);
+  p.sync.state.stamps.clear();
+  const rightId = require("node:crypto")
+    .createHash("sha1")
+    .update("blob " + right.length + "\0" + right)
+    .digest("hex");
+  let attempts = 0;
+  p.sync.connection = async () => ({
+    safe: async () => {},
+    remote: {
+      snapshot: async () => {
+        attempts++;
+        return { head: "new", files: new Map([["phone.md", rightId]]) };
+      },
+      read: async () => new TextEncoder().encode(right),
+      verifyHead: async (head) => assert.equal(head, "new"),
+    },
+  });
+  commands.get("sync")();
+  await wait(() => find("核对选择"));
+  p.sync.ui.dialog.close();
+  await wait(() => !p.sync.busy);
+  assert.equal(p.sync.policy.manual, true);
+  assert.equal(disk.get("phone.md"), left);
+  const beforeRestart = attempts;
+  p.sync.configure({ ...p.sync.c });
+  await wait(() => p.sync.ready);
+  assert.equal(p.sync.label, "待审查");
+  assert.equal(p.sync.risks[0].path, "phone.md");
+  p.sync.trigger("timer");
+  assert.equal(attempts, beforeRestart);
+  assert.equal(p.sync.policy.manual, true);
   toggle(false);
   assert(!p.sync.active);
   assert(!commands.has("sync"));

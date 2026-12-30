@@ -677,6 +677,13 @@ export class Folio extends ItemView {
     area: HTMLTextAreaElement;
     detach?: () => void;
   };
+  private opening = new Set<number>();
+  protects(path: string) {
+    return (
+      this.opening.size > 0 ||
+      (!!this.active && this.p.path(this.active.d) === path)
+    );
+  }
   private pendingEdit = 0;
   private popup?: HTMLElement;
   private hoverTimer?: number;
@@ -1041,6 +1048,8 @@ export class Folio extends ItemView {
         path +
         ":" +
         (names[i] === undefined ? "body" : "heading:" + label(names[i]));
+    this.opening.add(token);
+    this.p.sync.edits.changed(path, false);
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
       const base =
@@ -1074,7 +1083,7 @@ export class Folio extends ItemView {
         this.app.saveLocalStorage(draft, previous);
         this.app.saveLocalStorage(legacy, null);
       }
-      const saved = readDraft(draft);
+      const saved = this.p.sync.failedDrafts.get(draft) ?? readDraft(draft);
       this.endEdit();
       if (
         this.p.opts.nativeEditor &&
@@ -1188,6 +1197,7 @@ export class Folio extends ItemView {
       pasteImages(area, (file) => void insert(file));
       const discard = button(head, "取消", () => {
         this.app.saveLocalStorage(draft, null);
+        this.p.sync.failedDrafts.delete(draft);
         finish();
       });
       discard.title = "取消编辑并丢弃此草稿";
@@ -1205,10 +1215,12 @@ export class Folio extends ItemView {
             if (config !== this.config)
               throw Error("栏目设置已修改，请重新打开草稿");
             await this.p.write(d, i, area.value, folder, base, true, path);
+            this.p.sync.failedDrafts.delete(draft);
             if (readDraft(draft)?.text === area.value)
               this.app.saveLocalStorage(draft, null);
             finish();
           } catch (err) {
+            warning.setText("尚未保存，请先复制或导出");
             if (err instanceof TemplateFailure)
               diagnostic(errors, err.path, err);
             new Notice(String(err), 8000);
@@ -1221,12 +1233,51 @@ export class Folio extends ItemView {
       );
       save.disabled = !!conflict;
       area.readOnly = !!conflict;
-      const history = editHistory(area, () =>
-        this.app.saveLocalStorage(
-          draft,
-          area.value === initial ? null : { initial, text: area.value },
-        ),
+      const warning = el.createEl("small", {
+        cls: "df-save-warning",
+        attr: { role: "alert" },
+      });
+      head.after(warning);
+      if (this.p.sync.failedDrafts.has(draft))
+        warning.setText("尚未保存，请先复制或导出");
+      button(
+        footer,
+        "导出草稿",
+        () => {
+          const link = area.ownerDocument.createElement("a");
+          link.href = URL.createObjectURL(
+            new Blob([area.value], { type: "text/plain;charset=utf-8" }),
+          );
+          link.download = d + "-draft.txt";
+          link.click();
+          window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        },
+        "download",
       );
+      const history = editHistory(area, () => {
+        this.p.sync.edits.changed(path, false);
+        try {
+          const index = "daily-folio-draft-keys:" + path;
+          const keys = (this.app.loadLocalStorage(index) ?? []) as string[];
+          if (!keys.includes(draft))
+            this.app.saveLocalStorage(index, [...keys, draft]);
+          this.app.saveLocalStorage(
+            draft,
+            area.value === initial ? null : { initial, text: area.value },
+          );
+          if (area.value !== initial && readDraft(draft)?.text !== area.value)
+            throw Error();
+          this.p.sync.failedDrafts.delete(draft);
+          warning.setText("");
+        } catch {
+          this.p.sync.failedDrafts.set(draft, {
+            initial,
+            text: area.value,
+            path,
+          });
+          warning.setText("尚未保存，请先复制或导出");
+        }
+      });
       const remember = () => history.record();
       const links = wikiSuggest(this.app, area, path, remember);
       const markdown = markdownInput(area, indent, history, links.close);
@@ -1260,6 +1311,7 @@ export class Folio extends ItemView {
         links.update();
       };
       area.addEventListener("compositionstart", () => {
+        this.p.sync.edits.changed(path, false);
         composing = true;
         history.before();
         links.close();
@@ -1285,7 +1337,7 @@ export class Folio extends ItemView {
         if (links.keydown(e)) return;
         if (e.key === "Escape") {
           e.stopPropagation();
-          finish();
+          if (!warning.textContent) finish();
         }
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
@@ -1301,6 +1353,8 @@ export class Folio extends ItemView {
       if (!phone) el.scrollIntoView({ block: "nearest" });
     } catch (e) {
       new Notice(String(e));
+    } finally {
+      this.opening.delete(token);
     }
   }
   private async original(d: string) {
@@ -1376,6 +1430,10 @@ export class Folio extends ItemView {
       this.buffered = true;
       this.queuePaint();
     }
+  }
+  refreshWhenIdle() {
+    if (this.active && this.active.config === this.config && !this.mode) return;
+    this.update();
   }
   update() {
     if (!this.ready) return;
