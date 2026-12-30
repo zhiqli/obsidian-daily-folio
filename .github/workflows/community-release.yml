@@ -45,31 +45,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.6
+            ## 拾日 0.8.7
 
-            - 选择模板时可启用本机静态兼容模式，仅匹配 README 中的两种顶层属性。日期写为日记日期，天气留空。拾日不执行宏、不引用 weather 笔记、不修改原模板。今日天气仍按原设置尝试记录。
-            - 模板提示可选中和复制，包含库内路径、可用行号和处理建议。分享前请检查路径。
-            - 空模板兼容仅适用于新建日记。请在升级后首次打开库前下载原模板。只有本机存储正常，且首次库就绪时能确认此前已配置的模板为空或纯空白，才可继续仅写正文并保留栏目设置。新选模板必须有内容。使用兼容的旧空模板时，每次成功保存新建日记都会提示「日记已保存。旧模板为空，本次仅写入正文。」
+            **升级后请先核对旧草稿。** 在「同步状态 → 核对旧草稿」中按路径和旧栏目名查询，先把文字复制到库外。旧栏目名不确定时，请保持 Markdown 同步暂停。只有勾选并确认后才会解除整体暂停。未查询的旧草稿不会进入本机备份，确认后也不会自动保护对应文件。旧键和草稿仍留在本机，以后可按旧名找回。请勿清空本地存储。
 
-            ### 升级提示
+            - 最近修改的文件双向等待五分钟。打开的笔记、正在保存的文件和已识别的草稿继续受保护。下一轮允许的同步会重新检查，手动模式需再次发起。新连接默认手动同步，暂停自动同步后本地保存继续。
+            - 同步不删除本地文件。删除、同名新建和双方修改需要逐项核对。审查期间写入的新稿保留在磁盘，仍待审查。超过 100 个差异路径或 10 项删除时，整批先审查。
+            - 仅在核验备份并确认可使用原生 `Vault.process` 时，才会更新现有 Markdown。现有附件的远端更新和无法安全覆盖的文件保持待审。请从「同步状态 → 本机备份」导出双方版本后手动核对。备份限本设备和当前绑定。成功同步时清理已解决超过 30 天的新版记录，未决和旧记录保留。
+            - 同步状态保存成功后才更新内存基线。保存失败时保留待同步状态，存储恢复后可重试。
 
-            模板路径仅在本机生效，手机和电脑请分别检查。检测到模板修改或替换、成功重新选择或清除路径后，空模板兼容会失效。停用期间的变化和部分同名替换可能无法检测。模板为空且不符合兼容条件时会暂停建档。清除路径可恢复使用栏目，不会删除文件。
+            验证使用模拟宿主、网络、IndexedDB 和临时 Git 仓库。尚未在真实 Obsidian、手机或在线同步环境中验证。写入依赖宿主的原子性保证，请保留库外独立备份。
 
-            若提示检查结果无法保存，请先恢复本机存储并确认模板内容，或清除路径。若所有迁移检查结果均未能保存到本机，完全退出 Obsidian 后，下次启动可能把后来变空的模板误认为升级时已空。若模板恰在最后核验与实际建档之间被修改，拾日可能按核验时的内容创建日记。
+            ## Daily Folio 0.8.7
 
-            手机端尚未实机验证。
+            **Review legacy drafts after upgrading.** Open 同步状态 → 核对旧草稿, search by path and previous heading, and copy the text outside your vault. Keep Markdown sync paused if old headings are uncertain. Lifting the hold requires explicit acknowledgement in the dialog. Unqueried drafts are excluded from local backups and no longer protect their files after confirmation. Their keys and text remain available for later lookup by old heading. Do not clear local storage.
 
-            ## Daily Folio 0.8.6
+            - Recently changed files wait five minutes in both directions. Open notes, saves in progress and recognized drafts stay protected. The next eligible run checks again. In manual mode, start another run. New connections default to manual sync. Local saving continues while automatic sync is paused.
+            - Sync never deletes local files. Review deletions, same-name creations and concurrent edits individually. Text saved during deletion review stays on disk and remains pending. Batches with more than 100 changed paths or 10 deletions require review.
+            - Updating existing Markdown requires a verified backup and the native `Vault.process` operation. Remote changes to existing attachments and unsafe replacements remain pending. Export both versions from 同步状态 → 本机备份 and reconcile manually. Backups belong to this device and connection. Successful syncs prune resolved new records after 30 days. Legacy and unresolved records remain.
+            - In-memory baselines advance only after sync state is saved successfully. Failed saves remain pending and can be retried when storage recovers.
 
-            - Opt in per device to map the exact YAML fields documented in the README to the journal date and blank weather. Daily Folio runs no macros, reads no weather note and leaves the template untouched. Existing automatic weather settings still apply today.
-            - Select or copy diagnostics with vault-relative paths, available line numbers and guidance. Check paths before sharing.
-            - Blank template compatibility applies only to new notes. Download the original template before first opening the vault after upgrading. Body-only creation with sections preserved requires working local storage and a previously configured template verified as empty or whitespace-only when the vault first becomes ready. New selections require content. Each time you successfully save a new note using a compatible blank template, you’ll see “日记已保存。旧模板为空，本次仅写入正文。” (“Note saved. The previous template is blank, so only the body was written.”)
-
-            Template paths are local to each device. Check your phone and computer separately. Detected edits or replacements, successful reselection and clearing the path end compatibility. Changes while disabled and some same-name replacements may go undetected. Other blank templates block creation. Clearing the path restores configured sections and keeps the file.
-
-            If the check cannot be saved, restore local storage and verify the template or clear its path before restarting. If none of the migration check results were saved locally and you fully quit Obsidian, the next launch may mistake a template that became blank later for one that was already blank at upgrade. If the template changes between the final check and note creation, Daily Folio may use the content it checked.
-
-            Mobile hardware testing is pending.
+            Validation used simulated hosts, mock networking, an IndexedDB shim and temporary Git repositories. Live Obsidian, mobile hardware and online sync remain untested. Writes rely on the host's atomicity guarantee. Keep independent backups outside the vault.
         run: |
           gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Daily Folio $GITHUB_REF_NAME" \
