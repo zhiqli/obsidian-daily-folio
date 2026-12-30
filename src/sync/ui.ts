@@ -114,8 +114,6 @@ export class SyncUI {
       text: s.label,
     });
     this.manual = this.manualButton(el);
-    if (s.plugin.needsDraftReview)
-      button(el, "核对旧草稿", () => this.draftReview());
   }
   private manualButton(el: HTMLElement, close?: () => void) {
     const action = el.createEl("button", { cls: "df-sync-manual" });
@@ -785,7 +783,7 @@ export class SyncUI {
     const automatic = button(el, "", () => s.toggleAutomatic());
     const pending = el.createEl("small");
     button(el, "本机备份", () => this.backupList());
-    button(el, "核对旧草稿", () => this.draftReview());
+    button(el, "查找历史草稿", () => this.lookupDraft());
     const cancel = button(el, "取消本次同步", () => this.cancel());
     this.draw = () => {
       automatic.setText(
@@ -846,15 +844,15 @@ export class SyncUI {
     };
     this.draw();
   }
-  private draftReview() {
-    const m = this.modal("核对旧草稿"),
+  private lookupDraft() {
+    const m = this.modal("查找历史草稿"),
       el = m.contentEl,
       plugin = this.s.plugin;
     el.createEl("p", {
-      text: "旧版未记录所有栏目名。核对前暂停 Markdown 同步。按路径和改名前的栏目查询本库草稿，留空查正文。未找到不能证明没有其他草稿。",
+      text: "旧版未记录所有栏目名。按路径和改名前的栏目查询本库草稿，留空查正文。未找到不能证明没有其他草稿。",
     });
     el.createEl("p", {
-      text: "重要：未查询的旧草稿不会进入本机备份；确认核对后，未查询的旧草稿不再自动保护对应文件。旧键和草稿仍保留在本地存储，日后知道旧栏目名仍可在此找回；请勿删除旧键或旧草稿。若清空插件本地存储将无法恢复。",
+      text: "重要：无法枚举未知栏目名下的历史草稿。未识别的草稿不会进入本机备份，也无法自动保护对应文件。旧键仍保留在本地存储，日后知道旧栏目名仍可在此找回；请勿删除旧键或旧草稿。若清空插件本地存储将无法恢复。",
     });
     const path = field(el, "库内路径", "", "daily/2026-12-29.md"),
       heading = field(el, "旧栏目名", "", "");
@@ -869,29 +867,8 @@ export class SyncUI {
         "未找到该键，请核对路径及旧栏目名";
     });
     el.createEl("p", {
-      text: "请复制到库外。找到的草稿仍受保护，可恢复原栏目名后重开该栏目处理。旧名称不确定时请关闭此窗口，保持暂停。",
+      text: "请复制到库外。找到的草稿仍受保护，可恢复原栏目名后重开该栏目处理。",
     });
-    if (plugin.needsDraftReview) {
-      const ackRow = el.createEl("label");
-      const ack = ackRow.createEl("input", { type: "checkbox" });
-      ackRow.createSpan({
-        text: " 我已知晓：未查询的旧草稿不会进入本机备份，确认核对后不再自动保护；旧键仍保留在本地存储，可日后按旧栏目名找回。",
-      });
-      const confirm = button(el, "我已核对本库所有旧栏目及草稿", () => {
-        if (!ack.checked)
-          throw Error(
-            "请先勾选确认：未查询的旧草稿不会进入本机备份，确认核对后不再自动保护",
-          );
-        plugin.confirmDraftReview();
-        m.close();
-        this.render?.();
-        this.s.paint?.();
-      });
-      confirm.disabled = true;
-      ack.onchange = () => {
-        confirm.disabled = !ack.checked;
-      };
-    }
   }
   private async backupList() {
     const store = this.s.backups(),

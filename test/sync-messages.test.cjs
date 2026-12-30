@@ -73,11 +73,7 @@ function setup() {
     ItemView: class {},
     setIcon: noop,
   };
-  const {
-    DailyFolio,
-    SyncUI,
-    riskPaths,
-  } = new Function(
+  const { DailyFolio, SyncUI, riskPaths } = new Function(
     "module",
     "require",
     bundle + "\nreturn {DailyFolio,SyncUI,riskPaths}",
@@ -165,7 +161,7 @@ test("normal review dialog keeps the overwrite and delete confirmation", async (
   assert.equal((await pending).get("note.md"), "remote");
 });
 
-test("legacy draft review requires acknowledgement, warns about backups and keeps old keys", async () => {
+test("optional draft lookup, warns about backups and keeps old keys", async () => {
   const { window, doc, DailyFolio, SyncUI } = setup();
   const kv = new Map(),
     path = "2026-12-29.md",
@@ -178,19 +174,17 @@ test("legacy draft review requires acknowledgement, warns about backups and keep
     saveLocalStorage: (name, value) => kv.set(name, structuredClone(value)),
   };
   pl.opts = { sections: ["新栏目"], aliases: [], nativeEditor: false };
-  assert.equal(pl.needsDraftReview, true);
-  let painted = 0;
+
   const ui = new SyncUI({
     app: pl.app,
     plugin: pl,
     c: {},
     policy: {},
-    paint: () => painted++,
   });
-  ui.draftReview();
+  ui.lookupDraft();
   const aside = doc.querySelector("aside");
-  assert.match(aside.textContent, /未查询的旧草稿不会进入本机备份/);
-  assert.match(aside.textContent, /确认核对后不再自动保护/);
+  assert.match(aside.textContent, /未识别的草稿不会进入本机备份/);
+  assert.match(aside.textContent, /无法自动保护对应文件/);
   assert.match(aside.textContent, /旧键仍保留在本地存储/);
   const inputs = aside.querySelectorAll('input[type="text"]');
   assert.equal(inputs.length, 2);
@@ -201,28 +195,11 @@ test("legacy draft review requires acknowledgement, warns about backups and keep
     .click();
   await tick();
   assert.equal(aside.querySelector("textarea").value, draft.text);
-  assert(
-    kv.get("daily-folio-draft-keys:" + path).includes(key),
-  );
-  const confirm = [...aside.querySelectorAll("button")].find(
-    (button) => button.textContent === "我已核对本库所有旧栏目及草稿",
-  );
-  assert(confirm);
-  assert.equal(confirm.disabled, true);
-  confirm.click();
-  assert.equal(pl.needsDraftReview, true);
-  const ack = aside.querySelector('input[type="checkbox"]');
-  assert(ack);
-  ack.checked = true;
-  ack.dispatchEvent(new window.Event("change"));
-  assert.equal(confirm.disabled, false);
-  confirm.click();
-  await tick();
-  assert.equal(pl.needsDraftReview, false);
-  assert.equal(kv.get("daily-folio-reviewed-headings"), true);
+  assert(kv.get("daily-folio-draft-keys:" + path).includes(key));
+  assert(!aside.querySelector('input[type="checkbox"]'));
+  assert.doesNotMatch(aside.textContent, /已核对|保持暂停/);
+  assert(!kv.has("daily-folio-reviewed-headings"));
   assert.deepEqual(kv.get(key), draft);
-  assert(painted > 0);
-  assert(!doc.querySelector("aside"));
   // Old keys stay recoverable by heading even if the path index is lost later.
   kv.delete("daily-folio-draft-keys:" + path);
   assert.equal(pl.findLegacyDraft(path, "旧栏目"), draft.text);

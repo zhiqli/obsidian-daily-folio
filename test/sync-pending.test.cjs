@@ -110,7 +110,6 @@ for (const mobile of [false, true])
                 offref: noop,
               },
             };
-            pl.needsDraftReview = false;
             pl.opts = { sections: ["日记"] };
             pl.catalog = { source: { key: () => true } };
             pl.addCommand = pl.removeCommand = noop;
@@ -154,7 +153,7 @@ for (const mobile of [false, true])
             if (action === "draft") {
               const key = "daily-folio-section:" + path + ":heading:旧栏目";
               kv.set(key, { initial: old, text: draft });
-              pl.needsDraftReview = true;
+              pl.draftTitles.add("旧栏目");
               pl.opts = {
                 sections: ["新栏目"],
                 aliases: [],
@@ -163,11 +162,11 @@ for (const mobile of [false, true])
               sync.trigger("manual");
               await sync.running;
               assert(sync.waiting.has(path));
-              assert.match(sync.pendingSummary, /核对旧草稿/);
+              assert.equal(sync.waiting.get(path), "文件已打开或有草稿");
               assert.equal(disk, old);
               assert.equal(sync.state.base.get(path), id);
               pl.opts.aliases = [["新栏目", "旧栏目"]];
-              pl.confirmDraftReview();
+              pl.draftTitles.clear();
               assert(pl.protectedEditor(path));
               assert.equal(pl.findLegacyDraft(path, "旧栏目"), draft);
               pl.opts.aliases = [];

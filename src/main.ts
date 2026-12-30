@@ -68,7 +68,6 @@ export default class DailyFolio extends Plugin {
   private stopped = false;
   private writing = new Set<string>();
   private draftTitles = new Set<string>();
-  needsDraftReview = true;
   private rememberTitles() {
     const count = this.draftTitles.size;
     for (const name of this.opts.sections) this.draftTitles.add(label(name));
@@ -80,7 +79,7 @@ export default class DailyFolio extends Plugin {
           ...this.draftTitles,
         ]);
       } catch {
-        this.needsDraftReview = true;
+        // Keep known titles in memory for per-file protection this session.
       }
     }
   }
@@ -101,15 +100,9 @@ export default class DailyFolio extends Plugin {
       this.app.saveLocalStorage(index, [...known, key]);
       const verified = this.app.loadLocalStorage(index) as string[] | null;
       if (!verified?.includes(key))
-        throw Error("无法保存草稿索引，请保持暂停并恢复本机存储");
+        throw Error("无法保存草稿索引，请恢复本机存储后重试");
     }
     return value.text;
-  }
-  confirmDraftReview() {
-    this.app.saveLocalStorage("daily-folio-reviewed-headings", true);
-    if (this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true)
-      throw Error("未能保存核对结果");
-    this.needsDraftReview = false;
   }
   protectedEditor(path: string) {
     if (this.writing.has(path)) return true;
@@ -125,7 +118,6 @@ export default class DailyFolio extends Plugin {
         return true;
     }
     if (!/\.md$/i.test(path)) return false;
-    if (this.needsDraftReview) return true;
     const load = (key: string) => this.app.loadLocalStorage(key) as unknown;
     const keys = new Set(
       (load("daily-folio-draft-keys:" + path) ?? []) as string[],
@@ -166,20 +158,6 @@ export default class DailyFolio extends Plugin {
       (this.app.loadLocalStorage("daily-folio-known-headings") ??
         []) as string[],
     );
-    this.needsDraftReview =
-      this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true;
-    if (
-      this.needsDraftReview &&
-      !saved &&
-      !this.sync.c.binding &&
-      !this.draftTitles.size
-    ) {
-      try {
-        this.confirmDraftReview();
-      } catch {
-        this.needsDraftReview = true;
-      }
-    }
     this.rememberTitles();
     this.legacy.prepare(saved?.legacyBlank);
     let source: JournalSource;

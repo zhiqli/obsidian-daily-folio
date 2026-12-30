@@ -18,6 +18,8 @@ test(
   "mobile keeps Git worktrees intact without loading Node modules",
   run.bind(null, "mobile-git"),
 );
+for (const mode of ["unbound", "changed", "equal", "review"])
+  test("upgrade without reviewed headings " + mode, run.bind(null, mode));
 async function run(method, t) {
   const { window } = new JSDOM("<main></main>", { pretendToBeVisual: true });
   global.window = window;
@@ -203,10 +205,11 @@ async function run(method, t) {
     },
   };
   const bundle = {};
-  new Function(
+  const stores = new Function(
     "module",
     "require",
-    fs.readFileSync(process.env.FOLIO_BUNDLE || "main.js", "utf8"),
+    fs.readFileSync(process.env.FOLIO_BUNDLE || "main.js", "utf8") +
+      "\nreturn {DeviceStore,emptyState}",
   )(bundle, (k) => {
     if (k === "obsidian") return fake;
     assert.equal(method, "git", "unexpected desktop dependency: " + k);
@@ -249,6 +252,35 @@ async function run(method, t) {
     },
   };
   Object.setPrototypeOf(p.app.vault, Vault.prototype);
+  const upgrade = ["unbound", "changed", "equal", "review"].includes(method);
+  const binding = crypto.randomUUID();
+  if (upgrade) {
+    settings.set("daily-folio-settings", { sections: ["日记"] });
+    if (method !== "unbound") {
+      settings.set("daily-folio-sync", {
+        binding,
+        enabled: true,
+        confirmed: true,
+        automatic: false,
+      });
+      const state = stores.emptyState();
+      state.initialized = true;
+      for (let i = 0; i < 2023; i++) {
+        disk.set(i + ".md", "hello");
+        state.base.set(i + ".md", id);
+      }
+      settings.set("daily-folio-queue-" + binding, [...disk.keys()]);
+      if (method === "review") {
+        settings.set("daily-folio-review-" + binding, true);
+        settings.set("daily-folio-risks-" + binding, [
+          { path: "0.md", reason: "远端已删除" },
+        ]);
+      }
+      const store = new stores.DeviceStore(binding);
+      await store.save(state);
+      store.close();
+    }
+  }
   await p.onload();
   t.after(() => p.onunload());
   const row = p.settings.getSettingDefinitions().at(-1).items[0];
@@ -272,6 +304,66 @@ async function run(method, t) {
     await wait(() => find(s) && !find(s).disabled);
     find(s).click();
   };
+  if (upgrade) {
+    const s = p.sync;
+    assert(!settings.has("daily-folio-reviewed-headings"));
+    if (method === "unbound") {
+      assert(!p.protectedEditor("0.md"));
+      assert(!s.c.automatic);
+      return;
+    }
+    await wait(() => s.ready);
+    if (method === "review") {
+      assert(s.awaitingUser);
+      assert.equal(s.risks[0].path, "0.md");
+      return;
+    }
+    const files = new Map(s.state.base);
+    const uploaded = [];
+    if (method === "changed") {
+      disk.set("0.md", "world");
+      const stat = p.app.vault.adapter.stat;
+      p.app.vault.adapter.stat = async (path) =>
+        path === "0.md"
+          ? { type: "file", mtime: Date.now(), size: 5 }
+          : stat(path);
+    }
+    s.connection = async () => ({
+      safe: async () => {},
+      remote: {
+        snapshot: async () => ({ head: "head", files }),
+        verifyHead: async () => {},
+        publish: async (_, outgoing, read) => {
+          for (const path of outgoing.keys())
+            uploaded.push([path, Buffer.from(await read(path)).toString()]);
+          return "next";
+        },
+      },
+    });
+    s.trigger("manual");
+    await s.running;
+    t.diagnostic(s.status + " " + s.pendingSummary);
+    assert.equal(s.waiting.size, method === "changed" ? 1 : 0);
+    assert.equal(s.state.base.get("0.md"), id);
+    assert.deepEqual(settings.get("daily-folio-queue-" + binding), []);
+    assert(!settings.has("daily-folio-reviewed-headings"));
+    assert.deepEqual(uploaded, []);
+    if (method === "changed") {
+      assert.equal(s.waiting.get("0.md"), "等待冷却");
+      assert.match(s.pendingSummary, /待同步 1 项$/);
+      p.app.vault.adapter.stat = async () => ({
+        type: "file",
+        mtime: 2,
+        size: 5,
+      });
+      s.toggleAutomatic();
+      await s.running;
+      assert.deepEqual(uploaded, [["0.md", "world"]]);
+      assert.notEqual(s.state.base.get("0.md"), id);
+    }
+    assert.match(s.pendingSummary, /待同步 0 项/);
+    return;
+  }
   toggle(true);
   assert.equal(requests.length, 0);
   assert(!commands.has("sync"));

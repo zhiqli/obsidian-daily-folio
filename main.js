@@ -13233,8 +13233,6 @@ var SyncUI = class {
       text: s.label
     });
     this.manual = this.manualButton(el);
-    if (s.plugin.needsDraftReview)
-      button2(el, "\u6838\u5BF9\u65E7\u8349\u7A3F", () => this.draftReview());
   }
   manualButton(el, close) {
     const action2 = el.createEl("button", { cls: "df-sync-manual" });
@@ -13834,7 +13832,7 @@ var SyncUI = class {
     const automatic = button2(el, "", () => s.toggleAutomatic());
     const pending = el.createEl("small");
     button2(el, "\u672C\u673A\u5907\u4EFD", () => this.backupList());
-    button2(el, "\u6838\u5BF9\u65E7\u8349\u7A3F", () => this.draftReview());
+    button2(el, "\u67E5\u627E\u5386\u53F2\u8349\u7A3F", () => this.lookupDraft());
     const cancel = button2(el, "\u53D6\u6D88\u672C\u6B21\u540C\u6B65", () => this.cancel());
     this.draw = () => {
       automatic.setText(
@@ -13884,13 +13882,13 @@ var SyncUI = class {
     };
     this.draw();
   }
-  draftReview() {
-    const m = this.modal("\u6838\u5BF9\u65E7\u8349\u7A3F"), el = m.contentEl, plugin = this.s.plugin;
+  lookupDraft() {
+    const m = this.modal("\u67E5\u627E\u5386\u53F2\u8349\u7A3F"), el = m.contentEl, plugin = this.s.plugin;
     el.createEl("p", {
-      text: "\u65E7\u7248\u672A\u8BB0\u5F55\u6240\u6709\u680F\u76EE\u540D\u3002\u6838\u5BF9\u524D\u6682\u505C Markdown \u540C\u6B65\u3002\u6309\u8DEF\u5F84\u548C\u6539\u540D\u524D\u7684\u680F\u76EE\u67E5\u8BE2\u672C\u5E93\u8349\u7A3F\uFF0C\u7559\u7A7A\u67E5\u6B63\u6587\u3002\u672A\u627E\u5230\u4E0D\u80FD\u8BC1\u660E\u6CA1\u6709\u5176\u4ED6\u8349\u7A3F\u3002"
+      text: "\u65E7\u7248\u672A\u8BB0\u5F55\u6240\u6709\u680F\u76EE\u540D\u3002\u6309\u8DEF\u5F84\u548C\u6539\u540D\u524D\u7684\u680F\u76EE\u67E5\u8BE2\u672C\u5E93\u8349\u7A3F\uFF0C\u7559\u7A7A\u67E5\u6B63\u6587\u3002\u672A\u627E\u5230\u4E0D\u80FD\u8BC1\u660E\u6CA1\u6709\u5176\u4ED6\u8349\u7A3F\u3002"
     });
     el.createEl("p", {
-      text: "\u91CD\u8981\uFF1A\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF1B\u786E\u8BA4\u6838\u5BF9\u540E\uFF0C\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u518D\u81EA\u52A8\u4FDD\u62A4\u5BF9\u5E94\u6587\u4EF6\u3002\u65E7\u952E\u548C\u8349\u7A3F\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u65E5\u540E\u77E5\u9053\u65E7\u680F\u76EE\u540D\u4ECD\u53EF\u5728\u6B64\u627E\u56DE\uFF1B\u8BF7\u52FF\u5220\u9664\u65E7\u952E\u6216\u65E7\u8349\u7A3F\u3002\u82E5\u6E05\u7A7A\u63D2\u4EF6\u672C\u5730\u5B58\u50A8\u5C06\u65E0\u6CD5\u6062\u590D\u3002"
+      text: "\u91CD\u8981\uFF1A\u65E0\u6CD5\u679A\u4E3E\u672A\u77E5\u680F\u76EE\u540D\u4E0B\u7684\u5386\u53F2\u8349\u7A3F\u3002\u672A\u8BC6\u522B\u7684\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u4E5F\u65E0\u6CD5\u81EA\u52A8\u4FDD\u62A4\u5BF9\u5E94\u6587\u4EF6\u3002\u65E7\u952E\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u65E5\u540E\u77E5\u9053\u65E7\u680F\u76EE\u540D\u4ECD\u53EF\u5728\u6B64\u627E\u56DE\uFF1B\u8BF7\u52FF\u5220\u9664\u65E7\u952E\u6216\u65E7\u8349\u7A3F\u3002\u82E5\u6E05\u7A7A\u63D2\u4EF6\u672C\u5730\u5B58\u50A8\u5C06\u65E0\u6CD5\u6062\u590D\u3002"
     });
     const path = field(el, "\u5E93\u5185\u8DEF\u5F84", "", "daily/2026-12-29.md"), heading = field(el, "\u65E7\u680F\u76EE\u540D", "", "");
     const preview = el.createEl("textarea", {
@@ -13902,29 +13900,8 @@ var SyncUI = class {
       preview.value = plugin.findLegacyDraft(path.value.trim(), heading.value) ?? "\u672A\u627E\u5230\u8BE5\u952E\uFF0C\u8BF7\u6838\u5BF9\u8DEF\u5F84\u53CA\u65E7\u680F\u76EE\u540D";
     });
     el.createEl("p", {
-      text: "\u8BF7\u590D\u5236\u5230\u5E93\u5916\u3002\u627E\u5230\u7684\u8349\u7A3F\u4ECD\u53D7\u4FDD\u62A4\uFF0C\u53EF\u6062\u590D\u539F\u680F\u76EE\u540D\u540E\u91CD\u5F00\u8BE5\u680F\u76EE\u5904\u7406\u3002\u65E7\u540D\u79F0\u4E0D\u786E\u5B9A\u65F6\u8BF7\u5173\u95ED\u6B64\u7A97\u53E3\uFF0C\u4FDD\u6301\u6682\u505C\u3002"
+      text: "\u8BF7\u590D\u5236\u5230\u5E93\u5916\u3002\u627E\u5230\u7684\u8349\u7A3F\u4ECD\u53D7\u4FDD\u62A4\uFF0C\u53EF\u6062\u590D\u539F\u680F\u76EE\u540D\u540E\u91CD\u5F00\u8BE5\u680F\u76EE\u5904\u7406\u3002"
     });
-    if (plugin.needsDraftReview) {
-      const ackRow = el.createEl("label");
-      const ack = ackRow.createEl("input", { type: "checkbox" });
-      ackRow.createSpan({
-        text: " \u6211\u5DF2\u77E5\u6653\uFF1A\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u786E\u8BA4\u6838\u5BF9\u540E\u4E0D\u518D\u81EA\u52A8\u4FDD\u62A4\uFF1B\u65E7\u952E\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u53EF\u65E5\u540E\u6309\u65E7\u680F\u76EE\u540D\u627E\u56DE\u3002"
-      });
-      const confirm = button2(el, "\u6211\u5DF2\u6838\u5BF9\u672C\u5E93\u6240\u6709\u65E7\u680F\u76EE\u53CA\u8349\u7A3F", () => {
-        if (!ack.checked)
-          throw Error(
-            "\u8BF7\u5148\u52FE\u9009\u786E\u8BA4\uFF1A\u672A\u67E5\u8BE2\u7684\u65E7\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u786E\u8BA4\u6838\u5BF9\u540E\u4E0D\u518D\u81EA\u52A8\u4FDD\u62A4"
-          );
-        plugin.confirmDraftReview();
-        m.close();
-        this.render?.();
-        this.s.paint?.();
-      });
-      confirm.disabled = true;
-      ack.onchange = () => {
-        confirm.disabled = !ack.checked;
-      };
-    }
   }
   async backupList() {
     const store = this.s.backups(), m = this.modal("\u672C\u673A\u5907\u4EFD");
@@ -14156,7 +14133,7 @@ var SyncController = class {
     };
   }
   get pendingSummary() {
-    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + (this.plugin.needsDraftReview ? " \xB7 Markdown \u6682\u505C\uFF0C\u8BF7\u6838\u5BF9\u65E7\u8349\u7A3F" : "") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (this.waiting.size ? this.waiting.size + " \u9879\u4EE5\u4E0A" : "\u6570\u91CF\u672A\u77E5");
+    return (this.c.automatic && !this.policy.manual ? "\u81EA\u52A8\u540C\u6B65\u5DF2\u5F00\u542F" : "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C") + " \xB7 \u672C\u5730\u4FDD\u5B58\u7EE7\u7EED \xB7 \u5F85\u540C\u6B65 " + (this.waiting.size ? this.waiting.size + (this.changed.size || this.busy || this.awaitingUser ? " \u9879\u4EE5\u4E0A" : " \u9879") : this.label === "\u5DF2\u540C\u6B65" && !this.changed.size ? "0 \u9879" : "\u6570\u91CF\u672A\u77E5");
   }
   backups() {
     if (!this.store) throw Error("\u672C\u673A\u8BB0\u5F55\u5C1A\u672A\u5C31\u7EEA");
@@ -14834,7 +14811,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     this.stopped = false;
     this.writing = /* @__PURE__ */ new Set();
     this.draftTitles = /* @__PURE__ */ new Set();
-    this.needsDraftReview = true;
   }
   rememberTitles() {
     const count = this.draftTitles.size;
@@ -14847,7 +14823,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
           ...this.draftTitles
         ]);
       } catch {
-        this.needsDraftReview = true;
       }
     }
   }
@@ -14864,15 +14839,9 @@ var DailyFolio = class extends import_obsidian14.Plugin {
       this.app.saveLocalStorage(index, [...known, key]);
       const verified = this.app.loadLocalStorage(index);
       if (!verified?.includes(key))
-        throw Error("\u65E0\u6CD5\u4FDD\u5B58\u8349\u7A3F\u7D22\u5F15\uFF0C\u8BF7\u4FDD\u6301\u6682\u505C\u5E76\u6062\u590D\u672C\u673A\u5B58\u50A8");
+        throw Error("\u65E0\u6CD5\u4FDD\u5B58\u8349\u7A3F\u7D22\u5F15\uFF0C\u8BF7\u6062\u590D\u672C\u673A\u5B58\u50A8\u540E\u91CD\u8BD5");
     }
     return value.text;
-  }
-  confirmDraftReview() {
-    this.app.saveLocalStorage("daily-folio-reviewed-headings", true);
-    if (this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true)
-      throw Error("\u672A\u80FD\u4FDD\u5B58\u6838\u5BF9\u7ED3\u679C");
-    this.needsDraftReview = false;
   }
   protectedEditor(path) {
     if (this.writing.has(path)) return true;
@@ -14888,7 +14857,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
         return true;
     }
     if (!/\.md$/i.test(path)) return false;
-    if (this.needsDraftReview) return true;
     const load = (key) => this.app.loadLocalStorage(key);
     const keys = new Set(
       load("daily-folio-draft-keys:" + path) ?? []
@@ -14920,14 +14888,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     this.draftTitles = new Set(
       this.app.loadLocalStorage("daily-folio-known-headings") ?? []
     );
-    this.needsDraftReview = this.app.loadLocalStorage("daily-folio-reviewed-headings") !== true;
-    if (this.needsDraftReview && !saved && !this.sync.c.binding && !this.draftTitles.size) {
-      try {
-        this.confirmDraftReview();
-      } catch {
-        this.needsDraftReview = true;
-      }
-    }
     this.rememberTitles();
     this.legacy.prepare(saved?.legacyBlank);
     let source;

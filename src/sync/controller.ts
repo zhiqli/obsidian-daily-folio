@@ -69,9 +69,15 @@ export class SyncController {
       (this.c.automatic && !this.policy.manual
         ? "自动同步已开启"
         : "自动同步已暂停") +
-      (this.plugin.needsDraftReview ? " · Markdown 暂停，请核对旧草稿" : "") +
       " · 本地保存继续 · 待同步 " +
-      (this.waiting.size ? this.waiting.size + " 项以上" : "数量未知")
+      (this.waiting.size
+        ? this.waiting.size +
+          (this.changed.size || this.busy || this.awaitingUser
+            ? " 项以上"
+            : " 项")
+        : this.label === "已同步" && !this.changed.size
+          ? "0 项"
+          : "数量未知")
     );
   }
   backups() {

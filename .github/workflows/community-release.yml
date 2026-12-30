@@ -45,9 +45,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_NOTES: |
-            ## 拾日 0.8.7
+            ## 拾日 0.8.8
 
-            **升级后请先核对旧草稿。** 在「同步状态 → 核对旧草稿」中按路径和旧栏目名查询，先把文字复制到库外。旧栏目名不确定时，请保持 Markdown 同步暂停。只有勾选并确认后才会解除整体暂停。未查询的旧草稿不会进入本机备份，确认后也不会自动保护对应文件。旧键和草稿仍留在本机，以后可按旧名找回。请勿清空本地存储。
+            升级后沿用本机同步设置。下次扫描按实际差异和等待原因重算数量，仍需审查的操作会保留。插件无法枚举未知旧栏目名下的草稿。未识别的草稿不会进入本机备份，也无法自动保护对应文件。旧键和正文保留在本机，请勿清空本地存储。可在「同步状态 → 查找历史草稿」按路径和旧栏目名查询，查到后会加入保护索引。
 
             - 最近修改的文件双向等待五分钟。打开的笔记、正在保存的文件和已识别的草稿继续受保护。下一轮允许的同步会重新检查，手动模式需再次发起。新连接默认手动同步，暂停自动同步后本地保存继续。
             - 同步不删除本地文件。删除、同名新建和双方修改需要逐项核对。审查期间写入的新稿保留在磁盘，仍待审查。超过 100 个差异路径或 10 项删除时，整批先审查。
@@ -56,9 +56,9 @@ jobs:
 
             验证使用模拟宿主、网络、IndexedDB 和临时 Git 仓库。尚未在真实 Obsidian、手机或在线同步环境中验证。写入依赖宿主的原子性保证，请保留库外独立备份。
 
-            ## Daily Folio 0.8.7
+            ## Daily Folio 0.8.8
 
-            **Review legacy drafts after upgrading.** Open 同步状态 → 核对旧草稿, search by path and previous heading, and copy the text outside your vault. Keep Markdown sync paused if old headings are uncertain. Lifting the hold requires explicit acknowledgement in the dialog. Unqueried drafts are excluded from local backups and no longer protect their files after confirmation. Their keys and text remain available for later lookup by old heading. Do not clear local storage.
+            Upgrades keep your sync preferences. The next scan recounts changes and deferred files while preserving pending reviews. The host cannot list drafts under unknown former headings. Unrecognized drafts are missing from local backups and cannot protect their files automatically. Keys and text stay on this device. Avoid clearing local storage. Optionally use 同步状态 → 查找历史草稿 with the path and previous heading to find and index a draft for protection.
 
             - Recently changed files wait five minutes in both directions. Open notes, saves in progress and recognized drafts stay protected. The next eligible run checks again. In manual mode, start another run. New connections default to manual sync. Local saving continues while automatic sync is paused.
             - Sync never deletes local files. Review deletions, same-name creations and concurrent edits individually. Text saved during deletion review stays on disk and remains pending. Batches with more than 100 changed paths or 10 deletions require review.
