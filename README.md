@@ -101,6 +101,10 @@ Saved entries are ordinary vault files and sync through your existing setup. Dai
 
 ### Optional GitHub sync
 
+Automatic sync coalesces focus, visibility and reconnect notifications. A check normally suppresses repeated notifications for 30 seconds. Invalid timer intervals reset to five minutes. Excluded files do not trigger sync. After writing a file, Daily Folio checks its contents and subsequent edits before clearing duplicate notifications. New edits stay queued. The count remains unverified until scanning completes.
+
+If both scan guards fail, sync pauses. Keep independent copies of both versions, restore storage and use 立即同步 to review differences. An unclean shutdown may also require review. Changes are held for confirmation before replacing either version.
+
 Manual sync can upload an open Markdown or Daily Folio note when only the local file changed and every editor matches the saved file. Sync reads the file again and checks all editors before publishing. Typing, IME composition, unsaved text, pending saves, drafts and unverifiable states defer the upload with a reason. Automatic sync still skips open notes. Save and close affected editors before reviewing incoming changes, deletions or overwrites.
 
 After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Until a scan verifies the count, sync shows 数量待核实 (count pending verification) and keeps queued paths for comparison. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.

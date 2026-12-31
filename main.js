@@ -12788,6 +12788,7 @@ async function scan2(run) {
     paths,
     upstream,
     taken,
+    excluded,
     stamps,
     mark
   };
@@ -12818,7 +12819,8 @@ async function synchronize(run) {
     } finally {
       await run.scanGuard?.(false);
     }
-    if (snapshot) run.scanned?.(snapshot.paths, snapshot.stamps);
+    if (snapshot)
+      run.scanned?.(snapshot.paths, snapshot.stamps, snapshot.excluded);
     if (pending?.size !== size) run.persistUncertain?.();
     return snapshot;
   }
@@ -13021,6 +13023,7 @@ async function synchronize(run) {
       const written = await local.read(p);
       if ((written ? await blobId(written) : null) !== (bytes ? await blobId(bytes) : null) || protection.open(p))
         throw new Paused("\u843D\u76D8\u671F\u95F4\u6587\u4EF6\u6216\u7F16\u8F91\u72B6\u6001\u53D8\u5316\uFF0C\u5F85\u590D\u6838 \xB7 " + p);
+      if (bytes) run.written?.(p, await blobId(bytes));
     }
   };
   const download = async (id, p) => {
@@ -14267,7 +14270,10 @@ var SyncController = class {
     this.countVerified = false;
     this.queueMarked = false;
     this.seenNetworkLoss = false;
-    this.lastStart = 0;
+    this.lastStart = -Infinity;
+    this.blockedBindings = /* @__PURE__ */ new Set();
+    this.eventSerial = 0;
+    this.pendingEvent = /* @__PURE__ */ new Map();
     this.ready = false;
     this.awaitingUser = false;
     this.failuresShown = /* @__PURE__ */ new Set();
@@ -14327,6 +14333,32 @@ var SyncController = class {
     }
     this.persist();
     this.paint();
+  }
+  // Leave a durable signal even if both guard stores become unwritable
+  // later in this session. An unclean exit requires conservative review.
+  armSession() {
+    const binding = this.c.binding, key = "daily-folio-session-" + binding;
+    const previous = this.app.loadLocalStorage(key);
+    if ((previous || this.state.sessionGuard) && previous !== "clean")
+      this.blockedBindings.add(binding);
+    this.state.sessionGuard = true;
+    this.watchedBinding = binding;
+    try {
+      this.app.saveLocalStorage(key, "active");
+      if (this.app.loadLocalStorage(key) !== "active")
+        this.blockedBindings.add(binding);
+    } catch {
+      this.blockedBindings.add(binding);
+    }
+    this.cleanup.push(() => {
+      this.watchedBinding = void 0;
+      if (!this.blockedBindings.has(binding)) {
+        try {
+          this.app.saveLocalStorage(key, "clean");
+        } catch {
+        }
+      }
+    });
   }
   get app() {
     return this.plugin.app;
@@ -14489,25 +14521,44 @@ var SyncController = class {
     });
   }
   watch() {
+    this.armSession();
+    const configured = exclusions(this.c.rules, /* @__PURE__ */ new Map());
+    this.excluded = configured;
     const sessionKey = "daily-folio-queue-" + this.c.binding;
     const vault = this.app.vault;
     const change = (path) => {
       if (protectedPath(path)) return;
+      if (/(^|\/)\.gitignore$/.test(path)) this.excluded = configured;
+      else {
+        try {
+          if (this.excluded?.(path, this.state.base.has(path))) return;
+        } catch {
+        }
+      }
+      const echo = !this.busy ? this.echo : void 0;
+      this.pendingEvent.set(path, ++this.eventSerial);
       this.edits.changed(path);
       this.countVerified = false;
       this.changed.add(path);
       if (!this.queueMarked) {
-        const saved = this.app.loadLocalStorage(sessionKey);
-        this.app.saveLocalStorage(sessionKey, [
-          .../* @__PURE__ */ new Set([...saved ?? [], path, "*"])
-        ]);
-        this.queueMarked = true;
+        try {
+          const saved = this.app.loadLocalStorage(sessionKey);
+          this.app.saveLocalStorage(sessionKey, [
+            .../* @__PURE__ */ new Set([...saved ?? [], path, "*"])
+          ]);
+          this.queueMarked = true;
+        } catch {
+          this.blockedBindings.add(this.c.binding);
+        }
       }
       this.state.stamps.delete(path);
       this.status = "\u5F85\u540C\u6B65";
       if (!this.busy) {
         this.paint();
         this.schedule();
+        if (echo)
+          void echo(path, this.eventSerial).catch(() => {
+          });
       }
     };
     for (const event of ["create", "modify", "delete"]) {
@@ -14555,6 +14606,7 @@ var SyncController = class {
     );
     listen(window, "focus", () => this.trigger("focus"));
     listen(window, "offline", () => {
+      if (!this.seenNetworkLoss) this.beforeLoss = this.status;
       this.seenNetworkLoss = true;
       this.status = "\u79BB\u7EBF\u4F7F\u7528";
       this.paint();
@@ -14562,9 +14614,15 @@ var SyncController = class {
     listen(window, "online", () => {
       if (this.seenNetworkLoss) {
         this.seenNetworkLoss = false;
+        if (this.status === "\u79BB\u7EBF\u4F7F\u7528")
+          this.status = this.beforeLoss ?? "\u5F85\u540C\u6B65";
+        this.beforeLoss = void 0;
         this.trigger("online");
+        this.paint();
       }
     });
+    if (!Number.isInteger(this.c.minutes) || this.c.minutes < 1 || this.c.minutes > 1440)
+      this.c.minutes = 5;
     const interval = window.setInterval(() => {
       if (!doc.hidden) this.trigger("timer");
     }, this.c.minutes * 6e4);
@@ -14611,7 +14669,14 @@ var SyncController = class {
   }
   stop() {
     this.screen.stop();
+    if (this.busy && this.watchedBinding)
+      this.blockedBindings.add(this.watchedBinding);
     this.session++;
+    this.echo = void 0;
+    this.pendingEvent.clear();
+    this.lastStart = -Infinity;
+    this.beforeLoss = void 0;
+    this.seenNetworkLoss = false;
     this.ready = false;
     this.awaitingUser = false;
     this.busy = false;
@@ -14747,7 +14812,7 @@ var SyncController = class {
   }
   icon(el) {
     const name = this.label;
-    const icon = this.awaitingUser && !this.busy ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" ? "cloud-check" : "cloud-upload";
+    const icon = this.awaitingUser && !this.busy ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" && !this.needsCount ? "cloud-check" : "cloud-upload";
     el.empty();
     (0, import_obsidian13.setIcon)(el, icon);
     const display = this.displayLabel;
@@ -14800,7 +14865,9 @@ var SyncController = class {
         );
       return;
     }
-    if (why === "focus" && Date.now() - this.lastStart < 2e3) return;
+    const elapsed = Date.now() - this.lastStart;
+    if (["focus", "hide", "online"].includes(why) && elapsed >= 0 && elapsed < 3e4 && !this.policy.offline)
+      return;
     if (!this.network && !once) {
       this.status = "\u7B49\u5F85 Wi-Fi";
       this.paint();
@@ -14816,6 +14883,7 @@ var SyncController = class {
     const id = this.session;
     window.clearTimeout(this.timer);
     this.lastStart = Date.now();
+    this.echo = void 0;
     this.ui.cancelled = false;
     this.busy = true;
     this.progress = "\u68C0\u67E5\u8FDC\u7AEF\u66F4\u65B0";
@@ -14887,6 +14955,8 @@ var SyncController = class {
         protection.check,
         this.atomicUpdate()
       );
+      const sessionKey = "daily-folio-session-" + c.binding;
+      const recovering = this.blockedBindings.has(c.binding) || this.app.loadLocalStorage(sessionKey) === "blocked";
       const key = "daily-folio-unverified-base-" + c.binding;
       const fallback = "daily-folio-scan-guard-" + c.binding;
       const readPaths = (name) => this.app.loadLocalStorage(name) ?? [];
@@ -14916,6 +14986,15 @@ var SyncController = class {
             localGuard = true;
             return;
           } catch {
+            this.blockedBindings.add(c.binding);
+            try {
+              this.app.saveLocalStorage(sessionKey, "blocked");
+            } catch {
+            }
+            try {
+              writePaths(key, ["*", ...uncertain]);
+            } catch {
+            }
             throw new Paused(
               "\u65E0\u6CD5\u4FDD\u5B58\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02"
             );
@@ -14926,10 +15005,15 @@ var SyncController = class {
           localGuard = false;
         }
       };
-      if (uncertain.size) {
+      if (recovering) {
+        for (const p of state.base.keys()) uncertain.add(p);
+        state.stamps.clear();
+      }
+      if (recovering || uncertain.size) {
         state.head = void 0;
         for (const p of uncertain) state.stamps.delete(p);
       }
+      const ownWrites = /* @__PURE__ */ new Map();
       const result = await synchronize({
         scanGuard,
         uncertain,
@@ -14938,7 +15022,14 @@ var SyncController = class {
         protection,
         resolved,
         settled,
-        scanned: (paths, stamps) => {
+        written: (path, hash) => ownWrites.set(path, hash),
+        scanned: (paths, stamps, excluded) => {
+          this.excluded = excluded;
+          if (recovering) {
+            for (const p of paths) uncertain.add(p);
+            if (state.conflicts.size || !paths.length && why !== "manual")
+              throw new Paused("\u540C\u6B65\u4FDD\u62A4\u4E2D\u65AD\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u624B\u52A8\u6838\u5BF9\u53CC\u65B9\u7248\u672C");
+          }
           recover = () => {
             const waiting = /* @__PURE__ */ new Map();
             const differences = new Set(paths);
@@ -14960,7 +15051,7 @@ var SyncController = class {
           };
         },
         reviewPending: this.awaitingUser,
-        quick: quick && !dirty.size,
+        quick: !recovering && quick && !dirty.size,
         local,
         remote,
         check,
@@ -15019,6 +15110,13 @@ var SyncController = class {
         await scanGuard(false);
         check();
       }
+      if (recovering && why === "manual" && !protection.waiting.size && !state.conflicts.size) {
+        const value = this.watchedBinding === c.binding ? "active" : null;
+        this.app.saveLocalStorage(sessionKey, value);
+        if ((this.app.loadLocalStorage(sessionKey) ?? null) !== value)
+          throw new Paused("\u65E0\u6CD5\u786E\u8BA4\u6062\u590D\u72B6\u6001\uFF0C\u5DF2\u6682\u505C");
+        this.blockedBindings.delete(c.binding);
+      }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
@@ -15030,6 +15128,42 @@ var SyncController = class {
       if (removed) this.record("\u6E05\u7406\u5DF2\u89E3\u51B3\u8D85\u8FC7 30 \u5929\u7684\u5907\u4EFD " + removed + " \u9879");
       policy.success();
       this.last = (/* @__PURE__ */ new Date()).toLocaleString();
+      const matchesWrite = async (p, serial) => {
+        const hash = ownWrites.get(p);
+        if (!hash || state.base.get(p) !== hash || this.waiting.has(p))
+          return false;
+        const bytes = await local.read(p);
+        return !!bytes && await blobId(bytes) === hash && serial === this.pendingEvent.get(p) && !protection.open(p);
+      };
+      for (const p of ownWrites.keys()) {
+        const serial = this.pendingEvent.get(p);
+        if (serial !== void 0 && this.changed.has(p) && await matchesWrite(p, serial)) {
+          check();
+          if (this.pendingEvent.get(p) === serial) this.changed.delete(p);
+        }
+      }
+      check();
+      if (ownWrites.size && !this.changed.size && !this.waiting.size && !this.awaitingUser && !state.conflicts.size) {
+        const expires = performance.now() + 3e4;
+        const echo = async (p, serial) => {
+          if (performance.now() > expires || !await matchesWrite(p, serial))
+            return;
+          check();
+          if (this.echo !== echo || this.busy || !this.changed.has(p) || this.pendingEvent.get(p) !== serial || protection.open(p))
+            return;
+          if (this.changed.size === 1)
+            this.app.saveLocalStorage("daily-folio-queue-" + c.binding, []);
+          this.changed.delete(p);
+          this.pendingEvent.delete(p);
+          if (this.changed.size) return;
+          this.queueMarked = false;
+          this.countVerified = true;
+          window.clearTimeout(this.timer);
+          this.status = "\u5DF2\u540C\u6B65";
+          this.paint();
+        };
+        this.echo = echo;
+      }
       this.status = this.waiting.size ? "\u5C1A\u672A\u540C\u6B65 \xB7 " + this.waiting.size + " \u9879 \xB7 " + [...new Set(this.waiting.values())].join("\u3001") : this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
       if (result.changed || why === "manual")
@@ -15069,6 +15203,8 @@ var SyncController = class {
     } finally {
       this.screen.stop();
       if (id === this.session) {
+        if (!this.countVerified) this.echo = void 0;
+        this.pendingEvent.clear();
         try {
           const queue = [...this.changed];
           this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
@@ -15079,6 +15215,8 @@ var SyncController = class {
               this.needsCount ? true : { queue }
             );
         } catch {
+          this.blockedBindings.add(c.binding);
+          this.echo = void 0;
           this.countVerified = false;
           this.status = "\u672C\u673A\u5B58\u50A8\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02";
         }

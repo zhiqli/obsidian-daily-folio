@@ -1,10 +1,12 @@
 # Daily Folio 0.8.11 · 最终本地候选版
 
+自动同步会合并短时间内的聚焦、显隐和联网通知，启动检查后 30 秒内的重复通知通常不会再触发检查。无效的定时间隔回到 5 分钟。排除规则命中的文件不会触发同步。同步写入后，拾日会核对磁盘内容和后续编辑事件，只清除已确认的重复通知。真正的新改动会保留，扫描完成前显示「数量待核实」。
+
 手动「立即同步」可上传仍然打开的 Markdown 或拾日笔记，前提是只有本地发生变化，所有编辑器的已保存内容都与磁盘一致。提交前会重读文件并核对编辑状态。输入、组词、未保存、正在保存、有草稿或无法核实时会跳过并显示原因。自动同步仍跳过打开的文件。遇到远端修改、删除或覆盖，请先保存并关闭相关编辑器，再同步核对。
 
 打开的笔记与磁盘、远端一致时，同步会核验并保存共同版本，后续单端撤回会按主动修改处理。磁盘一致但仍有未保存编辑时，状态会说明编辑内容尚未同步。若核验、审查或保存中断，后续差异可能需要逐项核对。请保留本机存储和备份。
 
-每次同步扫描前，拾日会按当前绑定单独保存保护记录。扫描或基线写入中断后，未核实路径再次出现差异时需先审查。若扫描中应用退出，原先跟踪的其他路径也可能需要审查。若本机数据库和备用存储都无法写入，本次同步会在扫描前停止。此时没有新记录可供重启后判断哪一端曾回退。请先断网，保留双方独立副本，恢复存储并手动核对版本后再联网同步。请勿清除本机数据。
+每次启用同步时，拾日会按当前绑定预先记录会话状态。若扫描保护记录和备用记录均无法写入，拾日会暂停同步。请保留双方独立副本，恢复存储后点「立即同步」逐项核对。异常退出也可能触发审查。确认前不会按旧基线自动覆盖。 已启用保护的绑定若丢失会话标记，重启后也会要求核对。旧版从未记录过的会话、所有记录被清空或存储故障前未能留下任何证据的操作，无法从两份文件推断撤回方向。此时请先离线核对，勿清除本机数据。
 
 令牌刷新后，拾日会重新核对远端分支、磁盘内容和编辑状态。若版本变化，本轮停止提交，请重新同步并核对差异。空白标签页和延迟加载的占位视图不再让全库等待，打开或正在加载的编辑器只保护对应笔记，已识别草稿仍受保护。热重载后，旧版拾日加载中的笔记只有数字请求编号。加载结束前，旧会话编辑记录中的其他笔记也可能暂缓同步。无法确认路径时，同步会暂停，请等加载结束后重试。扫描前显示「数量待核实」，旧队列中的路径会保留到重新核对。完整扫描后取消审查，待同步数量按路径去重，保留未决风险和扫描期间的新改动。
 
@@ -21,11 +23,13 @@
 
 ## English
 
+Automatic sync coalesces focus, visibility and reconnect notifications. A check normally suppresses repeated notifications for 30 seconds. Invalid timer intervals reset to five minutes. Excluded files do not trigger sync. After writing a file, Daily Folio checks its contents and subsequent edits before clearing duplicate notifications. New edits stay queued. The count remains unverified until scanning completes.
+
 Manual sync can upload an open Markdown or Daily Folio note when only the local file changed and every editor matches the saved file. Sync reads the file again and checks all editors before publishing. Typing, IME composition, unsaved text, pending saves, drafts and unverifiable states defer the upload with a reason. Automatic sync still skips open notes. Save and close affected editors before reviewing incoming changes, deletions or overwrites.
 
 When an open note matches both disk and remote, sync verifies and records that common version so a later one-sided revert counts as a change. Unsaved edits are reported even when disk and remote match. Interrupted checks, reviews or saves may require individual review on the next sync. Keep local storage and backups intact.
 
-Each sync records a guard for this connection before scanning. If a scan or checkpoint is interrupted, later differences on unverified paths require review. An app exit during scanning may also require review of other tracked paths. If neither the local database nor fallback storage can record the guard, sync stops before scanning. Without a durable record, a restart cannot identify which side reverted. Stay offline, keep separate copies of both versions, restore storage and compare them before reconnecting. Keep local data intact.
+Daily Folio records the session for each connection before scanning. If both scan guards fail, sync pauses. Keep independent copies of both versions, restore storage and use 立即同步 to review differences. An unclean shutdown may also require review. Changes are held for confirmation before replacing either version. A missing session marker after migration also requires review. For legacy sessions, erased records or failures that left no durable evidence, the files alone cannot show which side reverted. Compare them offline and keep local storage intact.
 
 After a token refresh, Daily Folio checks the remote branch, disk contents and editor state again. If a version changed, sync stops before publishing. Sync again to review the latest differences. Empty tabs and deferred views no longer block the vault. Open and opening editors protect their own notes, and recognized drafts remain protected. After a hot reload, older editors identify pending loads only by request number. Other notes edited in that session may also wait until loading finishes. If the target cannot be identified, sync pauses. Retry after loading finishes. Until a scan verifies the count, sync shows 数量待核实 (count pending verification) and keeps queued paths for comparison. Cancelling review after a complete scan counts each pending path once and preserves unresolved risks and new changes.
 

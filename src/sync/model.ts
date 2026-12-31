@@ -100,6 +100,7 @@ export type State = {
   links?: Set<string>;
   head?: string;
   initialized?: boolean;
+  sessionGuard?: boolean;
   // Interrupted upload or merge. Only acknowledge the exact bytes seen on retry.
   sent?: Map<string, string | null>;
   writing?: { path: string; after: string; remote: string; markers: boolean };

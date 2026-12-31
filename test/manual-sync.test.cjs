@@ -111,7 +111,9 @@ async function boot(options = {}) {
       isIosApp: false,
       isDesktop: !mobile,
     },
-    setIcon: () => {},
+    setIcon: (el, name) => {
+      el.dataset.icon = name;
+    },
   };
   const {
     DailyFolio,
@@ -248,6 +250,13 @@ async function boot(options = {}) {
   };
   sync.connection = async () => ({ safe: async () => {}, remote });
   sync.ready = true;
+  if (options.clock) {
+    sync.c.minutes = options.clock.minutes;
+    window.setInterval = (callback, delay) => {
+      Object.assign(options.clock, { callback, delay });
+      return 1;
+    };
+  }
   sync.watch();
   const modify = (path, content) => {
     disk.set(path, content);
@@ -1472,6 +1481,10 @@ for (const type of ["markdown", "daily-folio"]) {
   test("real git same session guard failure " + type, (t) =>
     gitRevert(t, true),
   );
+  for (const side of ["local", "remote"])
+    test("git preflight blocked " + type + " " + side, (t) =>
+      gitRevert(t, side),
+    );
   async function gitRevert(t, failure) {
     const h = await common(t, type);
     const root = fs.mkdtempSync(
@@ -1508,14 +1521,45 @@ for (const type of ["markdown", "daily-folio"]) {
     const path = work + "/a.md";
     h.pl.app.vault.adapter.readBinary = async () =>
       h.encode(fs.readFileSync(path, "utf8")).buffer;
+    if (failure === "remote") {
+      const set = h.disk.set.bind(h.disk);
+      h.disk.set = (p, text) => {
+        fs.writeFileSync(path, text);
+        return set(p, text);
+      };
+    }
     for (const value of ["B", "A"]) {
-      if (value === "A") {
+      const remote = failure === "remote";
+      if (value === "A" && remote) {
+        h.leaves[type] = [];
+        fs.writeFileSync(peer + "/a.md", "A");
+        git(
+          peer,
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-am",
+          "revert",
+        );
+      } else if (value === "A") {
         h.leaves[type] = [];
         h.modify("a.md", "A");
       }
-      fs.writeFileSync(path, value);
+      if (!remote || value === "B") fs.writeFileSync(path, value);
       if (failure && value === "B") {
         const restore = breakJournal(h, "marker");
+        if (failure !== true) {
+          h.sync.store.writeGuard = async () => {
+            throw Error("abort");
+          };
+          h.pl.app.saveLocalStorage = () => {
+            throw Error("quota");
+          };
+        }
         await manual(h);
         restore();
         assert.notEqual(h.sync.label, "已同步");
@@ -1530,8 +1574,8 @@ for (const type of ["markdown", "daily-folio"]) {
         };
         await manual(h);
         assert.equal(h.sync.label, "待审查");
-        assert.equal(fs.readFileSync(path, "utf8"), "A");
-        assert.equal(git(peer, "show", "HEAD:a.md"), "B");
+        assert.equal(fs.readFileSync(path, "utf8"), remote ? "B" : "A");
+        assert.equal(git(peer, "show", "HEAD:a.md"), remote ? "A" : "B");
         assert.equal(git(work, "show", ":a.md"), "A");
         assert.equal(git(work, "show", "HEAD:a.md"), "A");
         const store = h.sync.store;
@@ -1542,7 +1586,8 @@ for (const type of ["markdown", "daily-folio"]) {
         );
         assert.deepEqual(copies.sort(), ["A", "B"]);
         h.sync.ui.confirm = async () => "merge";
-        h.sync.ui.reviewRisks = async () => new Map([["a.md", "local"]]);
+        h.sync.ui.reviewRisks = async () =>
+          new Map([["a.md", remote ? "remote" : "local"]]);
       }
       await manual(h);
       assert.equal(h.sync.label, "已同步", h.sync.lastError);
@@ -1885,4 +1930,361 @@ for (const silent of [true, false])
     assert.equal(h.sync.label, "待审查");
     assert.equal(h.disk.get("a.md"), "A");
     assert.equal(h.cloud.get("a.md"), "B");
+  });
+
+for (const type of ["markdown", "daily-folio"])
+  for (const mobile of [false, true])
+    for (const side of ["local", "remote"])
+      for (const retry of ["same", "restart", "timer", "boot"])
+        for (const silent of [false, true])
+          test(
+            "both scan guards fail " +
+              [type, mobile, side, retry, silent].join(" "),
+            async (t) => {
+              let now = Date.now();
+              t.mock.method(Date, "now", () => now);
+              t.mock.method(performance, "now", () => now);
+              const h = await common(t, type, mobile),
+                app = h.pl.app,
+                write = app.saveLocalStorage,
+                store = h.sync.store,
+                guard = store.writeGuard;
+              h.sync.c.automatic = ["timer", "boot"].includes(retry);
+              h.sync.persist();
+              let primary = 0,
+                secondary = 0;
+              store.writeGuard = async () => {
+                primary++;
+                throw Error("abort");
+              };
+              app.saveLocalStorage = (k, v) => {
+                if (k === "daily-folio-scan-guard-" + h.binding && v) {
+                  secondary++;
+                  if (silent) return;
+                  throw Error("quota");
+                }
+                write(k, v);
+              };
+              await manual(h);
+              app.saveLocalStorage = write;
+              store.writeGuard = guard;
+              assert.deepEqual(
+                [primary, secondary, h.snapshots.length],
+                [1, 1, 0],
+              );
+              assert.match(h.sync.status, /暂停/);
+              await baseline(h, "A");
+              h.leaves[type] = [];
+              if (side === "local") h.modify("a.md", "A");
+              else h.setRemote("a.md", "A");
+              now += 301000;
+              if (["boot", "restart"].includes(retry)) await restartQueue(h);
+              const s = h.sync;
+              s.ui.reviewRisks = async () => {
+                throw new h.Paused("cancel");
+              };
+              if (retry !== "boot") {
+                s.trigger(retry === "timer" ? "timer" : "manual");
+                await s.running;
+              }
+              assert.equal(s.label, "待审查");
+              assert.equal(h.disk.get("a.md"), side === "local" ? "A" : "B");
+              assert.equal(h.cloud.get("a.md"), side === "local" ? "B" : "A");
+              await baseline(h, "A");
+              const copies = await Promise.all(
+                (await s.store.listBackups()).map(async (b) =>
+                  h.decode(await s.store.restore(b.key)),
+                ),
+              );
+              assert.deepEqual(copies.sort(), ["A", "B"]);
+              s.ui.confirm = async () => "merge";
+              s.ui.reviewRisks = async () => new Map([["a.md", side]]);
+              await manual(h);
+              assert.equal(h.disk.get("a.md"), "A");
+              assert.equal(h.cloud.get("a.md"), "A");
+              await baseline(h, "A");
+              assert.equal(s.label, "已同步");
+            },
+          );
+for (const restart of [true, false])
+  test(
+    "session prearmed before total storage failure " + restart,
+    async (t) => {
+      const h = await common(t, "markdown"),
+        app = h.pl.app,
+        write = app.saveLocalStorage,
+        store = h.sync.store,
+        guard = store.writeGuard;
+      store.writeGuard = async () => {
+        throw Error("abort");
+      };
+      app.saveLocalStorage = () => {
+        throw Error("quota");
+      };
+      try {
+        await manual(h);
+      } finally {
+        app.saveLocalStorage = write;
+        store.writeGuard = guard;
+      }
+      assert.equal(h.snapshots.length, 0);
+      h.leaves.markdown = [];
+      h.modify("a.md", "A");
+      if (restart) await restartQueue(h);
+      h.sync.ui.reviewRisks = async () => {
+        throw new h.Paused("cancel");
+      };
+      await manual(h);
+      assert.equal(h.sync.label, "待审查");
+      assert.equal(h.disk.get("a.md"), "A");
+      assert.equal(h.cloud.get("a.md"), "B");
+    },
+  );
+
+function assertIdle(h) {
+  const s = h.sync;
+  assert.equal(s.label, "已同步");
+  assert.equal(s.displayLabel, "已同步");
+  assert.match(s.pendingSummary, /待同步 0 项$/);
+  const icon = h.doc.body.createDiv();
+  s.icon(icon);
+  assert.equal(icon.dataset.icon, "cloud-check");
+  assert.equal(icon.getAttribute("aria-label"), "已同步");
+  assert.deepEqual(h.kv.get("daily-folio-queue-" + h.binding), []);
+  assert.equal(s.queueMarked, false);
+}
+for (const event of ["focus", "visibility", "online", "excluded"]) {
+  test("one event per second " + event, async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const h = await boot({ automatic: true });
+    t.after(h.cleanup);
+    await manual(h);
+    const fire = (name) => h.window.dispatchEvent(new h.window.Event(name));
+    for (let i = 1; i <= 61; i++) {
+      now += 1000;
+      if (event === "focus") fire(event);
+      if (event === "online") {
+        fire("offline");
+        fire("online");
+      }
+      if (event === "visibility") {
+        Object.defineProperty(h.doc, "hidden", {
+          configurable: true,
+          value: !!(i % 2),
+        });
+        h.doc.dispatchEvent(new h.window.Event("visibilitychange"));
+      }
+      if (event === "excluded") {
+        for (const action of ["modify", "create", "delete"])
+          for (const path of [
+            ".obsidian/workspace.json",
+            ".obsidian/plugins/daily-folio/data.json",
+            ".obsidian/plugins/other/main.js",
+            ".git/index",
+            ".env",
+          ])
+            h.events[action]({ path });
+        h.events.rename(
+          { path: ".obsidian/workspace-mobile.json" },
+          ".obsidian/workspace.json",
+        );
+      }
+      await h.sync.running;
+      assertIdle(h);
+    }
+    assert.equal(h.snapshots.length, event === "excluded" ? 1 : 3);
+    await manual(h);
+    assert.equal(h.snapshots.length, event === "excluded" ? 2 : 4);
+  });
+}
+for (const minutes of [0, -1, 1 / 60, NaN, 1441, 1, 5, 1440]) {
+  test("validated timer " + minutes, async (t) => {
+    const clock = { minutes };
+    const h = await boot({ automatic: true, clock });
+    t.after(h.cleanup);
+    assert.equal(
+      clock.delay,
+      ([1, 5, 1440].includes(minutes) ? minutes : 5) * 60000,
+    );
+    clock.callback();
+    await h.sync.running;
+    assertIdle(h);
+    assert.equal(h.snapshots.length, 1);
+  });
+}
+for (const mode of ["inline", "late", "concurrent", "unrelated"]) {
+  test("host event " + mode, async (t) => {
+    const h = await boot({ automatic: true });
+    t.after(h.cleanup);
+    const set = h.disk.set.bind(h.disk);
+    h.disk.set = (path, text) => {
+      set(path, text);
+      if (mode !== "late") h.events.modify({ path });
+      return h.disk;
+    };
+    h.setRemote("a.md", "incoming");
+    if (mode === "concurrent" || mode === "unrelated")
+      h.remote.finish = async () =>
+        h.modify(mode === "concurrent" ? "a.md" : "b.md", "real edit");
+    await manual(h);
+    if (mode === "late") {
+      h.events.modify({ path: "a.md" });
+      await h.wait(() => !h.sync.changed.size);
+    }
+    if (mode === "inline" || mode === "late") {
+      assertIdle(h);
+      assert.equal(h.snapshots.length, 1);
+      h.modify("a.md", "different");
+      await tick();
+      assert(h.sync.changed.has("a.md"));
+    } else {
+      const p = mode === "concurrent" ? "a.md" : "b.md";
+      assert.deepEqual([...h.sync.changed], [p]);
+      assert.equal(h.disk.get(p), "real edit");
+      assert.equal(h.sync.status, "待同步");
+    }
+  });
+}
+for (const review of [false, true]) {
+  test("legacy queue after full comparison review=" + review, async (t) => {
+    const h = await boot({
+      automatic: true,
+      diskFiles: Object.fromEntries(
+        Array.from({ length: 1010 }, (_, i) => [i + ".md", "A"]),
+      ),
+    });
+    t.after(() => {
+      h.sync.unload();
+      h.cleanup();
+    });
+    h.kv.set("daily-folio-queue-" + h.binding, [...h.disk.keys(), "*"]);
+    if (review) h.kv.set("daily-folio-review-" + h.binding, true);
+    const s = await restartQueue(h);
+    if (review) {
+      assert.equal(h.snapshots.length, 0);
+      assert.match(s.displayLabel, /待审查.*数量待核实/);
+      s.ui.confirm = async () => "merge";
+      await manual(h);
+    }
+    assertIdle(h);
+    assert(!s.awaitingUser);
+    assert.equal(h.snapshots.length, review ? 2 : 1);
+    h.events.modify({ path: ".obsidian/hotkeys.json" });
+    assert(s.changed.has(".obsidian/hotkeys.json"));
+    assert.match(s.pendingSummary, /数量待核实/);
+  });
+}
+for (const mobile of [true, false])
+  test("rename and edit debounce mobile=" + mobile, async (t) => {
+    const h = await boot({ mobile, automatic: true });
+    t.after(h.cleanup);
+    await manual(h);
+    const timers = new Map();
+    let key = 0;
+    h.window.setTimeout = (fn, ms) => {
+      timers.set(++key, { fn, ms });
+      return key;
+    };
+    h.window.clearTimeout = (id) => timers.delete(id);
+    h.events.rename({ path: ".obsidian/workspace.json" }, "a.md");
+    h.events.rename({ path: "b.md" }, ".obsidian/workspace.json");
+    h.events.create({ path: "c.md" });
+    h.events.delete({ path: "d.md" });
+    assert.deepEqual([...h.sync.changed], ["a.md", "b.md", "c.md", "d.md"]);
+    assert.equal(timers.size, 1);
+    const timer = [...timers.values()][0];
+    assert.equal(timer.ms, mobile ? 3000 : 30000);
+    timer.fn();
+    await h.sync.running;
+    assert.equal(h.snapshots.length, 2);
+    assertIdle(h);
+  });
+test("late duplicate writes and unrelated changes stay distinct", async (t) => {
+  const h = await boot({
+    automatic: true,
+    diskFiles: { "a.md": "A", "b.md": "B" },
+  });
+  t.after(h.cleanup);
+  h.setRemote("a.md", "new A");
+  h.setRemote("b.md", "new B");
+  await manual(h);
+  for (const path of ["a.md", "b.md", "a.md"]) h.events.modify({ path });
+  await h.wait(() => !h.sync.changed.size);
+  assertIdle(h);
+  h.events.modify({ path: "a.md" });
+  h.modify("other.md", "fresh");
+  await h.wait(() => !h.sync.changed.has("a.md"));
+  assert.deepEqual([...h.sync.changed], ["other.md"]);
+  assert.match(h.sync.pendingSummary, /数量待核实/);
+});
+test("excluded nested paths do not trigger until ignore rules change", async (t) => {
+  const h = await boot({
+    automatic: true,
+    diskFiles: { ".gitignore": "ignored/", "a.md": "A" },
+  });
+  t.after(h.cleanup);
+  await manual(h);
+  h.events.modify({ path: "ignored/a.md" });
+  assertIdle(h);
+  h.modify(".gitignore", "");
+  h.modify("ignored/a.md", "new");
+  assert(h.sync.changed.has("ignored/a.md"));
+  await manual(h);
+  assert.equal(h.cloud.get("ignored/a.md"), "new");
+});
+test("quick focus checks never skip a queued path", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
+  const h = await boot({ automatic: true });
+  t.after(h.cleanup);
+  await manual(h);
+  let lists = 0;
+  const adapter = h.pl.app.vault.adapter,
+    list = adapter.list;
+  adapter.list = async (dir) => {
+    lists++;
+    return list(dir);
+  };
+  h.remote.snapshot = async () => undefined;
+  now += 31000;
+  h.sync.trigger("focus");
+  await h.sync.running;
+  assert.equal(lists, 0);
+  h.modify("a.md", "new");
+  now += 301000;
+  h.sync.trigger("focus");
+  await h.sync.running;
+  assert.equal(lists, 1);
+  assert.equal(h.cloud.get("a.md"), "new");
+  assertIdle(h);
+});
+
+for (const proof of ["active", null])
+  test("recovered session requires confirmation " + proof, async (t) => {
+    const h = await boot();
+    t.after(() => {
+      h.sync.unload();
+      h.cleanup();
+    });
+    await manual(h);
+    const old = h.sync,
+      store = old.store;
+    old.unload();
+    await store.close();
+    h.kv.set("daily-folio-session-" + h.binding, proof);
+    h.disk.set("a.md", "local");
+    const s = (h.sync = h.pl.sync = new h.SyncController(h.pl));
+    s.connection = old.connection;
+    s.start();
+    await h.wait(() => s.ready);
+    s.ui.reviewRisks = async () => {
+      throw new h.Paused("cancel");
+    };
+    await manual(h);
+    assert.equal(s.label, "待审查");
+    assert.equal(h.cloud.get("a.md"), "old");
+    assert.equal(h.disk.get("a.md"), "local");
+    assert.equal((await s.store.listBackups()).length, 2);
   });

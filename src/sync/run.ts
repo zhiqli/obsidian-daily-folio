@@ -22,6 +22,7 @@ export type Run = {
   local: Local;
   protection?: Protection;
   uncertain?: Set<string>;
+  written?: (path: string, id: string) => void;
   scanGuard?: (scanning: boolean) => Promise<void>;
   persistUncertain?: () => void;
   resolved?: Set<string>;
@@ -43,7 +44,11 @@ export type Run = {
   ) => Promise<Strategy>;
   reviewPending?: boolean;
   approved?: () => void;
-  scanned?: (paths: string[], stamps: Map<string, string>) => void;
+  scanned?: (
+    paths: string[],
+    stamps: Map<string, string>,
+    excluded: ReturnType<typeof exclusions>,
+  ) => void;
   checking?: (checked: number, total: number) => void;
   progress: (
     done: number,
@@ -249,6 +254,7 @@ export async function scan(
     paths,
     upstream,
     taken,
+    excluded,
     stamps,
     mark,
   };
@@ -284,7 +290,8 @@ export async function synchronize(run: Run) {
     } finally {
       await run.scanGuard?.(false);
     }
-    if (snapshot) run.scanned?.(snapshot.paths, snapshot.stamps);
+    if (snapshot)
+      run.scanned?.(snapshot.paths, snapshot.stamps, snapshot.excluded);
     if (pending?.size !== size) run.persistUncertain?.();
     return snapshot;
   }
@@ -531,6 +538,7 @@ export async function synchronize(run: Run) {
         protection.open(p)
       )
         throw new Paused("落盘期间文件或编辑状态变化，待复核 · " + p);
+      if (bytes) run.written?.(p, await blobId(bytes));
     }
   };
   const download = async (id: string, p: string) => {

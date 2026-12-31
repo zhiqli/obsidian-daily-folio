@@ -21,6 +21,7 @@ import {
   defaults,
   emptyState,
   protectedPath,
+  exclusions,
   type Config,
   type State,
   type Remote,
@@ -125,7 +126,44 @@ export class SyncController {
   private running?: Promise<void>;
   private currentUI?: SyncUI;
   private seenNetworkLoss = false;
-  private lastStart = 0;
+  private lastStart = -Infinity;
+  private blockedBindings = new Set<string>();
+  private watchedBinding?: string;
+  private excluded?: ReturnType<typeof exclusions>;
+  private echo?: (path: string, serial: number) => Promise<void>;
+  private eventSerial = 0;
+  private pendingEvent = new Map<string, number>();
+  private beforeLoss?: string;
+  // Leave a durable signal even if both guard stores become unwritable
+  // later in this session. An unclean exit requires conservative review.
+  private armSession() {
+    const binding = this.c.binding,
+      key = "daily-folio-session-" + binding;
+    const previous: unknown = this.app.loadLocalStorage(key);
+    // Legacy installations did not have a session guard. After migration
+    // a missing token must be treated like an unclean exit.
+    if ((previous || this.state.sessionGuard) && previous !== "clean")
+      this.blockedBindings.add(binding);
+    this.state.sessionGuard = true;
+    this.watchedBinding = binding;
+    try {
+      this.app.saveLocalStorage(key, "active");
+      if (this.app.loadLocalStorage(key) !== "active")
+        this.blockedBindings.add(binding);
+    } catch {
+      this.blockedBindings.add(binding);
+    }
+    this.cleanup.push(() => {
+      this.watchedBinding = undefined;
+      if (!this.blockedBindings.has(binding)) {
+        try {
+          this.app.saveLocalStorage(key, "clean");
+        } catch {
+          /* Leave the session armed. */
+        }
+      }
+    });
+  }
   constructor(readonly plugin: DailyFolio) {
     const key = "daily-folio-edits";
     this.edits = new Edits(
@@ -330,27 +368,50 @@ export class SyncController {
     });
   }
   private watch() {
+    this.armSession();
+    const configured = exclusions(this.c.rules, new Map());
+    this.excluded = configured;
     const sessionKey = "daily-folio-queue-" + this.c.binding;
     const vault = this.app.vault;
     const change = (path: string) => {
       if (protectedPath(path)) return;
+      if (/(^|\/)\.gitignore$/.test(path)) this.excluded = configured;
+      else {
+        try {
+          if (this.excluded?.(path, this.state.base.has(path))) return;
+        } catch {
+          /* Scan invalid paths to report them. */
+        }
+      }
+      const echo = !this.busy ? this.echo : undefined;
+      this.pendingEvent.set(path, ++this.eventSerial);
       this.edits.changed(path);
       this.countVerified = false;
       this.changed.add(path);
       // A restored queue may already contain thousands of paths. Keep those
       // entries and force a rescan on restart even if we exit before finally.
       if (!this.queueMarked) {
-        const saved = this.app.loadLocalStorage(sessionKey) as string[] | null;
-        this.app.saveLocalStorage(sessionKey, [
-          ...new Set([...(saved ?? []), path, "*"]),
-        ]);
-        this.queueMarked = true;
+        try {
+          const saved = this.app.loadLocalStorage(sessionKey) as
+            string[] | null;
+          this.app.saveLocalStorage(sessionKey, [
+            ...new Set([...(saved ?? []), path, "*"]),
+          ]);
+          this.queueMarked = true;
+        } catch {
+          // Keep the in-memory queue and require review if the process exits.
+          this.blockedBindings.add(this.c.binding);
+        }
       }
       this.state.stamps.delete(path);
       this.status = "待同步";
       if (!this.busy) {
         this.paint();
         this.schedule();
+        if (echo)
+          void echo(path, this.eventSerial).catch(() => {
+            /* Keep the event queued when verification fails. */
+          });
       }
     };
     for (const event of ["create", "modify", "delete"] as const) {
@@ -398,6 +459,7 @@ export class SyncController {
     );
     listen(window, "focus", () => this.trigger("focus"));
     listen(window, "offline", () => {
+      if (!this.seenNetworkLoss) this.beforeLoss = this.status;
       this.seenNetworkLoss = true;
       this.status = "离线使用";
       this.paint();
@@ -405,9 +467,19 @@ export class SyncController {
     listen(window, "online", () => {
       if (this.seenNetworkLoss) {
         this.seenNetworkLoss = false;
+        if (this.status === "离线使用")
+          this.status = this.beforeLoss ?? "待同步";
+        this.beforeLoss = undefined;
         this.trigger("online");
+        this.paint();
       }
     });
+    if (
+      !Number.isInteger(this.c.minutes) ||
+      this.c.minutes < 1 ||
+      this.c.minutes > 1440
+    )
+      this.c.minutes = 5;
     const interval = window.setInterval(() => {
       if (!doc.hidden) this.trigger("timer");
     }, this.c.minutes * 60000);
@@ -463,7 +535,14 @@ export class SyncController {
   }
   stop() {
     this.screen.stop();
+    if (this.busy && this.watchedBinding)
+      this.blockedBindings.add(this.watchedBinding);
     this.session++;
+    this.echo = undefined;
+    this.pendingEvent.clear();
+    this.lastStart = -Infinity;
+    this.beforeLoss = undefined;
+    this.seenNetworkLoss = false;
     this.ready = false;
     this.awaitingUser = false;
     this.busy = false;
@@ -624,7 +703,7 @@ export class SyncController {
             ? "cloud-off"
             : this.state.conflicts.size
               ? "cloud-alert"
-              : name === "已同步"
+              : name === "已同步" && !this.needsCount
                 ? "cloud-check"
                 : "cloud-upload";
     el.empty();
@@ -685,7 +764,16 @@ export class SyncController {
         );
       return;
     }
-    if (why === "focus" && Date.now() - this.lastStart < 2000) return;
+    // Lifecycle events often arrive in bursts. Preserve the edit debounce,
+    // explicit manual action and periodic checks independently.
+    const elapsed = Date.now() - this.lastStart;
+    if (
+      ["focus", "hide", "online"].includes(why) &&
+      elapsed >= 0 &&
+      elapsed < 30000 &&
+      !this.policy.offline
+    )
+      return;
     if (!this.network && !once) {
       this.status = "等待 Wi-Fi";
       this.paint();
@@ -702,6 +790,7 @@ export class SyncController {
     const id = this.session;
     window.clearTimeout(this.timer);
     this.lastStart = Date.now();
+    this.echo = undefined;
     this.ui.cancelled = false;
     this.busy = true;
     this.progress = "检查远端更新";
@@ -780,6 +869,10 @@ export class SyncController {
         protection.check,
         this.atomicUpdate(),
       );
+      const sessionKey = "daily-folio-session-" + c.binding;
+      const recovering =
+        this.blockedBindings.has(c.binding) ||
+        this.app.loadLocalStorage(sessionKey) === "blocked";
       const key = "daily-folio-unverified-base-" + c.binding;
       const fallback = "daily-folio-scan-guard-" + c.binding;
       const readPaths = (name: string) =>
@@ -812,6 +905,17 @@ export class SyncController {
             localGuard = true;
             return;
           } catch {
+            this.blockedBindings.add(c.binding);
+            try {
+              this.app.saveLocalStorage(sessionKey, "blocked");
+            } catch {
+              /* The pre-armed session still requires review. */
+            }
+            try {
+              writePaths(key, ["*", ...uncertain]);
+            } catch {
+              /* Keep the session barrier. */
+            }
             throw new Paused(
               "无法保存同步保护记录，已暂停。请保留双方版本，恢复存储后先核对差异",
             );
@@ -822,10 +926,15 @@ export class SyncController {
           localGuard = false;
         }
       };
-      if (uncertain.size) {
+      if (recovering) {
+        for (const p of state.base.keys()) uncertain.add(p);
+        state.stamps.clear();
+      }
+      if (recovering || uncertain.size) {
         state.head = undefined;
         for (const p of uncertain) state.stamps.delete(p);
       }
+      const ownWrites = new Map<string, string>();
       const result = await synchronize({
         scanGuard,
         uncertain,
@@ -834,7 +943,14 @@ export class SyncController {
         protection,
         resolved,
         settled,
-        scanned: (paths, stamps) => {
+        written: (path, hash) => ownWrites.set(path, hash),
+        scanned: (paths, stamps, excluded) => {
+          this.excluded = excluded;
+          if (recovering) {
+            for (const p of paths) uncertain.add(p);
+            if (state.conflicts.size || (!paths.length && why !== "manual"))
+              throw new Paused("同步保护中断，已暂停。请手动核对双方版本");
+          }
           recover = () => {
             const waiting = new Map<string, string>();
             const differences = new Set(paths);
@@ -856,7 +972,7 @@ export class SyncController {
           };
         },
         reviewPending: this.awaitingUser,
-        quick: quick && !dirty.size,
+        quick: !recovering && quick && !dirty.size,
         local,
         remote,
         check,
@@ -931,6 +1047,18 @@ export class SyncController {
         await scanGuard(false);
         check();
       }
+      if (
+        recovering &&
+        why === "manual" &&
+        !protection.waiting.size &&
+        !state.conflicts.size
+      ) {
+        const value = this.watchedBinding === c.binding ? "active" : null;
+        this.app.saveLocalStorage(sessionKey, value);
+        if ((this.app.loadLocalStorage(sessionKey) ?? null) !== value)
+          throw new Paused("无法确认恢复状态，已暂停");
+        this.blockedBindings.delete(c.binding);
+      }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
@@ -942,8 +1070,65 @@ export class SyncController {
       if (removed) this.record("清理已解决超过 30 天的备份 " + removed + " 项");
       policy.success();
       this.last = new Date().toLocaleString();
-      // Only the next scan can acknowledge events that arrived during this run.
-      // Comparing against a stale read here can drop a newer, already closed edit.
+      // Acknowledge a host echo only after the exact written bytes and event
+      // generation still match. All unrelated or concurrent edits stay queued.
+      const matchesWrite = async (p: string, serial: number) => {
+        const hash = ownWrites.get(p);
+        if (!hash || state.base.get(p) !== hash || this.waiting.has(p))
+          return false;
+        const bytes = await local.read(p);
+        return (
+          !!bytes &&
+          (await blobId(bytes)) === hash &&
+          serial === this.pendingEvent.get(p) &&
+          !protection.open(p)
+        );
+      };
+      for (const p of ownWrites.keys()) {
+        const serial = this.pendingEvent.get(p);
+        if (
+          serial !== undefined &&
+          this.changed.has(p) &&
+          (await matchesWrite(p, serial))
+        ) {
+          check();
+          if (this.pendingEvent.get(p) === serial) this.changed.delete(p);
+        }
+      }
+      check();
+      if (
+        ownWrites.size &&
+        !this.changed.size &&
+        !this.waiting.size &&
+        !this.awaitingUser &&
+        !state.conflicts.size
+      ) {
+        const expires = performance.now() + 30000;
+        const echo = async (p: string, serial: number) => {
+          if (performance.now() > expires || !(await matchesWrite(p, serial)))
+            return;
+          check();
+          if (
+            this.echo !== echo ||
+            this.busy ||
+            !this.changed.has(p) ||
+            this.pendingEvent.get(p) !== serial ||
+            protection.open(p)
+          )
+            return;
+          if (this.changed.size === 1)
+            this.app.saveLocalStorage("daily-folio-queue-" + c.binding, []);
+          this.changed.delete(p);
+          this.pendingEvent.delete(p);
+          if (this.changed.size) return;
+          this.queueMarked = false;
+          this.countVerified = true;
+          window.clearTimeout(this.timer);
+          this.status = "已同步";
+          this.paint();
+        };
+        this.echo = echo;
+      }
       this.status = this.waiting.size
         ? "尚未同步 · " +
           this.waiting.size +
@@ -1003,6 +1188,8 @@ export class SyncController {
       this.screen.stop();
 
       if (id === this.session) {
+        if (!this.countVerified) this.echo = undefined;
+        this.pendingEvent.clear();
         try {
           const queue = [...this.changed];
           this.app.saveLocalStorage("daily-folio-queue-" + c.binding, queue);
@@ -1013,6 +1200,8 @@ export class SyncController {
               this.needsCount ? true : { queue },
             );
         } catch {
+          this.blockedBindings.add(c.binding);
+          this.echo = undefined;
           this.countVerified = false;
           this.status =
             "本机存储异常，已暂停。请保留双方版本，恢复存储后先核对差异";
