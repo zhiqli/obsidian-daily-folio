@@ -127,6 +127,9 @@ export class SyncController {
   private currentUI?: SyncUI;
   private seenNetworkLoss = false;
   private lastStart = -Infinity;
+  // A clean token may predate an entire failed session. Trust inherited
+  // ancestors only after this controller verifies or resolves each path.
+  private inherited = new Set<string>();
   private blockedBindings = new Set<string>();
   private watchedBinding?: string;
   private excluded?: ReturnType<typeof exclusions>;
@@ -378,6 +381,8 @@ export class SyncController {
       if (id !== this.session) return;
       this.state = await store.load();
       if (id !== this.session) return;
+      this.inherited = new Set(this.state.base.keys());
+      this.state.stamps.clear();
       this.ready = true;
       if (this.active) this.watch();
       if ((this.policy.manual || this.awaitingUser) && !preview) this.paint();
@@ -848,7 +853,7 @@ export class SyncController {
     this.countVerified = false;
     const dirty = this.changed;
     this.changed = new Set();
-    if (dirty.has("*")) state.stamps.clear();
+    if (why === "manual" || dirty.has("*")) state.stamps.clear();
     else for (const p of dirty) state.stamps.delete(p);
     try {
       this.plugin.checkLegacyEditors?.();
@@ -964,6 +969,8 @@ export class SyncController {
       const ownWrites = new Map<string, string>();
       const result = await synchronize({
         scanGuard,
+        inherited: this.inherited,
+        restoredBinding: c.confirmed,
         uncertain,
         persistUncertain,
         state,
@@ -1068,6 +1075,7 @@ export class SyncController {
         },
       });
       check();
+      for (const p of resolved) this.inherited.delete(p);
       if (uncertain.size) {
         for (const p of resolved) uncertain.delete(p);
         persistUncertain();

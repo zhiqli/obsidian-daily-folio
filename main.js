@@ -12019,8 +12019,11 @@ var DeviceStore = class {
       request.onerror = () => reject(request.error ?? Error("\u65E0\u6CD5\u8BFB\u53D6\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55"));
     });
   }
-  writeGuard(paths) {
-    return this.put("state", "scan-guard", paths);
+  async writeGuard(paths) {
+    await this.put("state", "scan-guard", paths);
+    const stored = await this.loadGuard();
+    if (stored.length !== paths.length || paths.some((p, i) => stored[i] !== p))
+      throw Error("\u65E0\u6CD5\u6838\u5B9E\u626B\u63CF\u4FDD\u62A4\u8BB0\u5F55");
   }
   async put(store, key, value) {
     const db = await this.db;
@@ -12827,6 +12830,11 @@ async function synchronize(run) {
     let snapshot;
     try {
       snapshot = await scan2({ ...run, quick });
+      if (snapshot && run.inherited) {
+        for (const p of snapshot.paths)
+          if (run.inherited.has(p) || run.restoredBinding && snapshot.initial.has(p))
+            pending?.add(p);
+      }
     } finally {
       await run.scanGuard?.(false);
     }
@@ -12894,7 +12902,7 @@ async function synchronize(run) {
   if (protection) {
     for (const p of paths) {
       const id = here.get(p);
-      if (!run.uncertain?.has(p) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
+      if ((!run.uncertain?.has(p) || run.inherited?.has(p)) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
         const bytes = await local.read(p);
         if (!bytes || await blobId(bytes) !== id)
           throw new Paused("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
@@ -12919,6 +12927,11 @@ async function synchronize(run) {
       run.uncertain
     );
     if (risks.length) {
+      for (const risk of risks)
+        if (protection.uploads?.has(risk.path)) {
+          risk.manualOnly = true;
+          risk.reason += " \xB7 \u6587\u4EF6\u5DF2\u6253\u5F00\uFF0C\u5982\u9700\u4FDD\u7559\u8FDC\u7AEF\u8BF7\u5148\u5173\u95ED\u6587\u4EF6";
+        }
       protection.pending?.(risks);
       for (const r of risks) {
         const bytes = await at(r.path, r.local);
@@ -14282,6 +14295,9 @@ var SyncController = class {
     this.queueMarked = false;
     this.seenNetworkLoss = false;
     this.lastStart = -Infinity;
+    // A clean token may predate an entire failed session. Trust inherited
+    // ancestors only after this controller verifies or resolves each path.
+    this.inherited = /* @__PURE__ */ new Set();
     this.blockedBindings = /* @__PURE__ */ new Set();
     this.eventSerial = 0;
     this.pendingEvent = /* @__PURE__ */ new Map();
@@ -14541,6 +14557,8 @@ var SyncController = class {
       if (id !== this.session) return;
       this.state = await store.load();
       if (id !== this.session) return;
+      this.inherited = new Set(this.state.base.keys());
+      this.state.stamps.clear();
       this.ready = true;
       if (this.active) this.watch();
       if ((this.policy.manual || this.awaitingUser) && !preview) this.paint();
@@ -14944,7 +14962,7 @@ var SyncController = class {
     this.countVerified = false;
     const dirty = this.changed;
     this.changed = /* @__PURE__ */ new Set();
-    if (dirty.has("*")) state.stamps.clear();
+    if (why === "manual" || dirty.has("*")) state.stamps.clear();
     else for (const p of dirty) state.stamps.delete(p);
     try {
       this.plugin.checkLegacyEditors?.();
@@ -15049,6 +15067,8 @@ var SyncController = class {
       const ownWrites = /* @__PURE__ */ new Map();
       const result = await synchronize({
         scanGuard,
+        inherited: this.inherited,
+        restoredBinding: c.confirmed,
         uncertain,
         persistUncertain,
         state,
@@ -15137,6 +15157,7 @@ var SyncController = class {
         }
       });
       check();
+      for (const p of resolved) this.inherited.delete(p);
       if (uncertain.size) {
         for (const p of resolved) uncertain.delete(p);
         persistUncertain();

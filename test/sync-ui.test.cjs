@@ -333,6 +333,7 @@ async function run(method, t) {
       safe: async () => {},
       remote: {
         snapshot: async () => ({ head: "head", files }),
+        read: async () => blob,
         verifyHead: async () => {},
         publish: async (_, outgoing, read) => {
           for (const path of outgoing.keys())
@@ -341,6 +342,20 @@ async function run(method, t) {
         },
       },
     });
+    if (method === "changed") {
+      s.ui.reviewRisks = async (rows) => {
+        assert.deepEqual(rows.map((r) => r.path), ["0.md"]);
+        throw Error("cancel");
+      };
+      s.trigger("manual");
+      await s.running;
+      assert.equal(s.label, "待审查");
+      assert.deepEqual(uploaded, []);
+      assert.equal((await s.store.listBackups()).length, 2);
+      assert.equal(s.state.base.get("0.md"), id);
+      s.ui.confirm = async () => "merge";
+      s.ui.reviewRisks = async () => new Map([["0.md", "local"]]);
+    }
     s.trigger("manual");
     await s.running;
     t.diagnostic(s.status + " " + s.pendingSummary);

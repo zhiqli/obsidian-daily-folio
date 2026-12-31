@@ -308,7 +308,6 @@ async function boot(options = {}) {
     leaves,
     notices,
     snapshots,
-    mtimes,
     remote,
     state,
     encode,
@@ -1079,6 +1078,14 @@ for (const mobile of [false, true])
           s.ui.dialog.close();
         }
         old.opening.clear();
+        h.sync.ui.reviewRisks = async (risks) => {
+          assert.deepEqual(
+            risks.map((r) => r.path),
+            ["1.md"],
+          );
+          assert.deepEqual(sent, []);
+          return new Map([["1.md", "local"]]);
+        };
         await manual(h);
         assert.deepEqual(sent, [["1.md"]]);
         assert.equal(h.cloud.get("1.md"), "new");
@@ -1422,7 +1429,10 @@ for (const type of ["markdown", "daily-folio"]) {
           await manual(h);
           await baseline(h, "B");
           assert.equal(h.sync.label, "已同步");
-          if (mode === "restart") await restartQueue(h);
+          if (mode === "restart") {
+            await restartQueue(h);
+            await manual(h); // Verify equality in the new session before editing.
+          }
           if (mode === "offline") {
             const old = h.remote.snapshot;
             h.remote.snapshot = async () => {
@@ -1491,7 +1501,12 @@ for (const type of ["markdown", "daily-folio"]) {
       test("git stale clean " + type + " " + side + " " + automatic, (t) =>
         gitRevert(t, side, automatic),
       );
-  async function gitRevert(t, failure, automatic) {
+  for (const side of ["local", "remote"])
+    for (const automatic of [false, true])
+      test("git no evidence " + type + side + automatic, (t) =>
+        gitRevert(t, side, automatic, "none"),
+      );
+  async function gitRevert(t, failure, automatic, backend = "db") {
     const h = await common(t, type);
     const root = fs.mkdtempSync(
       require("node:path").join(require("node:os").tmpdir(), "folio-common-"),
@@ -1558,7 +1573,7 @@ for (const type of ["markdown", "daily-folio"]) {
       if (!remote || value === "B") fs.writeFileSync(path, value);
       if (failure && value === "B") {
         if (automatic !== undefined) {
-          await staleClean(h, "db", automatic);
+          await staleClean(h, backend, automatic);
           continue;
         }
         const restore = breakJournal(h, "marker");
@@ -2319,6 +2334,10 @@ async function staleClean(h, backend, automatic = false) {
   s.persist();
   let aborted = 0;
   proto.put = function (value, name) {
+    if (backend === "none") {
+      if (name === "scan-guard") aborted++;
+      return this.get(name);
+    }
     const request = put.apply(this, arguments),
       tx = this.transaction;
     if (
@@ -2332,7 +2351,8 @@ async function staleClean(h, backend, automatic = false) {
   };
   app.saveLocalStorage = (k, v) => {
     if (k === key && v === "clean") return write(k, v);
-    if (/session-|unverified-base-|scan-guard-/.test(k)) return;
+    if (backend === "none" || /session-|unverified-base-|scan-guard-/.test(k))
+      return;
     if (backend === "db" && k === "daily-folio-recovery-" + h.binding) return;
     write(k, v);
   };
@@ -2343,10 +2363,10 @@ async function staleClean(h, backend, automatic = false) {
     assert.equal(h.snapshots.length, 0);
     assert.match(h.sync.status, /暂停/);
     assert.equal(h.kv.get(key), "clean");
-    assert.equal(await h.sync.store.recoveryRequired(), backend !== "local");
+    assert.equal(await h.sync.store.recoveryRequired(), backend === "db");
     assert.equal(
       !!h.kv.get("daily-folio-recovery-" + h.binding),
-      backend !== "db",
+      backend === "local",
     );
     await baseline(h, "A");
   } finally {
@@ -2359,7 +2379,7 @@ for (const mobile of [false, true])
   for (const type of ["markdown", "daily-folio"])
     for (const side of ["local", "remote"])
       for (const automatic of [false, true])
-        for (const backend of ["db", "local"])
+        for (const backend of ["db", "local", "none"])
           test(
             ["stale clean", type, mobile, side, automatic, backend].join(" "),
             async (t) => {
@@ -2415,14 +2435,30 @@ for (const legacy of [true, false])
           if (legacy) h.kv.delete(key);
           else assert.equal(h.kv.get(key), "clean");
           (side === "local" ? h.disk : h.cloud).set("a.md", "new");
-          if (side === "local") h.mtimes.set("a.md", 2);
+
           const next = (h.sync = h.pl.sync = new h.SyncController(h.pl));
           next.connection = s.connection;
           next.start();
           await h.wait(() => next.ready);
           await next.running;
+          next.ui.reviewRisks = async () => {
+            throw new h.Paused("cancel");
+          };
           if (!automatic) await manual(h);
-          assert.equal(next.label, "已同步");
+          assert.equal(next.label, "待审查");
+          assert.equal(h.disk.get("a.md"), side === "local" ? "new" : "old");
+          assert.equal(h.cloud.get("a.md"), side === "remote" ? "new" : "old");
+          assert.equal((await next.store.listBackups()).length, 2);
+          const retry = await restartQueue(h);
+          retry.ui.confirm = async () => "merge";
+          retry.ui.reviewRisks = next.ui.reviewRisks;
+          await manual(h);
+          assert.equal(retry.label, "待审查");
+          assert.equal(h.disk.get("a.md"), side === "local" ? "new" : "old");
+          assert.equal(h.cloud.get("a.md"), side === "remote" ? "new" : "old");
+          retry.ui.reviewRisks = async () => new Map([["a.md", side]]);
+          await manual(h);
+          assert.equal(retry.label, "已同步");
           assert.equal(h.disk.get("a.md"), "new");
           assert.equal(h.cloud.get("a.md"), "new");
           await baseline(h, "new");
@@ -2475,4 +2511,91 @@ test("no durable writes leave the old clean snapshot indistinguishable", async (
   assert.equal(next.label, "待审查");
   assert.equal(h.disk.get("a.md"), "A");
   assert.equal(h.cloud.get("a.md"), "B");
+});
+
+for (const type of ["markdown", "daily-folio"]) {
+  test("open inherited saved file requires local choice " + type, async (t) => {
+    const h = await boot();
+    t.after(() => {
+      h.sync.unload();
+      h.cleanup();
+    });
+    await manual(h);
+    h.disk.set("a.md", "new");
+    const s = await restartQueue(h);
+    openSaved(h, type, "new");
+    s.ui.reviewRisks = async (rows) => {
+      assert.equal(rows[0].manualOnly, true);
+      return new Map([["a.md", "remote"]]);
+    };
+    await manual(h);
+    assert.equal(h.disk.get("a.md"), "new");
+    assert.equal(h.cloud.get("a.md"), "old");
+    assert.equal(s.risks.length, 1);
+    s.ui.confirm = async () => "merge";
+    s.ui.reviewRisks = async () => new Map([["a.md", "local"]]);
+    await manual(h);
+    assert.equal(h.cloud.get("a.md"), "new");
+    await baseline(h, "new");
+    assertIdle(h);
+  });
+  test(
+    "same stamp same HEAD manual after verified restart " + type,
+    async (t) => {
+      const h = await boot();
+      t.after(() => {
+        h.sync.unload();
+        h.cleanup();
+      });
+      await manual(h);
+      const s = await restartQueue(h);
+      const original = h.remote.snapshot;
+      h.remote.snapshot = async (head) =>
+        head === "head" ? undefined : original();
+      await manual(h);
+      assertIdle(h);
+      h.disk.set("a.md", "new");
+      openSaved(h, type, "new");
+      await manual(h);
+      assert.equal(h.cloud.get("a.md"), "new");
+      assert.match(s.log[0], /上传 1 项/);
+      await manual(h);
+      assertIdle(h);
+    },
+  );
+}
+
+test("2023 unchanged files rehash at startup and manually, not on periodic scans", async (t) => {
+  const h = await boot({
+    automatic: true,
+    diskFiles: Object.fromEntries(
+      Array.from({ length: 2023 }, (_, i) => [i + ".md", "日记正文"]),
+    ),
+  });
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  await manual(h);
+  const adapter = h.pl.app.vault.adapter,
+    read = adapter.readBinary;
+  let reads = 0;
+  adapter.readBinary = async (p) => {
+    reads++;
+    return read(p);
+  };
+  for (const why of ["start", "manual", "timer"]) {
+    reads = 0;
+    const start = performance.now();
+    if (why === "start") await restartQueue(h);
+    else {
+      h.sync.trigger(why);
+      await h.sync.running;
+    }
+    t.diagnostic(
+      why + " reads=" + reads + " ms=" + Math.round(performance.now() - start),
+    );
+    assert.equal(reads, why === "timer" ? 0 : 2023);
+    assertIdle(h);
+  }
 });

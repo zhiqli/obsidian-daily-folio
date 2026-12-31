@@ -79,8 +79,11 @@ export class DeviceStore {
         reject(request.error ?? Error("无法读取同步保护记录"));
     });
   }
-  writeGuard(paths: string[]) {
-    return this.put("state", "scan-guard", paths);
+  async writeGuard(paths: string[]) {
+    await this.put("state", "scan-guard", paths);
+    const stored = await this.loadGuard();
+    if (stored.length !== paths.length || paths.some((p, i) => stored[i] !== p))
+      throw Error("无法核实扫描保护记录");
   }
   private async put(
     store: string,

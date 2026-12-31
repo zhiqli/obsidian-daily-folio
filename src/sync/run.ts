@@ -21,6 +21,8 @@ import {
 export type Run = {
   local: Local;
   protection?: Protection;
+  inherited?: ReadonlySet<string>;
+  restoredBinding?: boolean;
   uncertain?: Set<string>;
   written?: (path: string, id: string) => void;
   scanGuard?: (scanning: boolean) => Promise<void>;
@@ -287,6 +289,15 @@ export async function synchronize(run: Run) {
     let snapshot;
     try {
       snapshot = await scan({ ...run, quick });
+      // Only differences need a decision. Record them before disarming the
+      // scan guard so cancellation and repeat scans cannot bypass review.
+      if (snapshot && run.inherited)
+        for (const p of snapshot.paths)
+          if (
+            run.inherited.has(p) ||
+            (run.restoredBinding && snapshot.initial.has(p))
+          )
+            pending?.add(p);
     } finally {
       await run.scanGuard?.(false);
     }
@@ -363,7 +374,7 @@ export async function synchronize(run: Run) {
       // Only unilateral local Markdown edits can use the saved-editor exception.
       const id = here.get(p);
       if (
-        !run.uncertain?.has(p) &&
+        (!run.uncertain?.has(p) || run.inherited?.has(p)) &&
         protection.uploads &&
         choice === "merge" &&
         id &&
@@ -397,6 +408,13 @@ export async function synchronize(run: Run) {
       run.uncertain,
     );
     if (risks.length) {
+      // A saved editor can supply an upload after review, but an incoming
+      // choice must never use the editor exception to overwrite that file.
+      for (const risk of risks)
+        if (protection.uploads?.has(risk.path)) {
+          risk.manualOnly = true;
+          risk.reason += " · 文件已打开，如需保留远端请先关闭文件";
+        }
       protection.pending?.(risks);
       for (const r of risks) {
         const bytes = await at(r.path, r.local);
