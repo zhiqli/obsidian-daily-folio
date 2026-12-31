@@ -308,6 +308,7 @@ async function boot(options = {}) {
     leaves,
     notices,
     snapshots,
+    mtimes,
     remote,
     state,
     encode,
@@ -1485,7 +1486,12 @@ for (const type of ["markdown", "daily-folio"]) {
     test("git preflight blocked " + type + " " + side, (t) =>
       gitRevert(t, side),
     );
-  async function gitRevert(t, failure) {
+  for (const side of ["local", "remote"])
+    for (const automatic of [false, true])
+      test("git stale clean " + type + " " + side + " " + automatic, (t) =>
+        gitRevert(t, side, automatic),
+      );
+  async function gitRevert(t, failure, automatic) {
     const h = await common(t, type);
     const root = fs.mkdtempSync(
       require("node:path").join(require("node:os").tmpdir(), "folio-common-"),
@@ -1551,6 +1557,10 @@ for (const type of ["markdown", "daily-folio"]) {
       }
       if (!remote || value === "B") fs.writeFileSync(path, value);
       if (failure && value === "B") {
+        if (automatic !== undefined) {
+          await staleClean(h, "db", automatic);
+          continue;
+        }
         const restore = breakJournal(h, "marker");
         if (failure !== true) {
           h.sync.store.writeGuard = async () => {
@@ -1569,10 +1579,16 @@ for (const type of ["markdown", "daily-folio"]) {
         continue;
       }
       if (failure) {
+        if (automatic) {
+          const later = Date.now() + 301000;
+          t.mock.method(Date, "now", () => later);
+          t.mock.method(performance, "now", () => later);
+        }
+        if (automatic !== undefined) await restartQueue(h);
         h.sync.ui.reviewRisks = async () => {
           throw new h.Paused("cancel");
         };
-        await manual(h);
+        if (!automatic) await manual(h);
         assert.equal(h.sync.label, "待审查");
         assert.equal(fs.readFileSync(path, "utf8"), remote ? "B" : "A");
         assert.equal(git(peer, "show", "HEAD:a.md"), remote ? "A" : "B");
@@ -2288,3 +2304,175 @@ for (const proof of ["active", null])
     assert.equal(h.disk.get("a.md"), "local");
     assert.equal((await s.store.listBackups()).length, 2);
   });
+
+// Simulate a previous clean shutdown, then fail activation in a fresh
+// controller. Neither the previous session nor the new one shares RAM.
+async function staleClean(h, backend, automatic = false) {
+  const s = h.sync,
+    key = "daily-folio-session-" + h.binding,
+    app = h.pl.app,
+    write = app.saveLocalStorage,
+    proto = IDBObjectStore.prototype,
+    put = proto.put;
+  await s.store.save(s.state);
+  s.c.automatic = automatic;
+  s.persist();
+  let aborted = 0;
+  proto.put = function (value, name) {
+    const request = put.apply(this, arguments),
+      tx = this.transaction;
+    if (
+      name === "scan-guard" ||
+      (backend === "local" && name === "review-required")
+    ) {
+      request.addEventListener("success", () => tx.abort());
+      if (name === "scan-guard") aborted++;
+    }
+    return request;
+  };
+  app.saveLocalStorage = (k, v) => {
+    if (k === key && v === "clean") return write(k, v);
+    if (/session-|unverified-base-|scan-guard-/.test(k)) return;
+    if (backend === "db" && k === "daily-folio-recovery-" + h.binding) return;
+    write(k, v);
+  };
+  try {
+    await restartQueue(h);
+    if (!automatic) await manual(h);
+    assert.equal(aborted, 1);
+    assert.equal(h.snapshots.length, 0);
+    assert.match(h.sync.status, /暂停/);
+    assert.equal(h.kv.get(key), "clean");
+    assert.equal(await h.sync.store.recoveryRequired(), backend !== "local");
+    assert.equal(
+      !!h.kv.get("daily-folio-recovery-" + h.binding),
+      backend !== "db",
+    );
+    await baseline(h, "A");
+  } finally {
+    proto.put = put;
+    app.saveLocalStorage = write;
+  }
+}
+
+for (const mobile of [false, true])
+  for (const type of ["markdown", "daily-folio"])
+    for (const side of ["local", "remote"])
+      for (const automatic of [false, true])
+        for (const backend of ["db", "local"])
+          test(
+            ["stale clean", type, mobile, side, automatic, backend].join(" "),
+            async (t) => {
+              const h = await common(t, type, mobile);
+              await staleClean(h, backend, automatic);
+              h.leaves[type] = [];
+              const local = side === "local";
+              (local ? h.disk : h.cloud).set("a.md", "A");
+              const s = await restartQueue(h);
+              s.ui.reviewRisks = async () => {
+                throw new h.Paused("cancel");
+              };
+              if (!automatic) await manual(h);
+              assert.equal(s.label, "待审查");
+              await baseline(h, "A");
+              assert.equal(h.disk.get("a.md"), local ? "A" : "B");
+              assert.equal(h.cloud.get("a.md"), local ? "B" : "A");
+              const copies = await Promise.all(
+                (await s.store.listBackups()).map(async (b) =>
+                  h.decode(await s.store.restore(b.key)),
+                ),
+              );
+              assert.deepEqual(copies.sort(), ["A", "B"]);
+              s.ui.confirm = async () => "merge";
+              s.ui.reviewRisks = async () => new Map([["a.md", side]]);
+              await manual(h);
+              assert.equal(h.disk.get("a.md"), "A");
+              assert.equal(h.cloud.get("a.md"), "A");
+              assert.equal(await s.store.recoveryRequired(), false);
+              assert(!h.kv.get("daily-folio-recovery-" + h.binding));
+              await baseline(h, "A");
+              assert.equal(s.label, "已同步");
+            },
+          );
+
+for (const legacy of [true, false])
+  for (const automatic of [true, false])
+    for (const side of ["local", "remote"])
+      test(
+        ["clean restart single change", legacy, automatic, side].join(" "),
+        async (t) => {
+          const h = await boot({ automatic });
+          t.after(() => {
+            h.sync.unload();
+            h.cleanup();
+          });
+          if (!legacy) await manual(h);
+          const s = h.sync,
+            store = s.store;
+          s.unload();
+          await store.close();
+          const key = "daily-folio-session-" + h.binding;
+          if (legacy) h.kv.delete(key);
+          else assert.equal(h.kv.get(key), "clean");
+          (side === "local" ? h.disk : h.cloud).set("a.md", "new");
+          if (side === "local") h.mtimes.set("a.md", 2);
+          const next = (h.sync = h.pl.sync = new h.SyncController(h.pl));
+          next.connection = s.connection;
+          next.start();
+          await h.wait(() => next.ready);
+          await next.running;
+          if (!automatic) await manual(h);
+          assert.equal(next.label, "已同步");
+          assert.equal(h.disk.get("a.md"), "new");
+          assert.equal(h.cloud.get("a.md"), "new");
+          await baseline(h, "new");
+        },
+      );
+
+test("no durable writes leave the old clean snapshot indistinguishable", async (t) => {
+  const h = await common(t, "markdown"),
+    s = h.sync,
+    app = h.pl.app,
+    write = app.saveLocalStorage,
+    proto = IDBObjectStore.prototype,
+    put = proto.put;
+  await s.store.save(s.state);
+  const prior = await s.store.load();
+  const store = s.store;
+  s.unload();
+  await store.close();
+  const previous = structuredClone(h.kv);
+  assert.equal(previous.get("daily-folio-session-" + h.binding), "clean");
+  const next = (h.sync = h.pl.sync = new h.SyncController(h.pl));
+  next.connection = s.connection;
+  try {
+    app.saveLocalStorage = () => {};
+    proto.put = function () {
+      const req = put.apply(this, arguments),
+        tx = this.transaction;
+      req.addEventListener("success", () => tx.abort());
+      return req;
+    };
+    next.start();
+    await h.wait(() => next.ready);
+    await manual(h);
+    assert.match(next.status, /重启可能无法识别撤回/);
+    assert.equal(h.snapshots.length, 0);
+    assert.deepEqual(h.kv, previous);
+    assert.deepEqual(await next.store.load(), prior);
+    assert.deepEqual(await next.store.loadGuard(), []);
+    assert.equal(await next.store.recoveryRequired(), false);
+  } finally {
+    proto.put = put;
+    app.saveLocalStorage = write;
+  }
+  h.leaves.markdown = [];
+  h.disk.set("a.md", "A");
+  next.ui.reviewRisks = async () => {
+    throw new h.Paused("cancel");
+  };
+  await manual(h);
+  assert.equal(next.label, "待审查");
+  assert.equal(h.disk.get("a.md"), "A");
+  assert.equal(h.cloud.get("a.md"), "B");
+});

@@ -12000,10 +12000,21 @@ var DeviceStore = class {
   }
   // A separate transaction and key keep this journal independent of the
   // baseline checkpoint. The database itself is scoped to one binding.
-  async loadGuard() {
+  loadGuard() {
+    return this.readJournal("scan-guard");
+  }
+  async recoveryRequired() {
+    return (await this.readJournal("review-required")).length > 0;
+  }
+  async requireRecovery(value) {
+    await this.put("state", "review-required", value ? ["*"] : []);
+    if (await this.recoveryRequired() !== value)
+      throw Error("\u65E0\u6CD5\u6838\u5B9E\u6062\u590D\u8BB0\u5F55");
+  }
+  async readJournal(key) {
     const db = await this.db;
     return new Promise((resolve, reject) => {
-      const request = db.transaction("state").objectStore("state").get("scan-guard");
+      const request = db.transaction("state").objectStore("state").get(key);
       request.onsuccess = () => resolve(request.result ?? []);
       request.onerror = () => reject(request.error ?? Error("\u65E0\u6CD5\u8BFB\u53D6\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55"));
     });
@@ -14334,6 +14345,24 @@ var SyncController = class {
     this.persist();
     this.paint();
   }
+  // A previous clean token survives silent write failures. Keep a separate
+  // latch in each backend, outside the scan journal and baseline transaction.
+  async blockSession(binding, store) {
+    this.blockedBindings.add(binding);
+    const key = "daily-folio-recovery-" + binding;
+    let saved = false;
+    try {
+      this.app.saveLocalStorage(key, true);
+      saved = this.app.loadLocalStorage(key) === true;
+    } catch {
+    }
+    try {
+      await store.requireRecovery(true);
+      return true;
+    } catch {
+      return saved;
+    }
+  }
   // Leave a durable signal even if both guard stores become unwritable
   // later in this session. An unclean exit requires conservative review.
   armSession() {
@@ -14346,9 +14375,9 @@ var SyncController = class {
     try {
       this.app.saveLocalStorage(key, "active");
       if (this.app.loadLocalStorage(key) !== "active")
-        this.blockedBindings.add(binding);
+        throw Error("\u65E0\u6CD5\u542F\u7528\u4F1A\u8BDD\u4FDD\u62A4");
     } catch {
-      this.blockedBindings.add(binding);
+      void this.blockSession(binding, this.store);
     }
     this.cleanup.push(() => {
       this.watchedBinding = void 0;
@@ -14956,7 +14985,11 @@ var SyncController = class {
         this.atomicUpdate()
       );
       const sessionKey = "daily-folio-session-" + c.binding;
-      const recovering = this.blockedBindings.has(c.binding) || this.app.loadLocalStorage(sessionKey) === "blocked";
+      const recoveryKey = "daily-folio-recovery-" + c.binding;
+      const dbRecovery = await store.recoveryRequired();
+      const localRecovery = !!this.app.loadLocalStorage(recoveryKey);
+      const recovering = dbRecovery || localRecovery || this.blockedBindings.has(c.binding) || this.app.loadLocalStorage(sessionKey) === "blocked";
+      if (recovering) this.blockedBindings.add(c.binding);
       const key = "daily-folio-unverified-base-" + c.binding;
       const fallback = "daily-folio-scan-guard-" + c.binding;
       const readPaths = (name) => this.app.loadLocalStorage(name) ?? [];
@@ -14986,7 +15019,7 @@ var SyncController = class {
             localGuard = true;
             return;
           } catch {
-            this.blockedBindings.add(c.binding);
+            const saved = await this.blockSession(c.binding, store);
             try {
               this.app.saveLocalStorage(sessionKey, "blocked");
             } catch {
@@ -14996,7 +15029,7 @@ var SyncController = class {
             } catch {
             }
             throw new Paused(
-              "\u65E0\u6CD5\u4FDD\u5B58\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02"
+              saved ? "\u65E0\u6CD5\u4FDD\u5B58\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02" : "\u672C\u673A\u65E0\u6CD5\u4FDD\u5B58\u6062\u590D\u6807\u8BB0\uFF0C\u5DF2\u6682\u505C\u3002\u91CD\u542F\u53EF\u80FD\u65E0\u6CD5\u8BC6\u522B\u64A4\u56DE\uFF0C\u8BF7\u5148\u79BB\u7EBF\u5907\u4EFD\u53CC\u65B9\u7248\u672C\u5E76\u6838\u5BF9\u5DEE\u5F02"
             );
           }
         }
@@ -15115,6 +15148,13 @@ var SyncController = class {
         this.app.saveLocalStorage(sessionKey, value);
         if ((this.app.loadLocalStorage(sessionKey) ?? null) !== value)
           throw new Paused("\u65E0\u6CD5\u786E\u8BA4\u6062\u590D\u72B6\u6001\uFF0C\u5DF2\u6682\u505C");
+        if (localRecovery) {
+          this.app.saveLocalStorage(recoveryKey, null);
+          if (this.app.loadLocalStorage(recoveryKey))
+            throw new Paused("\u65E0\u6CD5\u6E05\u9664\u6062\u590D\u8BB0\u5F55\uFF0C\u5DF2\u6682\u505C");
+        }
+        if (dbRecovery) await store.requireRecovery(false);
+        check();
         this.blockedBindings.delete(c.binding);
       }
       this.waiting = protection.waiting;
@@ -15218,7 +15258,7 @@ var SyncController = class {
           this.blockedBindings.add(c.binding);
           this.echo = void 0;
           this.countVerified = false;
-          this.status = "\u672C\u673A\u5B58\u50A8\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u4FDD\u7559\u53CC\u65B9\u7248\u672C\uFF0C\u6062\u590D\u5B58\u50A8\u540E\u5148\u6838\u5BF9\u5DEE\u5F02";
+          this.status = "\u672C\u673A\u5B58\u50A8\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u3002\u91CD\u542F\u53EF\u80FD\u65E0\u6CD5\u8BC6\u522B\u64A4\u56DE\uFF0C\u8BF7\u5148\u79BB\u7EBF\u5907\u4EFD\u53CC\u65B9\u7248\u672C\u5E76\u6838\u5BF9\u5DEE\u5F02";
         }
         this.busy = false;
         this.paint();

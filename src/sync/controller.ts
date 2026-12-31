@@ -134,6 +134,25 @@ export class SyncController {
   private eventSerial = 0;
   private pendingEvent = new Map<string, number>();
   private beforeLoss?: string;
+  // A previous clean token survives silent write failures. Keep a separate
+  // latch in each backend, outside the scan journal and baseline transaction.
+  private async blockSession(binding: string, store: DeviceStore) {
+    this.blockedBindings.add(binding);
+    const key = "daily-folio-recovery-" + binding;
+    let saved = false;
+    try {
+      this.app.saveLocalStorage(key, true);
+      saved = this.app.loadLocalStorage(key) === true;
+    } catch {
+      /* Try the independent database transaction even on quota errors. */
+    }
+    try {
+      await store.requireRecovery(true);
+      return true;
+    } catch {
+      return saved;
+    }
+  }
   // Leave a durable signal even if both guard stores become unwritable
   // later in this session. An unclean exit requires conservative review.
   private armSession() {
@@ -149,9 +168,9 @@ export class SyncController {
     try {
       this.app.saveLocalStorage(key, "active");
       if (this.app.loadLocalStorage(key) !== "active")
-        this.blockedBindings.add(binding);
+        throw Error("无法启用会话保护");
     } catch {
-      this.blockedBindings.add(binding);
+      void this.blockSession(binding, this.store!);
     }
     this.cleanup.push(() => {
       this.watchedBinding = undefined;
@@ -870,9 +889,15 @@ export class SyncController {
         this.atomicUpdate(),
       );
       const sessionKey = "daily-folio-session-" + c.binding;
+      const recoveryKey = "daily-folio-recovery-" + c.binding;
+      const dbRecovery = await store.recoveryRequired();
+      const localRecovery = !!this.app.loadLocalStorage(recoveryKey);
       const recovering =
+        dbRecovery ||
+        localRecovery ||
         this.blockedBindings.has(c.binding) ||
         this.app.loadLocalStorage(sessionKey) === "blocked";
+      if (recovering) this.blockedBindings.add(c.binding);
       const key = "daily-folio-unverified-base-" + c.binding;
       const fallback = "daily-folio-scan-guard-" + c.binding;
       const readPaths = (name: string) =>
@@ -905,7 +930,7 @@ export class SyncController {
             localGuard = true;
             return;
           } catch {
-            this.blockedBindings.add(c.binding);
+            const saved = await this.blockSession(c.binding, store);
             try {
               this.app.saveLocalStorage(sessionKey, "blocked");
             } catch {
@@ -917,7 +942,9 @@ export class SyncController {
               /* Keep the session barrier. */
             }
             throw new Paused(
-              "无法保存同步保护记录，已暂停。请保留双方版本，恢复存储后先核对差异",
+              saved
+                ? "无法保存同步保护记录，已暂停。请保留双方版本，恢复存储后先核对差异"
+                : "本机无法保存恢复标记，已暂停。重启可能无法识别撤回，请先离线备份双方版本并核对差异",
             );
           }
         }
@@ -1057,6 +1084,13 @@ export class SyncController {
         this.app.saveLocalStorage(sessionKey, value);
         if ((this.app.loadLocalStorage(sessionKey) ?? null) !== value)
           throw new Paused("无法确认恢复状态，已暂停");
+        if (localRecovery) {
+          this.app.saveLocalStorage(recoveryKey, null);
+          if (this.app.loadLocalStorage(recoveryKey))
+            throw new Paused("无法清除恢复记录，已暂停");
+        }
+        if (dbRecovery) await store.requireRecovery(false);
+        check();
         this.blockedBindings.delete(c.binding);
       }
       this.waiting = protection.waiting;
@@ -1204,7 +1238,7 @@ export class SyncController {
           this.echo = undefined;
           this.countVerified = false;
           this.status =
-            "本机存储异常，已暂停。请保留双方版本，恢复存储后先核对差异";
+            "本机存储异常，已暂停。重启可能无法识别撤回，请先离线备份双方版本并核对差异";
         }
         this.busy = false;
 

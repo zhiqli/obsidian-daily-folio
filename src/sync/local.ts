@@ -58,13 +58,21 @@ export class DeviceStore {
   }
   // A separate transaction and key keep this journal independent of the
   // baseline checkpoint. The database itself is scoped to one binding.
-  async loadGuard() {
+  loadGuard() {
+    return this.readJournal("scan-guard");
+  }
+  async recoveryRequired() {
+    return (await this.readJournal("review-required")).length > 0;
+  }
+  async requireRecovery(value: boolean) {
+    await this.put("state", "review-required", value ? ["*"] : []);
+    if ((await this.recoveryRequired()) !== value)
+      throw Error("无法核实恢复记录");
+  }
+  private async readJournal(key: string) {
     const db = await this.db;
     return new Promise<string[]>((resolve, reject) => {
-      const request = db
-        .transaction("state")
-        .objectStore("state")
-        .get("scan-guard");
+      const request = db.transaction("state").objectStore("state").get(key);
       request.onsuccess = () =>
         resolve((request.result as string[] | undefined) ?? []);
       request.onerror = () =>
