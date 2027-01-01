@@ -1,5 +1,5 @@
-import { riskPaths, type Protection } from "./protection";
-import { extension, mergeText, hasMarkers, splitConflict } from "./merge";
+import { riskPaths, type Protection, type Risk } from "./protection";
+import { mergeText, hasMarkers, splitConflict } from "./merge";
 import {
   blobId,
   decode,
@@ -22,6 +22,8 @@ export type Run = {
   local: Local;
   protection?: Protection;
   background?: boolean;
+  interruptedSession?: boolean;
+  previousRisks?: ReadonlyMap<string, Risk>;
   inherited?: ReadonlySet<string>;
   writing?: (path?: string) => void;
   uncertain?: Set<string>;
@@ -248,6 +250,7 @@ export async function scan(
   check();
   return {
     head,
+    fileTime: snap?.fileTime,
     here,
     report,
     first,
@@ -335,7 +338,9 @@ export async function synchronize(run: Run) {
   const protection = run.protection;
   const waiting = protection?.waiting ?? new Map<string, string>();
   const decisions = new Map<string, "local" | "remote" | "both">();
-  const extensions = new Map<string, "local" | "remote">();
+  // Keep inferred choices separate. Manual decisions have already been
+  // backed up, while timed decisions must use the normal backup path.
+  const timed = new Map<string, "local" | "remote">();
   const merges = new Map<string, ReturnType<typeof mergeText>>();
   const download = async (id: string, p: string) => {
     check();
@@ -368,6 +373,7 @@ export async function synchronize(run: Run) {
   const bases = initial.size ? new Map(state.base) : state.base;
   for (const [p, id] of initial) bases.set(p, id);
   if (protection) {
+    const invalidTimes = new Set<string>();
     for (const p of paths) {
       // Only unilateral local Markdown edits can use the saved-editor exception.
       const id = here.get(p);
@@ -392,7 +398,19 @@ export async function synchronize(run: Run) {
         plan.stamps.get(p),
         protection.uploads?.get(p),
       );
-      if (reason) waiting.set(p, reason);
+      // For two present ambiguous versions an invalid clock must lead to
+      // review. Keep all normal holds for editors and unilateral changes.
+      if (
+        reason === "修改时间异常" &&
+        choice === "merge" &&
+        id &&
+        upstream.has(p) &&
+        /\.md$/i.test(p) &&
+        !state.conflicts.has(p) &&
+        (!bases.has(p) || run.uncertain?.has(p))
+      )
+        invalidTimes.add(p);
+      else if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
       throw new Paused("覆盖范围内有编辑或冷却中的文件，请稍后重新确认");
@@ -407,9 +425,26 @@ export async function synchronize(run: Run) {
       local.canStage,
     );
     const risks = [];
+    let historyBudget = 10;
     for (const risk of candidates) {
       const { path, local: left, remote: right } = risk;
-      const ancestor = bases.get(path);
+      // Recovery invalidates even a stored blob matching one of today's sides.
+      // A pair of hashes identifies versions, not which side deleted lines.
+      const ancestor = risk.recovery ? undefined : bases.get(path);
+      const prior = run.previousRisks?.get(path);
+      // An interrupted checkpoint can leave an mtime from our own write.
+      // Only re-evaluate a legacy recovery row for its exact recorded pair.
+      if (
+        risk.recovery &&
+        (run.interruptedSession ||
+          prior?.interrupted ||
+          !prior?.recovery ||
+          prior.local !== left ||
+          prior.remote !== right)
+      )
+        risk.interrupted = true;
+      if (!ancestor && left && right && /\.md$/i.test(path))
+        risk.reason = "共同基线未核实，无法区分新增和删除，请选择版本";
       if (
         choice === "merge" &&
         left &&
@@ -420,14 +455,7 @@ export async function synchronize(run: Run) {
         const bytes = await at(path, left);
         if (!bytes) throw new Paused("本地文件已变化");
         const incoming = await download(right, path);
-        const original =
-          ancestor === left
-            ? bytes
-            : ancestor === right
-              ? incoming
-              : ancestor
-                ? await download(ancestor, path)
-                : undefined;
+        const original = ancestor ? await download(ancestor, path) : undefined;
         const text = (data: Bytes) => {
           try {
             return data.includes(0) ? undefined : decode(data);
@@ -443,25 +471,60 @@ export async function synchronize(run: Run) {
           b !== undefined &&
           (!original || base !== undefined)
         ) {
-          if (risk.recovery || !ancestor || run.inherited?.has(path)) {
-            const side = extension(a, b, base);
-            if (side) {
-              extensions.set(path, side);
-              continue;
+          if (
+            !ancestor &&
+            // A failed session guard can leave a fresh mtime from a partial
+            // sync. A per-file legacy review alone does not imply that failure.
+            !run.interruptedSession &&
+            !risk.interrupted &&
+            !invalidTimes.has(path) &&
+            plan.fileTime &&
+            local.stamp &&
+            historyBudget > 0 &&
+            !hasMarkers(a) &&
+            !hasMarkers(b)
+          ) {
+            const stamp = plan.stamps.get(path);
+            const modified = Number(stamp?.split(":")[0]);
+            // Git timestamps have whole-second precision. Do not break ties
+            // using subsecond filesystem noise or accept future/sentinel dates.
+            const plausible = (ms: number) =>
+              Number.isFinite(ms) &&
+              ms >= Date.UTC(1970, 0, 2) &&
+              ms <= Date.now();
+            if (
+              plausible(modified) &&
+              stamp === modified + ":" + bytes.length
+            ) {
+              historyBudget--;
+              let committed: number | undefined;
+              try {
+                committed = await plan.fileTime(path, right);
+              } catch {
+                check();
+                historyBudget = 0;
+              }
+              check();
+              if (
+                committed !== undefined &&
+                plausible(committed) &&
+                Math.floor(modified / 1000) !== Math.floor(committed / 1000)
+              ) {
+                await at(path, left);
+                timed.set(path, modified > committed ? "local" : "remote");
+                continue;
+              }
+              risk.reason = "共同基线未核实，文件时间相同或不可信，请选择版本";
             }
           }
           const result = mergeText(
-            risk.recovery ? undefined : base,
+            base,
             a,
             b,
             run.branch,
-            !risk.recovery && run.daily(path),
+            !!ancestor && run.daily(path),
           );
-          if (
-            !result.conflict &&
-            !risk.recovery &&
-            (ancestor || run.daily(path))
-          ) {
+          if (ancestor && !result.conflict) {
             merges.set(path, result);
             continue;
           }
@@ -721,7 +784,7 @@ export async function synchronize(run: Run) {
           continue;
         }
       }
-      const direction = decisions.get(p) ?? extensions.get(p) ?? choice;
+      const direction = decisions.get(p) ?? timed.get(p) ?? choice;
       if (direction === "remote" || (direction === "merge" && l === base)) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);

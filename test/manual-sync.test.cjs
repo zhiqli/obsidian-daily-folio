@@ -86,7 +86,7 @@ async function boot(options = {}) {
   const commands = new Map();
   const objects = new Map();
   const snapshots = [];
-  let head = "head";
+  let head = options.head ?? "head";
   class Vault {
     async process(file, transform) {
       const old = disk.get(file.path) ?? "";
@@ -304,6 +304,7 @@ async function boot(options = {}) {
     createGit,
     sync,
     disk,
+    mtimes,
     cloud,
     writes,
     kv,
@@ -2960,74 +2961,122 @@ test("original index failure stops before move", async (t) => {
   await baseline(h, "old");
 });
 
+const pair287 = "甲".repeat(95) + "ab";
+const pair413 = pair287 + ("\n" + "乙".repeat(20) + "cd").repeat(2);
 for (const automatic of [true, false])
   for (const local of [true, false])
-    test("0.8.13 recovery append " + automatic + " " + local, async (t) => {
-      const path = "daily/2027-01-01.md",
-        short = "甲".repeat(95) + "ab",
-        long = short + ("\n" + "乙".repeat(20) + "cd").repeat(2);
-      const h = await boot({ automatic, diskFiles: { [path]: short } });
-      t.after(() => {
-        h.sync.unload();
-        h.cleanup();
-      });
-      assert.equal(h.encode(short).length, 287);
-      assert.equal(h.encode(long).length, 413);
-      (local ? h.disk : h.cloud).set(path, long);
-      const set = (name, value) =>
-        h.kv.set("daily-folio-" + name + "-" + h.binding, value);
-      set("queue", []);
-      set("review", { queue: [] });
-      set("unverified-base", [path]);
-      set("risks", [
-        {
-          path,
-          local: await h.blobId(h.encode(h.disk.get(path))),
-          remote: await h.blobId(h.encode(h.cloud.get(path))),
-          manualOnly: false,
-          recovery: true,
-          reason: "共同基线未核实，请核对双方版本",
-        },
-      ]);
-      const s = await restartQueue(h);
-      s.ui.reviewRisks = async () => assert.fail("unexpected review");
-      if (!automatic) await manual(h);
-      assert.equal(s.label, "已同步", JSON.stringify([s.log, s.risks]));
-      assertIdle(h);
-      assert.equal(h.disk.get(path), long);
-      assert.equal(h.cloud.get(path), long);
-      assert.deepEqual(s.risks, []);
-      assert(!h.kv.get("daily-folio-review-" + h.binding));
-      assert.deepEqual(h.kv.get("daily-folio-risks-" + h.binding), []);
-      assert.deepEqual(h.notices, []);
-      if (local) assert.deepEqual(h.writes, []);
-      const settings = h.doc.body.createDiv();
-      s.ui.controls(settings, () => {});
-      assert.equal(settings.querySelector("small").textContent, "已同步");
-      assert.equal(s.bar.dataset.icon, "cloud-check");
-      assert.equal(s.bar.getAttribute("aria-label"), "已同步");
-      await restartQueue(h);
-      if (!automatic) await manual(h);
-      assertIdle(h);
-      assert.deepEqual(h.sync.risks, []);
-      assert.equal(h.cloud.get(path), long);
-    });
-
-test("0.8.13 no ancestor whole-line containment in both directions", async (t) => {
-  const small = "甲\n乙",
-    big = "before\n甲\n乙\nafter";
-  const h = await boot({
-    baseFiles: {},
-    diskFiles: { "a.md": small, "b.md": big },
-    remoteFiles: { "a.md": big, "b.md": small },
-  });
-  t.after(h.cleanup);
-  await manual(h);
-  assertIdle(h);
-  assert.deepEqual([...h.disk.values()], [big, big]);
-  assert.deepEqual(h.disk, h.cloud);
-  assert.equal((await h.sync.store.listBackups()).length, 2);
-});
+    for (const mode of ["trusted", "absent", "recovery", "recovery-no-base"])
+      for (const [name, long, short] of [
+        ["287/413", pair413, pair287],
+        ["head", "首\n中\n尾", "中\n尾"],
+        ["middle", "首\n中\n尾", "首\n尾"],
+        ["tail", "首\n中\n尾", "首\n中"],
+        ["contained", "首\n中\n尾", "中"],
+        ["section", "## 正文\n内容\n", "## 正文\n"],
+      ])
+        for (const action of ["delete", "append"])
+          test(
+            [
+              "0.8.13",
+              name,
+              mode,
+              action,
+              local ? "local" : "remote",
+              automatic ? "auto" : "manual",
+            ].join(" "),
+            async (t) => {
+              const path = "daily/2027-01-01.md";
+              const initial = action === "append" ? short : long;
+              const target = action === "append" ? long : short;
+              const hasBase = mode === "trusted" || mode === "recovery";
+              const h = await boot({
+                automatic,
+                diskFiles: { [path]: initial },
+                baseFiles: hasBase ? { [path]: initial } : {},
+              });
+              t.after(() => {
+                h.sync.unload();
+                h.cleanup();
+              });
+              if (name === "287/413") {
+                assert.equal(h.encode(short).length, 287);
+                assert.equal(h.encode(long).length, 413);
+              }
+              (local ? h.disk : h.cloud).set(path, target);
+              const original = [h.disk.get(path), h.cloud.get(path)];
+              const hash = async (value) => h.blobId(h.encode(value));
+              const key = (name) => "daily-folio-" + name + "-" + h.binding;
+              if (mode.startsWith("recovery")) {
+                h.kv.set(key("queue"), []);
+                h.kv.set(key("review"), { queue: [] });
+                h.kv.set(key("unverified-base"), [path]);
+                h.kv.set(key("risks"), [
+                  {
+                    path,
+                    local: await hash(original[0]),
+                    remote: await hash(original[1]),
+                    manualOnly: false,
+                    recovery: true,
+                    reason: "共同基线未核实，请核对双方版本",
+                  },
+                ]);
+              }
+              for (let restart = 0; restart < 2; restart++) {
+                const s = await restartQueue(h);
+                let asked = 0;
+                s.ui.reviewRisks = async () => {
+                  asked++;
+                  throw new h.Paused("等待确认");
+                };
+                if (!automatic) await manual(h);
+                const settings = h.doc.body.createDiv();
+                s.ui.controls(settings, () => {});
+                assert.equal(
+                  settings.querySelector("small").textContent,
+                  s.displayLabel,
+                );
+                assert.equal(s.bar.getAttribute("aria-label"), s.displayLabel);
+                if (mode === "trusted") {
+                  assertIdle(h);
+                  assert.equal(asked, 0);
+                  assert.deepEqual(
+                    [h.disk.get(path), h.cloud.get(path)],
+                    [target, target],
+                  );
+                  assert.deepEqual(s.risks, []);
+                  assert(!h.kv.get(key("review")));
+                  assert.deepEqual(h.notices, []);
+                  if (local) assert.deepEqual(h.writes, []);
+                  continue;
+                }
+                assert.equal(asked, automatic ? 0 : 1);
+                assert.equal(s.displayLabel, "需确认 1 项");
+                assert.equal(s.bar.dataset.icon, "cloud-alert");
+                assert.match(s.risks[0].reason, /无法区分新增和删除/);
+                assert.deepEqual(
+                  [h.disk.get(path), h.cloud.get(path)],
+                  original,
+                );
+                assert.deepEqual(h.writes, []);
+                assert.equal(
+                  (await s.store.load()).base.get(path),
+                  hasBase ? await hash(initial) : undefined,
+                );
+                const backups = await s.store.listBackups();
+                assert.deepEqual(
+                  new Set(
+                    await Promise.all(
+                      backups.map(async (row) =>
+                        h.decode(await s.store.restore(row.key)),
+                      ),
+                    ),
+                  ),
+                  new Set(original),
+                );
+                assert(h.kv.get(key("review")));
+              }
+            },
+          );
 
 test("0.8.13 recovery protects deletion, truncation, partial lines, binary and overlapping text", async (t) => {
   const diskFiles = {
@@ -3100,4 +3149,161 @@ test("0.8.13 failed upload shows specific reason in panel and notice", async (t)
   assert.match(h.doc.body.textContent, /synthetic upload refused/);
   assert.match(h.notices[0], /synthetic upload refused/);
   assert.equal(h.sync.bar.dataset.icon, "cloud-alert");
+});
+
+const early = Date.parse("2027-01-01T18:20:13+08:00");
+const late = Date.parse("2027-01-01T18:21:48+08:00");
+const timedPath = "daily/2027-01-01.md";
+async function timedFixture(
+  t,
+  automatic,
+  local,
+  remote,
+  mtime,
+  committed,
+  mode = "recovery",
+  mobile = false,
+) {
+  t.mock.method(Date, "now", () => late + 600000);
+  const path = timedPath;
+  const h = await boot({
+    head: "a0b1c15",
+    automatic,
+    mobile,
+    diskFiles: { [path]: local },
+    remoteFiles: { [path]: remote },
+    baseFiles: mode === "missing" ? {} : { [path]: pair287 },
+  });
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  h.mtimes.set(path, mtime);
+  const left = await h.blobId(h.encode(local)),
+    right = await h.blobId(h.encode(remote));
+  if (mode === "recovery") {
+    const set = (name, value) =>
+      h.kv.set("daily-folio-" + name + "-" + h.binding, value);
+    set("queue", []);
+    set("review", { queue: [] });
+    set("unverified-base", [path]);
+    set("risks", [
+      {
+        path,
+        local: left,
+        remote: right,
+        recovery: true,
+        manualOnly: false,
+        reason: "共同基线未核实，请核对双方版本",
+      },
+    ]);
+  }
+  const snapshot = h.remote.snapshot;
+  h.remote.snapshot = async () => {
+    const snap = await snapshot();
+    snap.fileTime = async (p, id) => {
+      assert.equal(snap.head, "a0b1c15");
+      assert.equal(p, path);
+      assert.equal(id, right);
+      return typeof committed === "function" ? committed(h) : committed;
+    };
+    return snap;
+  };
+  return h;
+}
+for (const automatic of [true, false])
+  for (const local of [true, false])
+    for (const append of [true, false])
+      for (const mode of ["missing", "recovery"])
+        for (const mobile of [true, false])
+          test(
+            [
+              "0.8.13 timed 287/413",
+              automatic,
+              local,
+              append,
+              mode,
+              mobile,
+            ].join(" "),
+            async (t) => {
+              const winner = append ? pair413 : pair287,
+                other = append ? pair287 : pair413;
+              assert.equal(late - early, 95000);
+              const h = await timedFixture(
+                t,
+                automatic,
+                local ? winner : other,
+                local ? other : winner,
+                local ? late : early,
+                local ? early : late,
+                mode,
+                mobile,
+              );
+              for (let i = 0; i < 2; i++) {
+                const s = await restartQueue(h);
+                s.ui.reviewRisks = async () => assert.fail("unexpected review");
+                if (!automatic) await manual(h);
+                assertIdle(h);
+                assert.equal(h.disk.get(timedPath), winner);
+                assert.equal(h.cloud.get(timedPath), winner);
+                if (local) assert.deepEqual(h.writes, []);
+                assert.deepEqual(h.notices, []);
+                assert.equal(h.doc.querySelectorAll("aside").length, 0);
+                assert.deepEqual(
+                  h.kv.get("daily-folio-risks-" + h.binding),
+                  [],
+                );
+                assert(!h.kv.get("daily-folio-review-" + h.binding));
+                assert(
+                  !h.kv.get("daily-folio-unverified-base-" + h.binding)?.length,
+                );
+                const settings = h.doc.body.createDiv();
+                s.ui.controls(settings, () => {});
+                assert.equal(
+                  settings.querySelector("small").textContent,
+                  "已同步",
+                );
+                if (!mobile)
+                  assert.equal(s.bar.getAttribute("aria-label"), "已同步");
+                const [backup] = await s.store.listBackups();
+                assert.equal(
+                  h.decode(await s.store.restore(backup.key)),
+                  other,
+                );
+              }
+            },
+          );
+for (const [name, mtime, date] of [
+  ["equal", early, early],
+  ["subsecond", early + 999, early],
+  ["future", late + 700000, early],
+  ["remote future", early, late + 700000],
+  ["missing", early, undefined],
+  ["invalid", early, NaN],
+  ["sentinel", 1, late],
+  [
+    "lookup failure",
+    late,
+    () => {
+      throw Error("no history");
+    },
+  ],
+])
+  test("0.8.13 time review " + name, async (t) => {
+    const h = await timedFixture(t, true, pair413, pair287, mtime, date);
+    const s = await restartQueue(h);
+    assert.equal(s.displayLabel, "需确认 1 项");
+    assert.equal(h.disk.get(timedPath), pair413);
+    assert.equal(h.cloud.get(timedPath), pair287);
+    assert.equal((await s.store.listBackups()).length, 2);
+  });
+test("0.8.13 file timestamp changes during history lookup", async (t) => {
+  const h = await timedFixture(t, true, pair413, pair287, early, (h) => {
+    h.mtimes.set(timedPath, late + 1);
+    return late;
+  });
+  const s = await restartQueue(h);
+  assert.match(s.status, /文件时间/);
+  assert.equal(h.disk.get(timedPath), pair413);
+  assert.equal(h.cloud.get(timedPath), pair287);
 });

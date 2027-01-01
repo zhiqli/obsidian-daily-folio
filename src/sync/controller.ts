@@ -1040,6 +1040,8 @@ export class SyncController {
       const ownWrites = new Map<string, string>();
       const result = await synchronize({
         scanGuard,
+        interruptedSession: recovering,
+        previousRisks: new Map(this.risks.map((r) => [r.path, r])),
         background: why !== "manual",
         inherited: this.inherited,
         writing: (path) => {

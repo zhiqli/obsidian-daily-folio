@@ -356,7 +356,52 @@ export class GitHub implements Remote {
       }
     };
     await visit(this.tree, "", true);
-    return { head, files, links };
+    // Query only ambiguous paths. Pin history to the scanned commit instead
+    // of using the date of an unrelated update at the branch tip.
+    type Change = {
+      sha: string;
+      files?: { filename: string; sha: string; status: string }[];
+    };
+    const changes = new Map<string, Change>();
+    const fileTime = async (path: string, blob: string) => {
+      if (files.get(path) !== blob || head !== this.head) return;
+      type Dates = {
+        committer?: { date?: string };
+        author?: { date?: string };
+      };
+      const [last] = await this.get<{ sha: string; commit: Dates }[]>(
+        "/commits?sha=" +
+          segment(head) +
+          "&path=" +
+          segment(path) +
+          "&per_page=1",
+      );
+      if (!last || !/^[0-9a-f]{7,64}$/.test(last.sha)) return;
+      let detail = changes.get(last.sha);
+      if (!detail) {
+        detail = await this.get<Change>("/commits/" + last.sha);
+        changes.set(last.sha, detail);
+      }
+      if (
+        detail.sha !== last.sha ||
+        !detail.files?.some(
+          (file) =>
+            file.filename === path &&
+            file.sha === blob &&
+            file.status !== "removed",
+        )
+      )
+        return;
+      const date = last.commit.committer?.date ?? last.commit.author?.date;
+      if (!date || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(date)) return;
+      const time = Date.parse(date);
+      if (
+        Number.isFinite(time) &&
+        new Date(time).toISOString() === date.slice(0, -1) + ".000Z"
+      )
+        return time;
+    };
+    return { head, files, links, fileTime };
   }
   async read(id: string, path = "文件") {
     const size = this.size(id);

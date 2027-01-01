@@ -138,20 +138,3 @@ export function splitConflict(text: string) {
     },
   };
 }
-
-// Compare a contiguous block of whole lines. Preserve the winning bytes verbatim.
-export function extension(local: string, remote: string, base?: string) {
-  const normalize = (s: string) =>
-    s.replaceAll("\r\n", "\n").replace(/\n$/, "");
-  const a = normalize(local),
-    b = normalize(remote);
-  const contains = (long: string, short: string) =>
-    !!short.trim() && ("\n" + long + "\n").includes("\n" + short + "\n");
-  if ([a, b].some((s) => s.includes("\0") || s.includes("\r") || hasMarkers(s)))
-    return;
-  const [long, short] = a.length > b.length ? [a, b] : [b, a];
-  if (!contains(long, short) || long.trim() === short.trim()) return;
-  // A known longer ancestor is evidence of a possible truncation.
-  if (base !== undefined && !contains(short, normalize(base))) return;
-  return long === a ? "local" : "remote";
-}

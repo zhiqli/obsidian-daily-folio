@@ -80,6 +80,11 @@ test("temporary Git index, two clones, stale push, excluded files, staging and r
   );
   const fresh = (await driver.snapshot(next))!;
   assert.equal(fresh.files.get(path), sha);
+  assert.equal(
+    await fresh.fileTime!(path, sha),
+    Number(await g("show", "-s", "--format=%ct", next)) * 1000,
+  );
+  assert.equal(await fresh.fileTime!(path, "stale"), undefined);
   const other = await driver.read(fresh.files.get("other.md")!);
   await writeFile(join(one, "other.md"), other);
   await driver.finish!(fresh.head);

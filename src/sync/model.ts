@@ -63,6 +63,8 @@ export type Snapshot = {
   files: Tree;
   links?: Set<string>;
   checkout?: Tree;
+  // Last change to this exact path on this immutable snapshot, in epoch ms.
+  fileTime?: (path: string, blob: string) => Promise<number | undefined>;
 };
 export interface Remote {
   snapshot(previous?: string): Promise<Snapshot | undefined>;

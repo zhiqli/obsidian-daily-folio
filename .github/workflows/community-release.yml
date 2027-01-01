@@ -47,7 +47,11 @@ jobs:
           RELEASE_NOTES: |
             ## 拾日 0.8.13
 
-            升级后的下一次自动或手动同步会重新检查旧版「共同基线未核实」记录。若一端完整包含另一端的连续 Markdown 行，新增整行会随较长版本上传或拉取。已知基线表明可能截断时会保留复核。没有可靠基线时，完整行追加与另一端恰好删去同样的行无法区分，较短版本中的删除意图可能被撤销。同步前请保留独立备份。
+            升级后的下一次自动或手动同步会重新核对旧记录。可信共同版本仍优先用于单侧同步和三方合并。若两端 Markdown 不同且共同版本缺失或未核实，拾日会比较本地文件修改时间和远端对应文件的提交时间，采用较新的版本，即使它更短。覆盖前备份旧版。复制文件、改写历史或设备时钟偏差都可能影响判断，请保留独立备份。
+
+            拾日只查询本轮快照中对应路径的历史，不直接套用分支最近一次提交时间。GitHub 还会核对提交中的路径和文件哈希，每轮最多查 10 个候选路径。旧恢复记录须与当前两端哈希一致。检测到保护写入中断、同秒、时间缺失或异常、超出查询范围、无法核实版本时保留两版并提示选择。自动同步仍有五分钟冷却，若想马上核对，请点「立即同步」。
+
+            已知限制：手动清除 IndexedDB 原件索引可能让隐藏目录中的晚写无法被发现。原件长期占用空间，每轮开始和结束都要读取。若所有保护记录都写入失败，重启后可能按旧基线处理撤回，即使有覆盖备份也请先离线核对。
 
             后台发现需处理的版本时，同一组差异在本次会话中提醒一次。点云图标 →「需确认 N 项」下对应文件的「选择版本」或「选择版本或合并」，在同一窗口逐项选择并核对。若操作失败，请查看同步状态中的具体原因。
 
@@ -63,7 +67,11 @@ jobs:
 
             ## Daily Folio 0.8.13
 
-            The next automatic or manual sync rechecks older recovery entries. If one Markdown version contains the other as a contiguous block of complete lines, sync uploads or downloads the longer version. Evidence of truncation in the saved baseline keeps recovery under review. Without reliable history, appending lines and deleting the same lines on the other side look identical. This can restore intentionally removed lines. Keep independent backups.
+            The next automatic or manual sync rechecks older records. A trusted common version still takes precedence for one-sided sync and three-way merges. For differing Markdown versions with a missing or unverified baseline, Daily Folio compares the local modification time with the commit time for the remote file. The newer version wins even when shorter. Sync backs up the replaced version. Copying files, rewriting history or clock skew can affect this choice. Keep independent backups.
+
+            History is scoped to the file path at the scanned commit. Unrelated branch updates do not date the file. GitHub also checks the path and blob in the matching commit. Each scan checks up to ten candidate paths. Legacy recovery records must match both current hashes. Interrupted protection writes, ties within a second, invalid or missing times, excess candidates and unverifiable versions require review. Automatic sync retains its five-minute cooldown. Choose 立即同步 to check sooner.
+
+            Deleting the IndexedDB original index can hide late writes to retained files. Originals consume disk space indefinitely and are read before and after each run. If all protection writes fail, restarting can apply a stale baseline to a revert. Check both versions offline even when an overwrite backup exists.
 
             Background sync notifies you once per unchanged set of pending versions in the current session. Open the cloud icon and choose a file under 需确认 N 项. Choose versions or merge eligible text in a single dialog, then confirm. Check the status panel for failure details.
 

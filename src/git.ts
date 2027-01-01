@@ -224,7 +224,26 @@ export function createGit(
           previous || head === localHead
             ? undefined
             : (await readTree(localHead)).files;
-        return { head, files, links, checkout };
+        const fileTime = async (path: string, blob: string) => {
+          if (files.get(path) !== blob) return;
+          const entry = await g(
+            "--literal-pathspecs",
+            "log",
+            "-1",
+            "--format=%ct %P",
+            head,
+            "--",
+            path,
+          );
+          // A shallow boundary can masquerade as the last change.
+          if (
+            !entry.includes(" ") &&
+            (await g("rev-parse", "--is-shallow-repository")) === "true"
+          )
+            return;
+          return Number(entry.split(" ")[0]) * 1000;
+        };
+        return { head, files, links, checkout, fileTime };
       },
       read: (id) => run(root, ["cat-file", "blob", id]),
       async verifyHead(head) {

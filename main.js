@@ -783,7 +783,22 @@ function createGit(Platform3, timeout = 10, check = () => {
         };
         const { files, links } = await readTree(head);
         const checkout = previous || head === localHead ? void 0 : (await readTree(localHead)).files;
-        return { head, files, links, checkout };
+        const fileTime = async (path, blob) => {
+          if (files.get(path) !== blob) return;
+          const entry = await g(
+            "--literal-pathspecs",
+            "log",
+            "-1",
+            "--format=%ct %P",
+            head,
+            "--",
+            path
+          );
+          if (!entry.includes(" ") && await g("rev-parse", "--is-shallow-repository") === "true")
+            return;
+          return Number(entry.split(" ")[0]) * 1e3;
+        };
+        return { head, files, links, checkout, fileTime };
       },
       read: (id) => run(root, ["cat-file", "blob", id]),
       async verifyHead(head) {
@@ -11853,7 +11868,29 @@ var GitHub = class {
       }
     };
     await visit3(this.tree, "", true);
-    return { head, files, links };
+    const changes = /* @__PURE__ */ new Map();
+    const fileTime = async (path, blob) => {
+      if (files.get(path) !== blob || head !== this.head) return;
+      const [last] = await this.get(
+        "/commits?sha=" + segment(head) + "&path=" + segment(path) + "&per_page=1"
+      );
+      if (!last || !/^[0-9a-f]{7,64}$/.test(last.sha)) return;
+      let detail = changes.get(last.sha);
+      if (!detail) {
+        detail = await this.get("/commits/" + last.sha);
+        changes.set(last.sha, detail);
+      }
+      if (detail.sha !== last.sha || !detail.files?.some(
+        (file) => file.filename === path && file.sha === blob && file.status !== "removed"
+      ))
+        return;
+      const date = last.commit.committer?.date ?? last.commit.author?.date;
+      if (!date || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(date)) return;
+      const time = Date.parse(date);
+      if (Number.isFinite(time) && new Date(time).toISOString() === date.slice(0, -1) + ".000Z")
+        return time;
+    };
+    return { head, files, links, fileTime };
   }
   async read(id, path = "\u6587\u4EF6") {
     const size = this.size(id);
@@ -12716,17 +12753,6 @@ function splitConflict(text) {
     }
   };
 }
-function extension(local, remote, base) {
-  const normalize2 = (s) => s.replaceAll("\r\n", "\n").replace(/\n$/, "");
-  const a = normalize2(local), b = normalize2(remote);
-  const contains = (long2, short2) => !!short2.trim() && ("\n" + long2 + "\n").includes("\n" + short2 + "\n");
-  if ([a, b].some((s) => s.includes("\0") || s.includes("\r") || hasMarkers(s)))
-    return;
-  const [long, short] = a.length > b.length ? [a, b] : [b, a];
-  if (!contains(long, short) || long.trim() === short.trim()) return;
-  if (base !== void 0 && !contains(short, normalize2(base))) return;
-  return long === a ? "local" : "remote";
-}
 
 // src/sync/run.ts
 init_model();
@@ -12879,6 +12905,7 @@ async function scan2(run) {
   check();
   return {
     head,
+    fileTime: snap?.fileTime,
     here,
     report,
     first,
@@ -12955,7 +12982,7 @@ async function synchronize(run) {
   const protection = run.protection;
   const waiting = protection?.waiting ?? /* @__PURE__ */ new Map();
   const decisions = /* @__PURE__ */ new Map();
-  const extensions = /* @__PURE__ */ new Map();
+  const timed = /* @__PURE__ */ new Map();
   const merges = /* @__PURE__ */ new Map();
   const download = async (id, p) => {
     check();
@@ -12988,6 +13015,7 @@ async function synchronize(run) {
   const bases = initial.size ? new Map(state.base) : state.base;
   for (const [p, id] of initial) bases.set(p, id);
   if (protection) {
+    const invalidTimes = /* @__PURE__ */ new Set();
     for (const p of paths) {
       const id = here.get(p);
       if (!run.uncertain?.has(p) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
@@ -13001,7 +13029,9 @@ async function synchronize(run) {
         plan.stamps.get(p),
         protection.uploads?.get(p)
       );
-      if (reason) waiting.set(p, reason);
+      if (reason === "\u4FEE\u6539\u65F6\u95F4\u5F02\u5E38" && choice === "merge" && id && upstream.has(p) && /\.md$/i.test(p) && !state.conflicts.has(p) && (!bases.has(p) || run.uncertain?.has(p)))
+        invalidTimes.add(p);
+      else if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
       throw new Paused("\u8986\u76D6\u8303\u56F4\u5185\u6709\u7F16\u8F91\u6216\u51B7\u5374\u4E2D\u7684\u6587\u4EF6\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u786E\u8BA4");
@@ -13016,14 +13046,20 @@ async function synchronize(run) {
       local.canStage
     );
     const risks = [];
+    let historyBudget = 10;
     for (const risk of candidates2) {
       const { path, local: left, remote: right } = risk;
-      const ancestor = bases.get(path);
+      const ancestor = risk.recovery ? void 0 : bases.get(path);
+      const prior = run.previousRisks?.get(path);
+      if (risk.recovery && (run.interruptedSession || prior?.interrupted || !prior?.recovery || prior.local !== left || prior.remote !== right))
+        risk.interrupted = true;
+      if (!ancestor && left && right && /\.md$/i.test(path))
+        risk.reason = "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u65E0\u6CD5\u533A\u5206\u65B0\u589E\u548C\u5220\u9664\uFF0C\u8BF7\u9009\u62E9\u7248\u672C";
       if (choice === "merge" && left && right && !risk.manualOnly && /\.md$/i.test(path)) {
         const bytes = await at(path, left);
         if (!bytes) throw new Paused("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316");
         const incoming = await download(right, path);
-        const original = ancestor === left ? bytes : ancestor === right ? incoming : ancestor ? await download(ancestor, path) : void 0;
+        const original = ancestor ? await download(ancestor, path) : void 0;
         const text = (data) => {
           try {
             return data.includes(0) ? void 0 : decode(data);
@@ -13033,21 +13069,38 @@ async function synchronize(run) {
         };
         const a = text(bytes), b = text(incoming), base = original && text(original);
         if (a !== void 0 && b !== void 0 && (!original || base !== void 0)) {
-          if (risk.recovery || !ancestor || run.inherited?.has(path)) {
-            const side = extension(a, b, base);
-            if (side) {
-              extensions.set(path, side);
-              continue;
+          if (!ancestor && // A failed session guard can leave a fresh mtime from a partial
+          // sync. A per-file legacy review alone does not imply that failure.
+          !run.interruptedSession && !risk.interrupted && !invalidTimes.has(path) && plan.fileTime && local.stamp && historyBudget > 0 && !hasMarkers(a) && !hasMarkers(b)) {
+            const stamp2 = plan.stamps.get(path);
+            const modified = Number(stamp2?.split(":")[0]);
+            const plausible = (ms) => Number.isFinite(ms) && ms >= Date.UTC(1970, 0, 2) && ms <= Date.now();
+            if (plausible(modified) && stamp2 === modified + ":" + bytes.length) {
+              historyBudget--;
+              let committed;
+              try {
+                committed = await plan.fileTime(path, right);
+              } catch {
+                check();
+                historyBudget = 0;
+              }
+              check();
+              if (committed !== void 0 && plausible(committed) && Math.floor(modified / 1e3) !== Math.floor(committed / 1e3)) {
+                await at(path, left);
+                timed.set(path, modified > committed ? "local" : "remote");
+                continue;
+              }
+              risk.reason = "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u6587\u4EF6\u65F6\u95F4\u76F8\u540C\u6216\u4E0D\u53EF\u4FE1\uFF0C\u8BF7\u9009\u62E9\u7248\u672C";
             }
           }
           const result = mergeText(
-            risk.recovery ? void 0 : base,
+            base,
             a,
             b,
             run.branch,
-            !risk.recovery && run.daily(path)
+            !!ancestor && run.daily(path)
           );
-          if (!result.conflict && !risk.recovery && (ancestor || run.daily(path))) {
+          if (ancestor && !result.conflict) {
             merges.set(path, result);
             continue;
           }
@@ -13272,7 +13325,7 @@ async function synchronize(run) {
           continue;
         }
       }
-      const direction = decisions.get(p) ?? extensions.get(p) ?? choice;
+      const direction = decisions.get(p) ?? timed.get(p) ?? choice;
       if (direction === "remote" || direction === "merge" && l === base) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);
@@ -15309,6 +15362,8 @@ var SyncController = class {
       const ownWrites = /* @__PURE__ */ new Map();
       const result = await synchronize({
         scanGuard,
+        interruptedSession: recovering,
+        previousRisks: new Map(this.risks.map((r) => [r.path, r])),
         background: why !== "manual",
         inherited: this.inherited,
         writing: (path) => {

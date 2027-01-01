@@ -299,3 +299,70 @@ test("blob timeouts scale with size and retries respect authorization failures",
   await assert.rejects(driver.read("a"), AuthError);
   assert.equal(calls, 4);
 });
+
+test("file time pins path history to the scanned head and checks the commit blob", async () => {
+  const path = "daily/日 & #.md",
+    head = "abcdef0",
+    version = "a0b1c15";
+  let requests = 0;
+  const driver = new GitHub(
+    config,
+    async (req) => {
+      const u = new URL(req.url);
+      if (u.pathname.endsWith("/git/ref/heads/dev/notes"))
+        return response({ object: { sha: head } });
+      if (u.pathname.endsWith("/git/commits/" + head))
+        return response({
+          tree: { sha: "tree" },
+          committer: { date: "2027-01-01T11:00:00Z" },
+        });
+      if (u.pathname.endsWith("/git/trees/tree"))
+        return response({
+          tree: [path, "stale.md", "unrelated.md"].map((path) => ({
+            path,
+            mode: "100644",
+            type: "blob",
+            sha: "blob",
+          })),
+        });
+      if (u.pathname.endsWith("/commits/" + version)) {
+        requests++;
+        return response({
+          sha: version,
+          files: [
+            { filename: path, sha: "blob", status: "modified" },
+            { filename: "stale.md", sha: "different", status: "modified" },
+          ],
+        });
+      }
+      assert.equal(u.pathname, "/repos/owner/notes/commits");
+      assert.equal(u.searchParams.get("sha"), head);
+      assert.equal(u.searchParams.get("per_page"), "1");
+      assert(
+        [path, "stale.md", "unrelated.md"].includes(
+          u.searchParams.get("path")!,
+        ),
+      );
+      return response([
+        {
+          sha: version,
+          commit: {
+            committer: { date: "2027-01-01T10:20:13Z" },
+            author: { date: "2026-01-01T10:20:13Z" },
+          },
+        },
+      ]);
+    },
+    { read: () => ({ access_token: "demo" }), write: () => {} },
+    () => {},
+  );
+  const snap = (await driver.snapshot())!;
+  assert.equal(
+    await snap.fileTime!(path, "blob"),
+    Date.parse("2027-01-01T18:20:13+08:00"),
+  );
+  assert.equal(await snap.fileTime!(path, "wrong"), undefined);
+  assert.equal(await snap.fileTime!("stale.md", "blob"), undefined);
+  assert.equal(await snap.fileTime!("unrelated.md", "blob"), undefined);
+  assert.equal(requests, 1);
+});

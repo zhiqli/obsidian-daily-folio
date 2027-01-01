@@ -103,7 +103,11 @@ Saved entries are ordinary vault files and sync through your existing setup. Dai
 
 Automatic sync coalesces focus, visibility and reconnect notifications. A check normally suppresses repeated notifications for 30 seconds. Invalid timer intervals reset to five minutes. Excluded files do not trigger sync. After writing a file, Daily Folio checks its contents and subsequent edits before clearing duplicate notifications. New edits stay queued. The count remains unverified until scanning completes.
 
-The next automatic or manual sync rechecks older recovery entries. If one Markdown version contains the other as a contiguous block of complete lines, sync uploads or downloads the longer version. Evidence of truncation in the saved baseline keeps recovery under review. Without reliable history, appending lines and deleting the same lines on the other side look identical. This can restore intentionally removed lines. Keep independent backups.
+The next automatic or manual sync rechecks older records. A trusted common version still takes precedence for one-sided sync and three-way merges. For differing Markdown versions with a missing or unverified baseline, Daily Folio compares the local modification time with the commit time for the remote file. The newer version wins even when shorter. Sync backs up the replaced version. Copying files, rewriting history or clock skew can affect this choice. Keep independent backups.
+
+History is scoped to the file path at the scanned commit. Unrelated branch updates do not date the file. GitHub also checks the path and blob in the matching commit. Each scan checks up to ten candidate paths. Legacy recovery records must match both current hashes. Interrupted protection writes, ties within a second, invalid or missing times, excess candidates and unverifiable versions require review. Automatic sync retains its five-minute cooldown. Choose 立即同步 to check sooner.
+
+Deleting the IndexedDB original index can hide late writes to retained files. Originals consume disk space indefinitely and are read before and after each run. If all protection writes fail, restarting can apply a stale baseline to a revert. Check both versions offline even when an overwrite backup exists.
 
 Background sync notifies you once per unchanged set of pending versions in the current session. Open the cloud icon and choose a file under 需确认 N 项. Choose versions or merge eligible text in a single dialog, then confirm. Check the status panel for failure details.
 
