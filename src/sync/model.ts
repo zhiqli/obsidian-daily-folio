@@ -81,12 +81,14 @@ export interface Remote {
 export interface Local {
   list(links: Set<string>): Promise<Map<string, string>>;
   read(path: string): Promise<Bytes | null>;
+  canStage?: boolean;
   canUpdate?: (path: string) => boolean;
   stamp?(path: string): Promise<string | undefined>;
   replace(
     path: string,
     expected: string | null,
     next: Bytes | null,
+    verify?: () => Promise<void>,
   ): Promise<void>;
   backup(path: string, bytes: Bytes, source?: string): Promise<void>;
 }
@@ -100,7 +102,6 @@ export type State = {
   links?: Set<string>;
   head?: string;
   initialized?: boolean;
-  sessionGuard?: boolean;
   // Interrupted upload or merge. Only acknowledge the exact bytes seen on retry.
   sent?: Map<string, string | null>;
   writing?: { path: string; after: string; remote: string; markers: boolean };

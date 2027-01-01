@@ -911,6 +911,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
   assert.equal(calendar.querySelector('input[type="month"]').value, "2026-11");
   calendar.querySelector('button[title="2026-11-18"]').click();
   assert.equal(v.selected, "2026-11-18");
+  assert.equal(files.size, 120, "browsing another month must not create notes");
   assert(!window.document.querySelector(".df-calendar-popup"));
   c.querySelector('.df-toolbar [aria-label="今天"]').click();
   assert.equal(c.querySelector(".df-month small").textContent, "Mon");

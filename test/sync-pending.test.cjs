@@ -299,17 +299,19 @@ for (const mobile of [false, true])
             sync.unload();
             await store.close();
             const next = (pl.sync = new SyncController(pl));
-            next.connection = unsafe("unexpected resume");
+            next.connection = sync.connection;
             next.start();
             for (let n = 0; n < 100 && !next.ready; n++)
               await new Promise((r) => setTimeout(r, 2));
             assert(next.ready);
-            assert.equal(next.label, "待审查");
-            assert.notEqual(next.status, "已同步");
+            await next.running;
+            assert.notEqual(next.label, "已同步");
             assert.equal(next.state.base.get(path), id);
-            assert(next.changed.has(path));
-            assert.equal(next.risks[0].path, path);
+            assert(next.waiting.has(path));
             next.trigger("timer");
+            await next.running;
+            assert(next.waiting.has(path));
+            assert.equal(next.state.base.get(path), id);
             assert(!next.busy);
             assert.equal(disk, draft);
             assert.deepEqual(writes, []);

@@ -343,18 +343,7 @@ async function run(method, t) {
       },
     });
     if (method === "changed") {
-      s.ui.reviewRisks = async (rows) => {
-        assert.deepEqual(rows.map((r) => r.path), ["0.md"]);
-        throw Error("cancel");
-      };
-      s.trigger("manual");
-      await s.running;
-      assert.equal(s.label, "待审查");
-      assert.deepEqual(uploaded, []);
-      assert.equal((await s.store.listBackups()).length, 2);
-      assert.equal(s.state.base.get("0.md"), id);
-      s.ui.confirm = async () => "merge";
-      s.ui.reviewRisks = async () => new Map([["0.md", "local"]]);
+      s.ui.reviewRisks = async () => assert.fail("unexpected review");
     }
     s.trigger("manual");
     await s.running;
@@ -701,17 +690,9 @@ async function run(method, t) {
   await click("确认同步");
   await slow();
   assert.equal(opened, beforeManual + 1);
-  await wait(() => find("核对选择"));
-  assert.equal(writes, 0);
-  const deletes = doc.querySelectorAll("aside select");
-  assert.equal(deletes.length, 11);
-  for (const select of deletes) pick(select, "local");
-  await click("核对选择");
-  assert.equal(writes, 0);
-  await click("确认执行所选覆盖与删除");
   await wait(() => !p.sync.busy);
   adapter.list = originalList;
-  assert.equal(opened, beforeManual + 2);
+  assert.equal(opened, beforeManual + 1);
   assert.equal(writes, 1);
   assert.equal(notices.length, 0);
   p.sync.connection = originalConnection;
@@ -902,7 +883,8 @@ async function run(method, t) {
         attempts++;
         return { head: "new", files: new Map([["phone.md", rightId]]) };
       },
-      read: async () => new TextEncoder().encode(right),
+      read: async (sha) =>
+        sha === id ? new Uint8Array(blob) : new TextEncoder().encode(right),
       verifyHead: async (head) => assert.equal(head, "new"),
     },
   });

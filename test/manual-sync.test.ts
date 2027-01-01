@@ -26,8 +26,11 @@ async function example(
   const objects = new Map<string, Uint8Array<ArrayBuffer>>();
   const state = emptyState();
   state.initialized = true;
-  for (const [path, text] of cloud)
-    state.base.set(path, await blobId(encode(text)));
+  for (const [path, text] of cloud) {
+    const id = await blobId(encode(text));
+    state.base.set(path, id);
+    objects.set(id, encode(text));
+  }
   const h = {
     open: new Set<string>(),
     head: "h",
@@ -67,7 +70,10 @@ async function example(
         h.writes.push("create:" + path);
         disk.set(path, decode(new Uint8Array(bytes)));
       },
-      process: async (file: { path: string }, transform: (old: string) => string) => {
+      process: async (
+        file: { path: string },
+        transform: (old: string) => string,
+      ) => {
         h.hook("process");
         const next = transform(disk.get(file.path) ?? "");
         h.writes.push("process:" + file.path);
@@ -244,10 +250,7 @@ test("manual sync at 0 seconds uploads all safe local edits and applies remote u
   assert.equal(done.uploaded, 2);
   assert.notEqual(state.base.get("a.md"), baseA);
   assert.notEqual(state.base.get("c.md"), baseC);
-  assert.deepEqual(
-    [...done.resolved].sort(),
-    ["a.md", "b.md", "c.md"],
-  );
+  assert.deepEqual([...done.resolved].sort(), ["a.md", "b.md", "c.md"]);
 });
 
 test("manual sync skips open, editing or draft-protected files with reasons and keeps their baseline", async (t) => {

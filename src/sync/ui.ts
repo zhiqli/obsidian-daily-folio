@@ -944,7 +944,7 @@ export class SyncUI {
     const m = this.modal("选择要保留的版本"),
       el = m.contentEl;
     el.createEl("p", {
-      text: "已核验备份。关闭后保持待审。无法安全写删时，请从同步状态 → 本机备份导出双方版本，手动核对后重新同步。",
+      text: "已备份双方版本。关闭后保留待审，稍后可在同步状态中导出备份。",
     });
     const options = new Map<string, HTMLSelectElement>();
     for (const r of rows) {
@@ -964,38 +964,49 @@ export class SyncUI {
         });
       else
         select.createEl("option", {
-          text: "保留远端 " + r.remote?.slice(0, 8),
+          text: r.remote ? "保留远端 " + r.remote.slice(0, 8) : "保留远端删除",
           value: "remote",
+        });
+      if (r.mergeable)
+        select.createEl("option", {
+          text: "合并（冲突段先本地后远端）",
+          value: "both",
         });
       options.set(r.path, select);
     }
     const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
-    return new Promise<Map<string, "local" | "remote">>((resolve, reject) => {
-      const close = m.onClose.bind(m);
-      m.onClose = () => {
-        close();
-        reject(new Paused("等待确认"));
-      };
-      let armed = false;
-      const confirm = button(el, "核对选择", () => {
-        const answers = new Map<string, "local" | "remote">();
-        for (const [p, select] of options) {
-          if (select.value !== "local" && select.value !== "remote")
-            throw Error("请选择版本 · " + p);
-          answers.set(p, select.value);
-        }
-        if (!armed) {
-          armed = true;
-          for (const select of options.values()) select.disabled = true;
-          confirm.setText(
-            onlyLocal ? "确认保留本地版本" : "确认执行所选覆盖与删除",
-          );
-          return;
-        }
-        resolve(answers);
-        m.close();
-      });
-    });
+    return new Promise<Map<string, "local" | "remote" | "both">>(
+      (resolve, reject) => {
+        const close = m.onClose.bind(m);
+        m.onClose = () => {
+          close();
+          reject(new Paused("等待确认"));
+        };
+        let armed = false;
+        const confirm = button(el, "核对选择", () => {
+          const answers = new Map<string, "local" | "remote" | "both">();
+          for (const [p, select] of options) {
+            if (
+              select.value !== "local" &&
+              select.value !== "remote" &&
+              select.value !== "both"
+            )
+              throw Error("请选择版本 · " + p);
+            answers.set(p, select.value);
+          }
+          if (!armed) {
+            armed = true;
+            for (const select of options.values()) select.disabled = true;
+            confirm.setText(
+              onlyLocal ? "确认保留本地版本" : "确认执行所选覆盖与删除",
+            );
+            return;
+          }
+          resolve(answers);
+          m.close();
+        });
+      },
+    );
   }
   private reviewControls(
     el: HTMLElement,

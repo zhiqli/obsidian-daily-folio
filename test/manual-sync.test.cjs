@@ -202,8 +202,11 @@ async function boot(options = {}) {
   const sync = (pl.sync = new SyncController(pl));
   const state = emptyState();
   state.initialized = true;
-  for (const [path, text] of Object.entries(baseFiles))
-    state.base.set(path, await blobId(encode(text)));
+  for (const [path, text] of Object.entries(baseFiles)) {
+    const id = await blobId(encode(text));
+    state.base.set(path, id);
+    objects.set(id, encode(text));
+  }
   const store = (sync.store = new DeviceStore(binding));
   await store.save(state);
   sync.state = state;
@@ -1550,7 +1553,7 @@ for (const type of ["markdown", "daily-folio"]) {
     const path = work + "/a.md";
     h.pl.app.vault.adapter.readBinary = async () =>
       h.encode(fs.readFileSync(path, "utf8")).buffer;
-    if (failure === "remote") {
+    if (failure === "remote" || backend === "none") {
       const set = h.disk.set.bind(h.disk);
       h.disk.set = (p, text) => {
         fs.writeFileSync(path, text);
@@ -1612,6 +1615,20 @@ for (const type of ["markdown", "daily-folio"]) {
           throw new h.Paused("cancel");
         };
         if (!automatic) await manual(h);
+        if (backend === "none") {
+          assertIdle(h);
+          await baseline(h, "B");
+          assert.equal(fs.readFileSync(path, "utf8"), "B");
+          for (const [dir, ref] of [
+            [work, ":a.md"],
+            [work, "HEAD:a.md"],
+            [peer, "HEAD:a.md"],
+          ])
+            assert.equal(git(dir, "show", ref), "B");
+          const [copy] = await h.sync.store.listBackups();
+          assert.equal(h.decode(await h.sync.store.restore(copy.key)), "A");
+          continue;
+        }
         assert.equal(h.sync.label, "待审查");
         assert.equal(fs.readFileSync(path, "utf8"), remote ? "B" : "A");
         assert.equal(git(peer, "show", "HEAD:a.md"), remote ? "A" : "B");
@@ -1652,8 +1669,9 @@ for (const mode of ["save", "cancel", "disk", "head", "editor", "finish"]) {
         throw Error("quota");
       };
     if (mode === "cancel") {
-      s.awaitingUser = true;
-      s.ui.confirm = stop;
+      h.remote.verifyHead = async () => {
+        s.ui.cancelled = true;
+      };
     }
     if (mode === "disk")
       h.remote.verifyHead = async () => {
@@ -2200,15 +2218,9 @@ for (const review of [false, true]) {
     h.kv.set("daily-folio-queue-" + h.binding, [...h.disk.keys(), "*"]);
     if (review) h.kv.set("daily-folio-review-" + h.binding, true);
     const s = await restartQueue(h);
-    if (review) {
-      assert.equal(h.snapshots.length, 0);
-      assert.match(s.displayLabel, /待审查.*数量待核实/);
-      s.ui.confirm = async () => "merge";
-      await manual(h);
-    }
     assertIdle(h);
     assert(!s.awaitingUser);
-    assert.equal(h.snapshots.length, review ? 2 : 1);
+    assert.equal(h.snapshots.length, 1);
     h.events.modify({ path: ".obsidian/hotkeys.json" });
     assert(s.changed.has(".obsidian/hotkeys.json"));
     assert.match(s.pendingSummary, /数量待核实/);
@@ -2301,32 +2313,40 @@ test("quick focus checks never skip a queued path", async (t) => {
 });
 
 for (const proof of ["active", null])
-  test("recovered session requires confirmation " + proof, async (t) => {
-    const h = await boot();
-    t.after(() => {
-      h.sync.unload();
-      h.cleanup();
-    });
-    await manual(h);
-    const old = h.sync,
-      store = old.store;
-    old.unload();
-    await store.close();
-    h.kv.set("daily-folio-session-" + h.binding, proof);
-    h.disk.set("a.md", "local");
-    const s = (h.sync = h.pl.sync = new h.SyncController(h.pl));
-    s.connection = old.connection;
-    s.start();
-    await h.wait(() => s.ready);
-    s.ui.reviewRisks = async () => {
-      throw new h.Paused("cancel");
-    };
-    await manual(h);
-    assert.equal(s.label, "待审查");
-    assert.equal(h.cloud.get("a.md"), "old");
-    assert.equal(h.disk.get("a.md"), "local");
-    assert.equal((await s.store.listBackups()).length, 2);
-  });
+  test(
+    "restart distinguishes missing token from interrupted session " + proof,
+    async (t) => {
+      const h = await boot();
+      t.after(() => {
+        h.sync.unload();
+        h.cleanup();
+      });
+      await manual(h);
+      const old = h.sync,
+        store = old.store;
+      old.unload();
+      await store.close();
+      h.kv.set("daily-folio-session-" + h.binding, proof);
+      h.disk.set("a.md", "local");
+      const s = (h.sync = h.pl.sync = new h.SyncController(h.pl));
+      s.connection = old.connection;
+      s.start();
+      await h.wait(() => s.ready);
+      s.ui.reviewRisks = async () => {
+        throw new h.Paused("cancel");
+      };
+      await manual(h);
+      if (!proof) {
+        assertIdle(h);
+        assert.equal(h.cloud.get("a.md"), "local");
+        return;
+      }
+      assert.equal(s.label, "待审查");
+      assert.equal(h.cloud.get("a.md"), "old");
+      assert.equal(h.disk.get("a.md"), "local");
+      assert.equal((await s.store.listBackups()).length, 2);
+    },
+  );
 
 // Simulate a previous clean shutdown, then fail activation in a fresh
 // controller. Neither the previous session nor the new one shares RAM.
@@ -2401,6 +2421,15 @@ for (const mobile of [false, true])
                 throw new h.Paused("cancel");
               };
               if (!automatic) await manual(h);
+              if (backend === "none") {
+                assertIdle(h);
+                await baseline(h, "B");
+                assert.equal(h.disk.get("a.md"), "B");
+                assert.equal(h.cloud.get("a.md"), "B");
+                const [copy] = await s.store.listBackups();
+                assert.equal(h.decode(await s.store.restore(copy.key)), "A");
+                return;
+              }
               assert.equal(s.label, "待审查");
               await baseline(h, "A");
               assert.equal(h.disk.get("a.md"), local ? "A" : "B");
@@ -2453,18 +2482,8 @@ for (const legacy of [true, false])
             throw new h.Paused("cancel");
           };
           if (!automatic) await manual(h);
-          assert.equal(next.label, "待审查");
-          assert.equal(h.disk.get("a.md"), side === "local" ? "new" : "old");
-          assert.equal(h.cloud.get("a.md"), side === "remote" ? "new" : "old");
-          assert.equal((await next.store.listBackups()).length, 2);
+          assertIdle(h);
           const retry = await restartQueue(h);
-          retry.ui.confirm = async () => "merge";
-          retry.ui.reviewRisks = next.ui.reviewRisks;
-          await manual(h);
-          assert.equal(retry.label, "待审查");
-          assert.equal(h.disk.get("a.md"), side === "local" ? "new" : "old");
-          assert.equal(h.cloud.get("a.md"), side === "remote" ? "new" : "old");
-          retry.ui.reviewRisks = async () => new Map([["a.md", side]]);
           await manual(h);
           assert.equal(retry.label, "已同步");
           assert.equal(h.disk.get("a.md"), "new");
@@ -2522,31 +2541,27 @@ test("no durable writes leave the old clean snapshot indistinguishable", async (
 });
 
 for (const type of ["markdown", "daily-folio"]) {
-  test("open inherited saved file requires local choice " + type, async (t) => {
-    const h = await boot();
-    t.after(() => {
-      h.sync.unload();
-      h.cleanup();
-    });
-    await manual(h);
-    h.disk.set("a.md", "new");
-    const s = await restartQueue(h);
-    openSaved(h, type, "new");
-    s.ui.reviewRisks = async (rows) => {
-      assert.equal(rows[0].manualOnly, true);
-      return new Map([["a.md", "remote"]]);
-    };
-    await manual(h);
-    assert.equal(h.disk.get("a.md"), "new");
-    assert.equal(h.cloud.get("a.md"), "old");
-    assert.equal(s.risks.length, 1);
-    s.ui.confirm = async () => "merge";
-    s.ui.reviewRisks = async () => new Map([["a.md", "local"]]);
-    await manual(h);
-    assert.equal(h.cloud.get("a.md"), "new");
-    await baseline(h, "new");
-    assertIdle(h);
-  });
+  test(
+    "open inherited saved file uploads without review " + type,
+    async (t) => {
+      const h = await boot();
+      t.after(() => {
+        h.sync.unload();
+        h.cleanup();
+      });
+      await manual(h);
+      h.disk.set("a.md", "new");
+      const s = await restartQueue(h);
+      openSaved(h, type, "new");
+      s.ui.reviewRisks = async () => assert.fail("unexpected review");
+      await manual(h);
+      assert.equal(h.disk.get("a.md"), "new");
+      assert.equal(s.risks.length, 0);
+      assert.equal(h.cloud.get("a.md"), "new");
+      await baseline(h, "new");
+      assertIdle(h);
+    },
+  );
   test(
     "same stamp same HEAD manual after verified restart " + type,
     async (t) => {
@@ -2606,4 +2621,200 @@ test("2023 unchanged files rehash at startup and manually, not on periodic scans
     assert.equal(reads, why === "timer" ? 0 : 2023);
     assertIdle(h);
   }
+});
+
+for (const automatic of [true, false])
+  test(
+    "0.8.12 restart reclassifies seven legacy manualOnly paths " + automatic,
+    async (t) => {
+      const h = await boot({
+        automatic,
+        diskFiles: {
+          "article.md": "old",
+          ...Object.fromEntries(
+            Array.from({ length: 2022 }, (_, i) => [i + ".md", "same"]),
+          ),
+        },
+      });
+      t.after(() => {
+        h.sync.unload();
+        h.cleanup();
+      });
+      const paths = [
+        "article.md",
+        "daily/2027-01-01.md",
+        ...Array.from({ length: 5 }, (_, i) => "images/" + i + ".png"),
+      ];
+      for (const p of paths) h.disk.set(p, "new");
+      openSaved(h, "markdown", "new", "article.md");
+      for (const name of ["queue", "unverified-base"])
+        h.kv.set("daily-folio-" + name + "-" + h.binding, paths);
+      await h.sync.store.writeGuard(paths);
+      h.kv.set("daily-folio-review-" + h.binding, { queue: paths });
+      h.kv.set(
+        "daily-folio-risks-" + h.binding,
+        paths.map((path) => ({
+          path,
+          manualOnly: true,
+          reason: "共同基线未核实",
+          remote: h.state.base.get(path) ?? null,
+        })),
+      );
+      const s = await restartQueue(h);
+      if (automatic) {
+        assert.equal(h.cloud.get("article.md"), "old");
+        assert.deepEqual([...s.waiting.keys()], ["article.md"]);
+        for (const path of paths.slice(1))
+          assert.equal(h.cloud.get(path), "new");
+      }
+      s.ui.confirm = s.ui.reviewRisks = async () =>
+        assert.fail("unexpected review");
+      await manual(h);
+      assertIdle(h);
+      assert.equal(h.cloud.size, 2029);
+      for (const path of paths) assert.equal(h.cloud.get(path), "new");
+      assert.deepEqual(h.kv.get("daily-folio-risks-" + h.binding), []);
+      assert(!h.kv.get("daily-folio-review-" + h.binding));
+      assert.deepEqual(await s.store.loadGuard(), []);
+      await restartQueue(h);
+      if (!automatic) await manual(h);
+      assertIdle(h);
+    },
+  );
+
+function staging(h, onMove = () => {}) {
+  const adapter = h.pl.app.vault.adapter;
+  adapter.mkdir = async () => {};
+  adapter.rename = async (p, q) => {
+    onMove(p);
+    assert.match(q, /^\.daily-folio-sync\//);
+    assert(!h.disk.has(q));
+    h.disk.set(q, h.disk.get(p));
+    h.disk.delete(p);
+    h.events.delete({ path: p });
+  };
+  adapter.remove = async (p) => {
+    assert.match(p, /^\.daily-folio-sync\//);
+    h.disk.delete(p);
+  };
+}
+for (const automatic of [true, false])
+  test(
+    "0.8.12 unilateral changes and non-overlapping merge " + automatic,
+    async (t) => {
+      const h = await boot({
+        automatic,
+        diskFiles: {
+          "a.md": "one\nmid\nend",
+          "b.md": "old",
+          "c.md": "old",
+          "d.md": "old",
+          "e.jpg": "old",
+        },
+      });
+      t.after(h.cleanup);
+      staging(h);
+      h.disk.delete("b.md");
+      h.cloud.delete("c.md");
+      h.cloud.set("d.md", "new");
+      h.cloud.set("e.jpg", "new");
+      h.cloud.set("f.jpg", "added");
+      h.disk.set("a.md", "local\nmid\nend");
+      h.cloud.set("a.md", "one\nmid\nremote");
+      const set = h.disk.set.bind(h.disk);
+      h.disk.set = (p, v) => {
+        set(p, v);
+        h.events.modify({ path: p });
+        return h.disk;
+      };
+      h.sync.ui.confirm = h.sync.ui.reviewRisks = async () =>
+        assert.fail("unexpected review");
+      h.sync.trigger(automatic ? "timer" : "manual");
+      await h.sync.running;
+      assertIdle(h);
+      const expected = {
+        "a.md": "local\nmid\nremote",
+        "d.md": "new",
+        "e.jpg": "new",
+        "f.jpg": "added",
+      };
+      assert.deepEqual(Object.fromEntries(h.disk), expected);
+      assert.deepEqual(Object.fromEntries(h.cloud), expected);
+      assert.equal((await h.sync.store.listBackups()).length, 6);
+      await manual(h);
+      assertIdle(h);
+    },
+  );
+
+test("0.8.12 concurrent save during staged deletion is restored", async (t) => {
+  const h = await boot();
+  t.after(h.cleanup);
+  staging(h, (p) => h.disk.set(p, "new draft"));
+  h.cloud.clear();
+  await manual(h);
+  assert.equal(h.disk.get("a.md"), "new draft");
+  assert.notEqual(h.sync.label, "已同步");
+  await baseline(h, "old");
+});
+
+test("0.8.12 one dialog handles overlapping text and delete/edit while unrelated uploads continue", async (t) => {
+  const h = await boot({
+    automatic: true,
+    diskFiles: { "a.md": "old", "b.md": "old" },
+  });
+  t.after(h.cleanup);
+  staging(h);
+  h.disk.set("a.md", "local");
+  h.cloud.set("a.md", "remote");
+  h.disk.set("b.md", "changed");
+  h.cloud.delete("b.md");
+  h.disk.set("safe.md", "safe");
+  h.sync.trigger("timer");
+  await h.sync.running;
+  assert.equal(h.cloud.get("safe.md"), "safe");
+  assert.equal(h.sync.label, "待审查");
+  assert.equal(h.sync.risks.length, 2);
+  h.sync.trigger("timer");
+  await h.sync.running;
+  assert.equal((await h.sync.store.listBackups()).length, 4);
+  assert.equal(h.doc.querySelectorAll("aside").length, 0);
+  h.sync.trigger("manual");
+  await h.wait(() => h.find("核对选择"));
+  assert.equal(h.doc.querySelectorAll("aside").length, 1);
+  const choices = h.doc.querySelectorAll("aside select");
+  assert.equal(choices.length, 2);
+  for (const select of choices)
+    select.value =
+      select.getAttribute("aria-label") === "a.md" ? "both" : "remote";
+  h.find("核对选择").click();
+  await h.wait(() => h.find("确认执行所选覆盖与删除"));
+  await h.click("确认执行所选覆盖与删除");
+  assertIdle(h);
+  assert.equal(h.disk.get("a.md"), "local\nremote");
+  assert.deepEqual(h.disk, h.cloud);
+  assert(!h.disk.has("b.md"));
+});
+
+test("verified identical restart disarms an interrupted session on the automatic scan", async (t) => {
+  const h = await boot({ automatic: true });
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  const old = h.sync;
+  const store = old.store;
+  old.unload();
+  await store.close();
+  h.kv.set("daily-folio-session-" + h.binding, "active");
+  const s = (h.sync = h.pl.sync = new h.SyncController(h.pl));
+  s.connection = old.connection;
+  s.start();
+  await h.wait(() => s.ready);
+  await s.running;
+  assertIdle(h);
+  h.disk.set("a.md", "changed");
+  s.trigger("timer");
+  await s.running;
+  assertIdle(h);
+  assert.equal(h.cloud.get("a.md"), "changed");
 });

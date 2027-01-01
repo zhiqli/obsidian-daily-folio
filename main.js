@@ -11980,6 +11980,9 @@ function describe(key) {
 }
 var DeviceStore = class {
   constructor(id) {
+    // A pending conflict can be seen on many timer ticks. Reuse only a
+    // verified, unresolved copy in this binding and read it back every time.
+    this.pendingCopies = /* @__PURE__ */ new Map();
     this.db = new Promise((resolve, reject) => {
       const request = indexedDB.open("daily-folio-sync-" + id, 1);
       request.onupgradeneeded = () => {
@@ -12060,17 +12063,20 @@ var DeviceStore = class {
   }
   async backup(path, bytes, source = "\u672C\u5730") {
     const version = await blobId(bytes);
-    const key = "087:" + JSON.stringify({
+    const identity = JSON.stringify([path, source, version]);
+    const previous = this.pendingCopies.get(identity);
+    const key = previous ?? "087:" + JSON.stringify({
       path,
       time: Date.now(),
       source,
       version,
       id: crypto.randomUUID()
     });
-    await this.put("backup", key, bytes);
+    if (!previous) await this.put("backup", key, bytes);
     const saved = await this.restore(key);
     if (saved.length !== bytes.length || saved.some((x, i) => x !== bytes[i]))
       throw Error("\u5907\u4EFD\u8BFB\u56DE\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62");
+    this.pendingCopies.set(identity, key);
   }
   // Only acknowledge records for paths proven equal or completed this run.
   async settle(paths) {
@@ -12098,6 +12104,9 @@ var DeviceStore = class {
           );
         store.delete(row.key);
       });
+      this.pendingCopies.delete(
+        JSON.stringify([row.path, row.source, row.version])
+      );
       if (expired) removed++;
     }
     return removed;
@@ -12157,7 +12166,8 @@ function localVault(app, store, check, safe, guard, atomic) {
   return {
     read,
     list,
-    canUpdate: (path) => !!atomic && /\.md$/i.test(path) && !!v.getFileByPath(path),
+    canStage: typeof adapter.rename === "function" && typeof adapter.mkdir === "function",
+    canUpdate: (path) => /\.md$/i.test(path) ? !!atomic && !!v.getFileByPath(path) : typeof adapter.rename === "function" && typeof adapter.mkdir === "function",
     async stamp(path) {
       const stat = await adapter.stat(path);
       if (!stat) return;
@@ -12165,7 +12175,7 @@ function localVault(app, store, check, safe, guard, atomic) {
       return stat.mtime + ":" + stat.size;
     },
     backup: (p, b, source) => store.backup(p, b, source),
-    async replace(path, expected, next) {
+    async replace(path, expected, next, verify) {
       const old = await read(path);
       if ((old ? await blobId(old) : null) !== expected)
         throw Error("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u4FDD\u7559\u672C\u673A\u7248\u672C");
@@ -12180,14 +12190,56 @@ function localVault(app, store, check, safe, guard, atomic) {
       check();
       guard?.(path);
       const file = v.getFileByPath(path);
-      if (!next)
-        throw new Paused("\u672C\u5730\u5220\u9664\u5DF2\u963B\u6B62\uFF0C\u8BF7\u5728\u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + path);
+      if (old && (!next || !/\.md$/i.test(path))) {
+        const dir = ".daily-folio-sync";
+        const staged = dir + "/" + crypto.randomUUID();
+        await safe(staged);
+        if (!await adapter.exists(dir)) await adapter.mkdir(dir);
+        await verify?.();
+        const current = await read(path);
+        if (!current || await blobId(current) !== expected)
+          throw new Paused("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316");
+        check();
+        guard?.(path);
+        await adapter.rename(path, staged);
+        let moved;
+        try {
+          moved = new Uint8Array(await adapter.readBinary(staged));
+          if (await blobId(moved) !== expected)
+            throw new Paused("\u79FB\u52A8\u65F6\u6587\u4EF6\u5DF2\u53D8\u5316");
+          check();
+          guard?.(path);
+          if (next) await verify?.();
+          if (await adapter.exists(path)) throw new Paused("\u6587\u4EF6\u5DF2\u91CD\u65B0\u521B\u5EFA");
+          check();
+          guard?.(path);
+          if (next) await v.createBinary(path, next.buffer);
+        } catch (error) {
+          if (!moved)
+            throw Error("\u65E0\u6CD5\u6838\u9A8C\u79FB\u52A8\u7684\u6587\u4EF6\uFF0C\u8BF7\u4ECE " + staged + " \u6062\u590D " + path);
+          if (!await adapter.exists(path))
+            await v.createBinary(path, moved.buffer);
+          else await store.backup(path, moved, "\u79FB\u52A8\u671F\u95F4\u53D8\u5316");
+          throw error;
+        }
+        if (typeof adapter.remove === "function") {
+          const last = new Uint8Array(await adapter.readBinary(staged));
+          if (await blobId(last) !== expected) {
+            await store.backup(path, last, "\u79FB\u52A8\u540E\u53D8\u5316");
+            throw new Paused("\u79FB\u52A8\u540E\u6587\u4EF6\u6709\u53D8\u5316\uFF0C\u8BF7\u6838\u5BF9\u5907\u4EFD \xB7 " + path);
+          }
+          await adapter.remove(staged);
+        }
+        return;
+      }
+      if (!next) throw new Paused("\u6587\u4EF6\u5DF2\u79FB\u52A8");
       if (!old) {
         let parent = "";
         for (const part of path.split("/").slice(0, -1)) {
           parent = parent ? parent + "/" + part : part;
           if (!await adapter.exists(parent)) await adapter.mkdir(parent);
         }
+        await verify?.();
         check();
         guard?.(path);
         await v.createBinary(path, next.buffer);
@@ -12280,20 +12332,21 @@ var Edits = class {
     this.persist([...this.times]);
   }
 };
-function riskPaths(paths, here, upstream, base, choice, canUpdate, uncertain) {
+function riskPaths(paths, here, upstream, base, choice, canUpdate, uncertain, canStage = false) {
   const risks = [];
   for (const path of paths) {
     const local = here.get(path) ?? null, remote = upstream.get(path) ?? null, old = base.get(path) ?? null;
     const both = local !== old && remote !== old;
     if (local === remote) continue;
-    const manualOnly = !!local && (!remote || !!canUpdate && !canUpdate(path));
+    const manualOnly = !!local && (!remote ? !canStage : !!canUpdate && !canUpdate(path));
     const incoming = choice === "remote" || choice === "merge" && local === old;
-    if (uncertain?.has(path) || manualOnly && incoming || both || old && (!local || !remote) || choice !== "merge" && (!local || !remote)) {
+    if (uncertain?.has(path) || manualOnly && incoming || both || old && !remote && !canStage || choice !== "merge" && (!local || !remote)) {
       risks.push({
         path,
         local,
         remote,
         manualOnly,
+        recovery: uncertain?.has(path),
         reason: uncertain?.has(path) ? "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u8BF7\u6838\u5BF9\u53CC\u65B9\u7248\u672C" : !local ? "\u672C\u5730\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : !remote ? "\u8FDC\u7AEF\u5DF2\u5220\u9664\u6216\u4E0D\u5B58\u5728" : old ? both ? "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : manualOnly ? "\u8FDC\u7AEF\u66F4\u65B0\u65E0\u6CD5\u5B89\u5168\u8986\u76D6" : "\u53CC\u65B9\u5747\u5DF2\u4FEE\u6539" : "\u540C\u540D\u65B0\u5EFA"
       });
     }
@@ -12830,11 +12883,6 @@ async function synchronize(run) {
     let snapshot;
     try {
       snapshot = await scan2({ ...run, quick });
-      if (snapshot && run.inherited) {
-        for (const p of snapshot.paths)
-          if (run.inherited.has(p) || run.restoredBinding && snapshot.initial.has(p))
-            pending?.add(p);
-      }
     } finally {
       await run.scanGuard?.(false);
     }
@@ -12849,7 +12897,7 @@ async function synchronize(run) {
     return { uploaded: 0, changed: 0, conflicts: 0 };
   }
   let choice = "merge";
-  if (run.reviewPending || plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
+  if (plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
     let changed = false;
     for (; ; ) {
       const strategy = await run.confirm(
@@ -12875,6 +12923,13 @@ async function synchronize(run) {
   const protection = run.protection;
   const waiting = protection?.waiting ?? /* @__PURE__ */ new Map();
   const decisions = /* @__PURE__ */ new Map();
+  const merges = /* @__PURE__ */ new Map();
+  const download = async (id, p) => {
+    check();
+    const data = await remote.read(id, p);
+    if (!data || await blobId(data) !== id) throw Error("\u4E0B\u8F7D\u6587\u4EF6\u6821\u9A8C\u5931\u8D25");
+    return data;
+  };
   const verify = async () => {
     check();
     if (protection) {
@@ -12902,7 +12957,7 @@ async function synchronize(run) {
   if (protection) {
     for (const p of paths) {
       const id = here.get(p);
-      if ((!run.uncertain?.has(p) || run.inherited?.has(p)) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
+      if (!run.uncertain?.has(p) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
         const bytes = await local.read(p);
         if (!bytes || await blobId(bytes) !== id)
           throw new Paused("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
@@ -12917,15 +12972,36 @@ async function synchronize(run) {
     }
     if (waiting.size && choice !== "merge")
       throw new Paused("\u8986\u76D6\u8303\u56F4\u5185\u6709\u7F16\u8F91\u6216\u51B7\u5374\u4E2D\u7684\u6587\u4EF6\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u786E\u8BA4");
-    const risks = riskPaths(
+    const candidates2 = riskPaths(
       paths.filter((p) => !waiting.has(p) && !state.conflicts.has(p)),
       here,
       upstream,
       bases,
       choice,
       local.canUpdate,
-      run.uncertain
+      run.uncertain,
+      local.canStage
     );
+    const risks = [];
+    for (const risk of candidates2) {
+      const { path, local: left, remote: right } = risk;
+      const ancestor = bases.get(path);
+      if (choice === "merge" && left && right && !risk.manualOnly && !risk.recovery && /\.md$/i.test(path) && (ancestor || run.daily(path))) {
+        const bytes = await at(path, left);
+        if (!bytes) throw new Paused("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316");
+        const result = mergeText(
+          ancestor ? decode(await download(ancestor, path)) : void 0,
+          decode(bytes),
+          decode(await download(right, path)),
+          run.branch,
+          run.daily(path)
+        );
+        merges.set(path, result);
+        if (!result.conflict) continue;
+        risk.mergeable = !!splitConflict(result.text);
+      }
+      risks.push(risk);
+    }
     if (risks.length) {
       for (const risk of risks)
         if (protection.uploads?.has(risk.path)) {
@@ -12955,21 +13031,26 @@ async function synchronize(run) {
           );
       }
       await verify();
-      const answers = await protection.review(risks);
-      await verify();
-      for (const r of risks) {
-        await at(r.path, r.local);
-        const answer = answers.get(r.path);
-        if (!answer) throw new Paused("\u5C1A\u672A\u9009\u62E9 \xB7 " + r.path);
-        if (answer === "remote" && r.manualOnly)
-          throw new Paused(
-            "\u5DF2\u963B\u6B62\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\uFF0C\u8BF7\u5728\u540C\u6B65\u72B6\u6001 \u2192 \u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + r.path
-          );
-        decisions.set(r.path, answer);
+      if (run.background) {
+        for (const r of risks) waiting.set(r.path, "\u7B49\u5F85\u786E\u8BA4");
+      } else {
+        const answers = await protection.review(risks);
+        await verify();
+        for (const r of risks) {
+          await at(r.path, r.local);
+          const answer = answers.get(r.path);
+          if (!answer) throw new Paused("\u5C1A\u672A\u9009\u62E9 \xB7 " + r.path);
+          if (answer === "remote" && r.manualOnly)
+            throw new Paused(
+              "\u5DF2\u963B\u6B62\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\uFF0C\u8BF7\u5728\u540C\u6B65\u72B6\u6001 \u2192 \u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + r.path
+            );
+          if (answer === "both" && !r.mergeable) throw new Paused("\u65E0\u6CD5\u5408\u5E76");
+          decisions.set(r.path, answer);
+        }
       }
     }
   }
-  if (run.reviewPending || plan.first || report.removed.length > 10 || paths.length > 100)
+  if (plan.first || report.removed.length > 10 || paths.length > 100)
     run.approved?.();
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
@@ -13031,6 +13112,7 @@ async function synchronize(run) {
     }
     return false;
   }
+  const applied = /* @__PURE__ */ new Map();
   const put = async (p, old, bytes) => {
     check();
     if (old && !decisions.has(p) && (protection || choice === "remote" || state.conflicts.has(p))) {
@@ -13040,21 +13122,27 @@ async function synchronize(run) {
     check();
     await verify();
     await recheck(p);
-    await local.replace(p, old, bytes);
+    run.writing?.(p);
+    try {
+      await local.replace(p, old, bytes, verify);
+    } finally {
+      run.writing?.();
+    }
     state.stamps.delete(p);
     if (protection) {
       check();
       const written = await local.read(p);
       if ((written ? await blobId(written) : null) !== (bytes ? await blobId(bytes) : null) || protection.open(p))
         throw new Paused("\u843D\u76D8\u671F\u95F4\u6587\u4EF6\u6216\u7F16\u8F91\u72B6\u6001\u53D8\u5316\uFF0C\u5F85\u590D\u6838 \xB7 " + p);
-      if (bytes) run.written?.(p, await blobId(bytes));
+      if (local.stamp) {
+        const stamp2 = await local.stamp(p);
+        if (stamp2 !== void 0) plan.stamps.set(p, stamp2);
+        else plan.stamps.delete(p);
+      }
+      const id = bytes ? await blobId(bytes) : null;
+      applied.set(p, id);
+      run.written?.(p, id ?? "");
     }
-  };
-  const download = async (id, p) => {
-    check();
-    const data = await remote.read(id, p);
-    if (await blobId(data) !== id) throw Error("\u4E0B\u8F7D\u6587\u4EF6\u6821\u9A8C\u5931\u8D25");
-    return data;
   };
   let done = 0;
   const progress = (count, path) => run.progress(
@@ -13134,7 +13222,7 @@ async function synchronize(run) {
         continue;
       }
       if (direction === "local" || r === base) {
-        if (direction === "local" && r && !decisions.has(p))
+        if ((direction === "local" || protection && (!l || run.inherited?.has(p))) && r && !decisions.has(p))
           await local.backup(p, await readRemote(r), "\u8FDC\u7AEF");
         outgoing.set(p, l);
         continue;
@@ -13155,13 +13243,22 @@ async function synchronize(run) {
       }
       const left = await at(p, l);
       if (!left) throw Error("\u6587\u4EF6\u5DF2\u79FB\u52A8");
-      const result = mergeText(
+      let result = merges.get(p) ?? mergeText(
         base ? decode(await get(base, p)) : void 0,
         decode(left),
         decode(right),
         run.branch,
         run.daily(p)
       );
+      if (direction === "both") {
+        const parts = splitConflict(result.text);
+        if (!parts) throw new Paused("\u65E0\u6CD5\u5408\u5E76");
+        const text = parts.compose(parts.blocks.map(() => "both"));
+        result = {
+          text: result.text.includes("\r\n") ? text.replaceAll("\n", "\r\n") : text,
+          conflict: false
+        };
+      }
       const bytes = encode(result.text);
       const merged = await blobId(bytes);
       state.writing = {
@@ -13181,6 +13278,8 @@ async function synchronize(run) {
           throw e;
         }
       } else {
+        if (protection && merged !== r && !decisions.has(p))
+          await local.backup(p, right, "\u5408\u5E76\u524D\u8FDC\u7AEF");
         if (merged !== l) {
           await save();
           await put(p, l, bytes);
@@ -13248,6 +13347,11 @@ async function synchronize(run) {
     check();
     await verifyEqual(newHead);
     if (remote.finish && !waiting.size) {
+      if (protection && applied.size) {
+        await remote.verifyHead?.(newHead);
+        for (const [p, id] of applied) await at(p, id);
+        for (const p of applied.keys()) protection.check(p);
+      }
       await remote.finish(newHead);
     }
     if (run.resolved || run.settled) {
@@ -14142,7 +14246,7 @@ var SyncUI = class {
   reviewRisks(rows) {
     const m = this.modal("\u9009\u62E9\u8981\u4FDD\u7559\u7684\u7248\u672C"), el = m.contentEl;
     el.createEl("p", {
-      text: "\u5DF2\u6838\u9A8C\u5907\u4EFD\u3002\u5173\u95ED\u540E\u4FDD\u6301\u5F85\u5BA1\u3002\u65E0\u6CD5\u5B89\u5168\u5199\u5220\u65F6\uFF0C\u8BF7\u4ECE\u540C\u6B65\u72B6\u6001 \u2192 \u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u53CC\u65B9\u7248\u672C\uFF0C\u624B\u52A8\u6838\u5BF9\u540E\u91CD\u65B0\u540C\u6B65\u3002"
+      text: "\u5DF2\u5907\u4EFD\u53CC\u65B9\u7248\u672C\u3002\u5173\u95ED\u540E\u4FDD\u7559\u5F85\u5BA1\uFF0C\u7A0D\u540E\u53EF\u5728\u540C\u6B65\u72B6\u6001\u4E2D\u5BFC\u51FA\u5907\u4EFD\u3002"
     });
     const options = /* @__PURE__ */ new Map();
     for (const r of rows) {
@@ -14159,38 +14263,45 @@ var SyncUI = class {
         });
       else
         select.createEl("option", {
-          text: "\u4FDD\u7559\u8FDC\u7AEF " + r.remote?.slice(0, 8),
+          text: r.remote ? "\u4FDD\u7559\u8FDC\u7AEF " + r.remote.slice(0, 8) : "\u4FDD\u7559\u8FDC\u7AEF\u5220\u9664",
           value: "remote"
+        });
+      if (r.mergeable)
+        select.createEl("option", {
+          text: "\u5408\u5E76\uFF08\u51B2\u7A81\u6BB5\u5148\u672C\u5730\u540E\u8FDC\u7AEF\uFF09",
+          value: "both"
         });
       options.set(r.path, select);
     }
     const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
-    return new Promise((resolve, reject) => {
-      const close = m.onClose.bind(m);
-      m.onClose = () => {
-        close();
-        reject(new Paused("\u7B49\u5F85\u786E\u8BA4"));
-      };
-      let armed = false;
-      const confirm = button2(el, "\u6838\u5BF9\u9009\u62E9", () => {
-        const answers = /* @__PURE__ */ new Map();
-        for (const [p, select] of options) {
-          if (select.value !== "local" && select.value !== "remote")
-            throw Error("\u8BF7\u9009\u62E9\u7248\u672C \xB7 " + p);
-          answers.set(p, select.value);
-        }
-        if (!armed) {
-          armed = true;
-          for (const select of options.values()) select.disabled = true;
-          confirm.setText(
-            onlyLocal ? "\u786E\u8BA4\u4FDD\u7559\u672C\u5730\u7248\u672C" : "\u786E\u8BA4\u6267\u884C\u6240\u9009\u8986\u76D6\u4E0E\u5220\u9664"
-          );
-          return;
-        }
-        resolve(answers);
-        m.close();
-      });
-    });
+    return new Promise(
+      (resolve, reject) => {
+        const close = m.onClose.bind(m);
+        m.onClose = () => {
+          close();
+          reject(new Paused("\u7B49\u5F85\u786E\u8BA4"));
+        };
+        let armed = false;
+        const confirm = button2(el, "\u6838\u5BF9\u9009\u62E9", () => {
+          const answers = /* @__PURE__ */ new Map();
+          for (const [p, select] of options) {
+            if (select.value !== "local" && select.value !== "remote" && select.value !== "both")
+              throw Error("\u8BF7\u9009\u62E9\u7248\u672C \xB7 " + p);
+            answers.set(p, select.value);
+          }
+          if (!armed) {
+            armed = true;
+            for (const select of options.values()) select.disabled = true;
+            confirm.setText(
+              onlyLocal ? "\u786E\u8BA4\u4FDD\u7559\u672C\u5730\u7248\u672C" : "\u786E\u8BA4\u6267\u884C\u6240\u9009\u8986\u76D6\u4E0E\u5220\u9664"
+            );
+            return;
+          }
+          resolve(answers);
+          m.close();
+        });
+      }
+    );
   }
   reviewControls(el, report, first, submit) {
     const summary = el.createEl("details", { cls: "df-sync-summary" });
@@ -14295,13 +14406,12 @@ var SyncController = class {
     this.queueMarked = false;
     this.seenNetworkLoss = false;
     this.lastStart = -Infinity;
-    // A clean token may predate an entire failed session. Trust inherited
-    // ancestors only after this controller verifies or resolves each path.
     this.inherited = /* @__PURE__ */ new Set();
     this.blockedBindings = /* @__PURE__ */ new Set();
     this.eventSerial = 0;
     this.pendingEvent = /* @__PURE__ */ new Map();
     this.ready = false;
+    this.scopePaused = false;
     this.awaitingUser = false;
     this.failuresShown = /* @__PURE__ */ new Set();
     const key = "daily-folio-edits";
@@ -14384,9 +14494,7 @@ var SyncController = class {
   armSession() {
     const binding = this.c.binding, key = "daily-folio-session-" + binding;
     const previous = this.app.loadLocalStorage(key);
-    if ((previous || this.state.sessionGuard) && previous !== "clean")
-      this.blockedBindings.add(binding);
-    this.state.sessionGuard = true;
+    if (previous && previous !== "clean") this.blockedBindings.add(binding);
     this.watchedBinding = binding;
     try {
       this.app.saveLocalStorage(key, "active");
@@ -14421,7 +14529,7 @@ var SyncController = class {
     return !!import_obsidian13.Platform.isMobile;
   }
   get label() {
-    return this.busy ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.awaitingUser ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
+    return this.busy ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.seenNetworkLoss || this.policy.offline && !this.policy.manual ? "\u79BB\u7EBF\u4F7F\u7528" : this.awaitingUser ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
   }
   get network() {
     const nav = window.navigator;
@@ -14561,7 +14669,7 @@ var SyncController = class {
       this.state.stamps.clear();
       this.ready = true;
       if (this.active) this.watch();
-      if ((this.policy.manual || this.awaitingUser) && !preview) this.paint();
+      if (this.policy.manual && !preview) this.paint();
       else this.trigger(preview ? "manual" : "start", once);
     })().catch(() => {
       if (id === this.session) this.warn("\u65E0\u6CD5\u8BFB\u53D6\u672C\u673A\u540C\u6B65\u8BB0\u5F55");
@@ -14584,7 +14692,7 @@ var SyncController = class {
       }
       const echo = !this.busy ? this.echo : void 0;
       this.pendingEvent.set(path, ++this.eventSerial);
-      this.edits.changed(path);
+      if (this.writingPath !== path) this.edits.changed(path);
       this.countVerified = false;
       this.changed.add(path);
       if (!this.queueMarked) {
@@ -14711,6 +14819,7 @@ var SyncController = class {
       );
   }
   pending(value) {
+    if (!value) this.scopePaused = false;
     this.awaitingUser = value;
     this.app.saveLocalStorage("daily-folio-review-" + this.c.binding, value);
   }
@@ -14725,6 +14834,7 @@ var SyncController = class {
     this.beforeLoss = void 0;
     this.seenNetworkLoss = false;
     this.ready = false;
+    this.scopePaused = false;
     this.awaitingUser = false;
     this.busy = false;
     this.currentUI?.stop();
@@ -14859,7 +14969,7 @@ var SyncController = class {
   }
   icon(el) {
     const name = this.label;
-    const icon = this.awaitingUser && !this.busy ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" && !this.needsCount ? "cloud-check" : "cloud-upload";
+    const icon = (this.awaitingUser || !!this.lastError) && !this.busy && name !== "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" && !this.needsCount ? "cloud-check" : "cloud-upload";
     el.empty();
     (0, import_obsidian13.setIcon)(el, icon);
     const display = this.displayLabel;
@@ -14903,7 +15013,7 @@ var SyncController = class {
       return;
     }
     if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
-    if (why !== "manual" && (!this.c.automatic || !this.active || this.awaitingUser))
+    if (why !== "manual" && (!this.c.automatic || !this.active || this.scopePaused))
       return;
     if (!this.policy.allow(why)) {
       if (why === "manual")
@@ -15019,9 +15129,18 @@ var SyncController = class {
       const previous = await store.loadGuard();
       const backup = readPaths(fallback);
       const uncertain = /* @__PURE__ */ new Set([...readPaths(key), ...previous, ...backup]);
+      let migrated = false;
+      for (const risk of this.risks)
+        if (!risk.mergeable && (risk.manualOnly || risk.reason?.startsWith("\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E")) && !risk.recovery)
+          migrated = uncertain.delete(risk.path) || migrated;
       if (uncertain.delete("*"))
         for (const p of state.base.keys()) uncertain.add(p);
       const persistUncertain = () => writePaths(key, [...uncertain]);
+      if (migrated) {
+        state.head = void 0;
+        state.stamps.clear();
+        persistUncertain();
+      }
       let localGuard = backup.length > 0;
       const scanGuard = async (scanning) => {
         const paths = [...uncertain];
@@ -15067,8 +15186,11 @@ var SyncController = class {
       const ownWrites = /* @__PURE__ */ new Map();
       const result = await synchronize({
         scanGuard,
+        background: why !== "manual",
         inherited: this.inherited,
-        restoredBinding: c.confirmed,
+        writing: (path) => {
+          this.writingPath = path;
+        },
         uncertain,
         persistUncertain,
         state,
@@ -15079,8 +15201,8 @@ var SyncController = class {
         scanned: (paths, stamps, excluded) => {
           this.excluded = excluded;
           if (recovering) {
-            for (const p of paths) uncertain.add(p);
-            if (state.conflicts.size || !paths.length && why !== "manual")
+            for (const p of paths) if (state.base.has(p)) uncertain.add(p);
+            if (state.conflicts.size)
               throw new Paused("\u540C\u6B65\u4FDD\u62A4\u4E2D\u65AD\uFF0C\u5DF2\u6682\u505C\u3002\u8BF7\u624B\u52A8\u6838\u5BF9\u53CC\u65B9\u7248\u672C");
           }
           recover = () => {
@@ -15103,7 +15225,6 @@ var SyncController = class {
             );
           };
         },
-        reviewPending: this.awaitingUser,
         quick: !recovering && quick && !dirty.size,
         local,
         remote,
@@ -15122,6 +15243,7 @@ var SyncController = class {
         },
         confirm: async (report, first, current, changed) => {
           check();
+          this.scopePaused = true;
           if (!this.awaitingUser) this.pending(true);
           if (why !== "manual") throw new Paused("\u7B49\u5F85\u786E\u8BA4");
           let strategy;
@@ -15137,6 +15259,7 @@ var SyncController = class {
           return strategy;
         },
         approved: () => {
+          this.scopePaused = false;
           check();
           if (!c.confirmed) {
             c.confirmed = true;
@@ -15164,7 +15287,7 @@ var SyncController = class {
         await scanGuard(false);
         check();
       }
-      if (recovering && why === "manual" && !protection.waiting.size && !state.conflicts.size) {
+      if (recovering && (why === "manual" || !uncertain.size) && !protection.waiting.size && !state.conflicts.size) {
         const value = this.watchedBinding === c.binding ? "active" : null;
         this.app.saveLocalStorage(sessionKey, value);
         if ((this.app.loadLocalStorage(sessionKey) ?? null) !== value)
@@ -15181,7 +15304,9 @@ var SyncController = class {
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
-      this.risks = this.risks.filter((r) => this.waiting.has(r.path));
+      this.risks = this.risks.filter(
+        (r) => this.waiting.get(r.path) === "\u7B49\u5F85\u786E\u8BA4"
+      );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
       const removed = await store.settle(resolved);
@@ -15191,10 +15316,10 @@ var SyncController = class {
       this.last = (/* @__PURE__ */ new Date()).toLocaleString();
       const matchesWrite = async (p, serial) => {
         const hash = ownWrites.get(p);
-        if (!hash || state.base.get(p) !== hash || this.waiting.has(p))
+        if (hash === void 0 || (state.base.get(p) ?? "") !== hash || this.waiting.has(p))
           return false;
         const bytes = await local.read(p);
-        return !!bytes && await blobId(bytes) === hash && serial === this.pendingEvent.get(p) && !protection.open(p);
+        return (bytes ? await blobId(bytes) : "") === hash && serial === this.pendingEvent.get(p) && !protection.open(p);
       };
       for (const p of ownWrites.keys()) {
         const serial = this.pendingEvent.get(p);

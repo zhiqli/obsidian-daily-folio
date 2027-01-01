@@ -125,21 +125,28 @@ export class DeviceStore {
       throw Error("备份校验失败，已停止");
     return bytes;
   }
+  // A pending conflict can be seen on many timer ticks. Reuse only a
+  // verified, unresolved copy in this binding and read it back every time.
+  private pendingCopies = new Map<string, string>();
   async backup(path: string, bytes: Bytes, source = "本地") {
     const version = await blobId(bytes);
+    const identity = JSON.stringify([path, source, version]);
+    const previous = this.pendingCopies.get(identity);
     const key =
+      previous ??
       "087:" +
-      JSON.stringify({
-        path,
-        time: Date.now(),
-        source,
-        version,
-        id: crypto.randomUUID(),
-      });
-    await this.put("backup", key, bytes);
+        JSON.stringify({
+          path,
+          time: Date.now(),
+          source,
+          version,
+          id: crypto.randomUUID(),
+        });
+    if (!previous) await this.put("backup", key, bytes);
     const saved = await this.restore(key);
     if (saved.length !== bytes.length || saved.some((x, i) => x !== bytes[i]))
       throw Error("备份读回不一致，已停止");
+    this.pendingCopies.set(identity, key);
   }
   // Only acknowledge records for paths proven equal or completed this run.
   async settle(paths: Set<string>) {
@@ -170,6 +177,9 @@ export class DeviceStore {
           );
         store.delete(row.key);
       });
+      this.pendingCopies.delete(
+        JSON.stringify([row.path, row.source, row.version]),
+      );
       if (expired) removed++;
     }
     return removed;
@@ -249,8 +259,14 @@ export function localVault(
   return {
     read,
     list,
+    canStage:
+      typeof adapter.rename === "function" &&
+      typeof adapter.mkdir === "function",
     canUpdate: (path) =>
-      !!atomic && /\.md$/i.test(path) && !!v.getFileByPath(path),
+      /\.md$/i.test(path)
+        ? !!atomic && !!v.getFileByPath(path)
+        : typeof adapter.rename === "function" &&
+          typeof adapter.mkdir === "function",
     async stamp(path) {
       const stat = await adapter.stat(path);
       if (!stat) return;
@@ -258,7 +274,7 @@ export function localVault(
       return stat.mtime + ":" + stat.size;
     },
     backup: (p, b, source) => store.backup(p, b, source),
-    async replace(path, expected, next) {
+    async replace(path, expected, next, verify) {
       const old = await read(path);
       if ((old ? await blobId(old) : null) !== expected)
         throw Error("本地文件已变化，保留本机版本");
@@ -278,15 +294,59 @@ export function localVault(
       check();
       guard?.(path);
       const file = v.getFileByPath(path);
-      // trashFile/remove cannot compare a revision at deletion time.
-      if (!next)
-        throw new Paused("本地删除已阻止，请在本机备份中核对 · " + path);
+      // Move to an excluded, unique path before deleting or replacing binary
+      // data. Never unlink an unknown revision or write over a recreated file.
+      if (old && (!next || !/\.md$/i.test(path))) {
+        const dir = ".daily-folio-sync";
+        const staged = dir + "/" + crypto.randomUUID();
+        await safe(staged);
+        if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
+        await verify?.();
+        const current = await read(path);
+        if (!current || (await blobId(current)) !== expected)
+          throw new Paused("本地文件已变化");
+        check();
+        guard?.(path);
+        await adapter.rename(path, staged);
+        let moved: Bytes | undefined;
+        try {
+          moved = new Uint8Array(await adapter.readBinary(staged));
+          if ((await blobId(moved)) !== expected)
+            throw new Paused("移动时文件已变化");
+          check();
+          guard?.(path);
+          if (next) await verify?.();
+          if (await adapter.exists(path)) throw new Paused("文件已重新创建");
+          check();
+          guard?.(path);
+          if (next) await v.createBinary(path, next.buffer);
+        } catch (error) {
+          if (!moved)
+            throw Error("无法核验移动的文件，请从 " + staged + " 恢复 " + path);
+          if (!(await adapter.exists(path)))
+            await v.createBinary(path, moved.buffer);
+          else await store.backup(path, moved, "移动期间变化");
+          throw error;
+        }
+        // The verified DeviceStore backup remains available after cleanup.
+        if (typeof adapter.remove === "function") {
+          const last = new Uint8Array(await adapter.readBinary(staged));
+          if ((await blobId(last)) !== expected) {
+            await store.backup(path, last, "移动后变化");
+            throw new Paused("移动后文件有变化，请核对备份 · " + path);
+          }
+          await adapter.remove(staged);
+        }
+        return;
+      }
+      if (!next) throw new Paused("文件已移动");
       if (!old) {
         let parent = "";
         for (const part of path.split("/").slice(0, -1)) {
           parent = parent ? parent + "/" + part : part;
           if (!(await adapter.exists(parent))) await adapter.mkdir(parent);
         }
+        await verify?.();
         check();
         guard?.(path);
         await v.createBinary(path, next.buffer);

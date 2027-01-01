@@ -1,12 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import {
-  Edits,
-  cooldown,
-  riskPaths,
-  type Risk,
-} from "../src/sync/protection";
+import { Edits, cooldown, riskPaths, type Risk } from "../src/sync/protection";
 import { DeviceStore, localVault } from "../src/sync/local";
 import {
   blobId,
@@ -28,6 +23,7 @@ async function example(atomic = true) {
   state.initialized = true;
   const base = await blobId(encode("disk"));
   state.base.set(p, base);
+  objects.set(base, encode("disk"));
   const h = {
     open: false,
     mtime: 1,
@@ -346,13 +342,6 @@ test("manual-only remote updates report the actual risk reason", () => {
     () => false,
   );
   assert.equal(both[0].reason, "双方均已修改");
-  const deleted = riskPaths(
-    [p],
-    local,
-    new Map(),
-    base,
-    "merge",
-    () => false,
-  );
+  const deleted = riskPaths([p], local, new Map(), base, "merge", () => false);
   assert.equal(deleted[0].reason, "远端已删除或不存在");
 });

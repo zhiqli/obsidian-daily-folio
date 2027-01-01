@@ -7,6 +7,8 @@ export type Risk = {
   remote: string | null;
   reason: string;
   manualOnly?: boolean;
+  mergeable?: boolean;
+  recovery?: boolean;
 };
 export type Protection = {
   open: (path: string) => boolean;
@@ -15,7 +17,7 @@ export type Protection = {
   blocked: (path: string, stamp?: string, disk?: string) => string;
   check: (path: string, disk?: string) => void;
   pending?: (risks: Risk[]) => void;
-  review: (risks: Risk[]) => Promise<Map<string, "local" | "remote">>;
+  review: (risks: Risk[]) => Promise<Map<string, "local" | "remote" | "both">>;
   waiting: Map<string, string>;
 };
 
@@ -135,6 +137,7 @@ export function riskPaths(
   choice: string,
   canUpdate?: (path: string) => boolean,
   uncertain?: ReadonlySet<string>,
+  canStage = false,
 ) {
   const risks: Risk[] = [];
   for (const path of paths) {
@@ -144,14 +147,14 @@ export function riskPaths(
     const both = local !== old && remote !== old;
     if (local === remote) continue;
     const manualOnly =
-      !!local && (!remote || (!!canUpdate && !canUpdate(path)));
+      !!local && (!remote ? !canStage : !!canUpdate && !canUpdate(path));
     const incoming =
       choice === "remote" || (choice === "merge" && local === old);
     if (
       uncertain?.has(path) ||
       (manualOnly && incoming) ||
       both ||
-      (old && (!local || !remote)) ||
+      (old && !remote && !canStage) ||
       (choice !== "merge" && (!local || !remote))
     ) {
       risks.push({
@@ -159,6 +162,7 @@ export function riskPaths(
         local,
         remote,
         manualOnly,
+        recovery: uncertain?.has(path),
         reason: uncertain?.has(path)
           ? "共同基线未核实，请核对双方版本"
           : !local

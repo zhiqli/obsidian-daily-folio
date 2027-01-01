@@ -127,9 +127,8 @@ export class SyncController {
   private currentUI?: SyncUI;
   private seenNetworkLoss = false;
   private lastStart = -Infinity;
-  // A clean token may predate an entire failed session. Trust inherited
-  // ancestors only after this controller verifies or resolves each path.
   private inherited = new Set<string>();
+  private writingPath?: string;
   private blockedBindings = new Set<string>();
   private watchedBinding?: string;
   private excluded?: ReturnType<typeof exclusions>;
@@ -162,11 +161,9 @@ export class SyncController {
     const binding = this.c.binding,
       key = "daily-folio-session-" + binding;
     const previous: unknown = this.app.loadLocalStorage(key);
-    // Legacy installations did not have a session guard. After migration
-    // a missing token must be treated like an unclean exit.
-    if ((previous || this.state.sessionGuard) && previous !== "clean")
-      this.blockedBindings.add(binding);
-    this.state.sessionGuard = true;
+    // A missing token is not evidence of a failed write. The separate
+    // recovery latches and armed scan journal still survive token loss.
+    if (previous && previous !== "clean") this.blockedBindings.add(binding);
     this.watchedBinding = binding;
     try {
       this.app.saveLocalStorage(key, "active");
@@ -224,13 +221,15 @@ export class SyncController {
   get label() {
     return this.busy
       ? "同步中 · " + this.progress
-      : this.awaitingUser
-        ? "待审查"
-        : this.policy.offline
-          ? "离线使用"
-          : this.state.conflicts.size
-            ? "存在冲突 · " + this.state.conflicts.size
-            : this.status;
+      : this.seenNetworkLoss || (this.policy.offline && !this.policy.manual)
+        ? "离线使用"
+        : this.awaitingUser
+          ? "待审查"
+          : this.policy.offline
+            ? "离线使用"
+            : this.state.conflicts.size
+              ? "存在冲突 · " + this.state.conflicts.size
+              : this.status;
   }
   get network() {
     const nav = window.navigator as Navigator & {
@@ -385,7 +384,7 @@ export class SyncController {
       this.state.stamps.clear();
       this.ready = true;
       if (this.active) this.watch();
-      if ((this.policy.manual || this.awaitingUser) && !preview) this.paint();
+      if (this.policy.manual && !preview) this.paint();
       else this.trigger(preview ? "manual" : "start", once);
     })().catch(() => {
       if (id === this.session) this.warn("无法读取本机同步记录");
@@ -409,7 +408,9 @@ export class SyncController {
       }
       const echo = !this.busy ? this.echo : undefined;
       this.pendingEvent.set(path, ++this.eventSerial);
-      this.edits.changed(path);
+      // An inline Vault event is checked by content after replace. Editor
+      // events always advance the generation, even inside that operation.
+      if (this.writingPath !== path) this.edits.changed(path);
       this.countVerified = false;
       this.changed.add(path);
       // A restored queue may already contain thousands of paths. Keep those
@@ -552,8 +553,10 @@ export class SyncController {
       );
   }
   private ready = false;
+  private scopePaused = false;
   awaitingUser = false;
   private pending(value: boolean) {
+    if (!value) this.scopePaused = false;
     this.awaitingUser = value;
     this.app.saveLocalStorage("daily-folio-review-" + this.c.binding, value);
   }
@@ -568,6 +571,7 @@ export class SyncController {
     this.beforeLoss = undefined;
     this.seenNetworkLoss = false;
     this.ready = false;
+    this.scopePaused = false;
     this.awaitingUser = false;
     this.busy = false;
     this.currentUI?.stop();
@@ -719,7 +723,9 @@ export class SyncController {
   icon(el: HTMLElement) {
     const name = this.label;
     const icon =
-      this.awaitingUser && !this.busy
+      (this.awaitingUser || !!this.lastError) &&
+      !this.busy &&
+      name !== "离线使用"
         ? "cloud-alert"
         : this.busy
           ? "refresh-cw"
@@ -778,7 +784,7 @@ export class SyncController {
     if (!this.ready || !this.c.enabled || this.stopped || this.busy) return;
     if (
       why !== "manual" &&
-      (!this.c.automatic || !this.active || this.awaitingUser)
+      (!this.c.automatic || !this.active || this.scopePaused)
     )
       return;
     if (!this.policy.allow(why)) {
@@ -915,11 +921,26 @@ export class SyncController {
       const previous = await store.loadGuard();
       const backup = readPaths(fallback);
       const uncertain = new Set([...readPaths(key), ...previous, ...backup]);
+      // 0.8.11 journalled inherited differences as if a checkpoint failed.
+      // Reclassify legacy review rows from fresh bytes, retaining real recovery latches.
+      let migrated = false;
+      for (const risk of this.risks)
+        if (
+          !risk.mergeable &&
+          (risk.manualOnly || risk.reason?.startsWith("共同基线未核实")) &&
+          !risk.recovery
+        )
+          migrated = uncertain.delete(risk.path) || migrated;
       // A crash between scan start and the exact journal commit leaves '*'.
       // Only previously tracked paths have a possibly misleading ancestor.
       if (uncertain.delete("*"))
         for (const p of state.base.keys()) uncertain.add(p);
       const persistUncertain = () => writePaths(key, [...uncertain]);
+      if (migrated) {
+        state.head = undefined;
+        state.stamps.clear();
+        persistUncertain();
+      }
       let localGuard = backup.length > 0;
       const scanGuard = async (scanning: boolean) => {
         const paths = [...uncertain];
@@ -969,8 +990,11 @@ export class SyncController {
       const ownWrites = new Map<string, string>();
       const result = await synchronize({
         scanGuard,
+        background: why !== "manual",
         inherited: this.inherited,
-        restoredBinding: c.confirmed,
+        writing: (path) => {
+          this.writingPath = path;
+        },
         uncertain,
         persistUncertain,
         state,
@@ -981,8 +1005,8 @@ export class SyncController {
         scanned: (paths, stamps, excluded) => {
           this.excluded = excluded;
           if (recovering) {
-            for (const p of paths) uncertain.add(p);
-            if (state.conflicts.size || (!paths.length && why !== "manual"))
+            for (const p of paths) if (state.base.has(p)) uncertain.add(p);
+            if (state.conflicts.size)
               throw new Paused("同步保护中断，已暂停。请手动核对双方版本");
           }
           recover = () => {
@@ -1005,7 +1029,7 @@ export class SyncController {
             );
           };
         },
-        reviewPending: this.awaitingUser,
+
         quick: !recovering && quick && !dirty.size,
         local,
         remote,
@@ -1030,6 +1054,7 @@ export class SyncController {
         },
         confirm: async (report, first, current, changed) => {
           check();
+          this.scopePaused = true;
           if (!this.awaitingUser) this.pending(true);
           if (why !== "manual") throw new Paused("等待确认");
           let strategy: Strategy;
@@ -1050,6 +1075,7 @@ export class SyncController {
           return strategy;
         },
         approved: () => {
+          this.scopePaused = false;
           check();
           if (!c.confirmed) {
             c.confirmed = true;
@@ -1084,7 +1110,7 @@ export class SyncController {
       }
       if (
         recovering &&
-        why === "manual" &&
+        (why === "manual" || !uncertain.size) &&
         !protection.waiting.size &&
         !state.conflicts.size
       ) {
@@ -1104,7 +1130,9 @@ export class SyncController {
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
-      this.risks = this.risks.filter((r) => this.waiting.has(r.path));
+      this.risks = this.risks.filter(
+        (r) => this.waiting.get(r.path) === "等待确认",
+      );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
       const removed = await store.settle(resolved);
@@ -1116,12 +1144,15 @@ export class SyncController {
       // generation still match. All unrelated or concurrent edits stay queued.
       const matchesWrite = async (p: string, serial: number) => {
         const hash = ownWrites.get(p);
-        if (!hash || state.base.get(p) !== hash || this.waiting.has(p))
+        if (
+          hash === undefined ||
+          (state.base.get(p) ?? "") !== hash ||
+          this.waiting.has(p)
+        )
           return false;
         const bytes = await local.read(p);
         return (
-          !!bytes &&
-          (await blobId(bytes)) === hash &&
+          (bytes ? await blobId(bytes) : "") === hash &&
           serial === this.pendingEvent.get(p) &&
           !protection.open(p)
         );

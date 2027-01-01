@@ -1,5 +1,5 @@
 import { riskPaths, type Protection } from "./protection";
-import { mergeText, hasMarkers } from "./merge";
+import { mergeText, hasMarkers, splitConflict } from "./merge";
 import {
   blobId,
   decode,
@@ -21,8 +21,9 @@ import {
 export type Run = {
   local: Local;
   protection?: Protection;
+  background?: boolean;
   inherited?: ReadonlySet<string>;
-  restoredBinding?: boolean;
+  writing?: (path?: string) => void;
   uncertain?: Set<string>;
   written?: (path: string, id: string) => void;
   scanGuard?: (scanning: boolean) => Promise<void>;
@@ -44,7 +45,6 @@ export type Run = {
     snapshot: Review,
     changed?: boolean,
   ) => Promise<Strategy>;
-  reviewPending?: boolean;
   approved?: () => void;
   scanned?: (
     paths: string[],
@@ -289,15 +289,6 @@ export async function synchronize(run: Run) {
     let snapshot;
     try {
       snapshot = await scan({ ...run, quick });
-      // Only differences need a decision. Record them before disarming the
-      // scan guard so cancellation and repeat scans cannot bypass review.
-      if (snapshot && run.inherited)
-        for (const p of snapshot.paths)
-          if (
-            run.inherited.has(p) ||
-            (run.restoredBinding && snapshot.initial.has(p))
-          )
-            pending?.add(p);
     } finally {
       await run.scanGuard?.(false);
     }
@@ -313,7 +304,6 @@ export async function synchronize(run: Run) {
   }
   let choice: Strategy = "merge";
   if (
-    run.reviewPending ||
     plan.first ||
     plan.report.removed.length > 10 ||
     plan.paths.length > 100
@@ -344,7 +334,14 @@ export async function synchronize(run: Run) {
   check();
   const protection = run.protection;
   const waiting = protection?.waiting ?? new Map<string, string>();
-  const decisions = new Map<string, "local" | "remote">();
+  const decisions = new Map<string, "local" | "remote" | "both">();
+  const merges = new Map<string, ReturnType<typeof mergeText>>();
+  const download = async (id: string, p: string) => {
+    check();
+    const data = await remote.read(id, p);
+    if (!data || (await blobId(data)) !== id) throw Error("下载文件校验失败");
+    return data;
+  };
   const verify = async () => {
     check();
     if (protection) {
@@ -374,7 +371,7 @@ export async function synchronize(run: Run) {
       // Only unilateral local Markdown edits can use the saved-editor exception.
       const id = here.get(p);
       if (
-        (!run.uncertain?.has(p) || run.inherited?.has(p)) &&
+        !run.uncertain?.has(p) &&
         protection.uploads &&
         choice === "merge" &&
         id &&
@@ -398,7 +395,7 @@ export async function synchronize(run: Run) {
     }
     if (waiting.size && choice !== "merge")
       throw new Paused("覆盖范围内有编辑或冷却中的文件，请稍后重新确认");
-    const risks = riskPaths(
+    const candidates = riskPaths(
       paths.filter((p) => !waiting.has(p) && !state.conflicts.has(p)),
       here,
       upstream,
@@ -406,7 +403,36 @@ export async function synchronize(run: Run) {
       choice,
       local.canUpdate,
       run.uncertain,
+      local.canStage,
     );
+    const risks = [];
+    for (const risk of candidates) {
+      const { path, local: left, remote: right } = risk;
+      const ancestor = bases.get(path);
+      if (
+        choice === "merge" &&
+        left &&
+        right &&
+        !risk.manualOnly &&
+        !risk.recovery &&
+        /\.md$/i.test(path) &&
+        (ancestor || run.daily(path))
+      ) {
+        const bytes = await at(path, left);
+        if (!bytes) throw new Paused("本地文件已变化");
+        const result = mergeText(
+          ancestor ? decode(await download(ancestor, path)) : undefined,
+          decode(bytes),
+          decode(await download(right, path)),
+          run.branch,
+          run.daily(path),
+        );
+        merges.set(path, result);
+        if (!result.conflict) continue;
+        risk.mergeable = !!splitConflict(result.text);
+      }
+      risks.push(risk);
+    }
     if (risks.length) {
       // A saved editor can supply an upload after review, but an incoming
       // choice must never use the editor exception to overwrite that file.
@@ -438,27 +464,27 @@ export async function synchronize(run: Run) {
           );
       }
       await verify();
-      const answers = await protection.review(risks);
-      await verify();
-      for (const r of risks) {
-        await at(r.path, r.local);
-        const answer = answers.get(r.path);
-        if (!answer) throw new Paused("尚未选择 · " + r.path);
-        if (answer === "remote" && r.manualOnly)
-          throw new Paused(
-            "已阻止本地删除或非原子覆盖，请在同步状态 → 本机备份中核对 · " +
-              r.path,
-          );
-        decisions.set(r.path, answer);
+      if (run.background) {
+        for (const r of risks) waiting.set(r.path, "等待确认");
+      } else {
+        const answers = await protection.review(risks);
+        await verify();
+        for (const r of risks) {
+          await at(r.path, r.local);
+          const answer = answers.get(r.path);
+          if (!answer) throw new Paused("尚未选择 · " + r.path);
+          if (answer === "remote" && r.manualOnly)
+            throw new Paused(
+              "已阻止本地删除或非原子覆盖，请在同步状态 → 本机备份中核对 · " +
+                r.path,
+            );
+          if (answer === "both" && !r.mergeable) throw new Paused("无法合并");
+          decisions.set(r.path, answer);
+        }
       }
     }
   }
-  if (
-    run.reviewPending ||
-    plan.first ||
-    report.removed.length > 10 ||
-    paths.length > 100
-  )
+  if (plan.first || report.removed.length > 10 || paths.length > 100)
     run.approved?.();
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
@@ -532,6 +558,7 @@ export async function synchronize(run: Run) {
     return false;
   }
 
+  const applied = new Map<string, string | null>();
   const put = async (p: string, old: string | null, bytes: Bytes | null) => {
     check();
     if (
@@ -545,7 +572,12 @@ export async function synchronize(run: Run) {
     check();
     await verify();
     await recheck(p);
-    await local.replace(p, old, bytes);
+    run.writing?.(p);
+    try {
+      await local.replace(p, old, bytes, verify);
+    } finally {
+      run.writing?.();
+    }
     state.stamps.delete(p);
     if (protection) {
       check();
@@ -556,14 +588,15 @@ export async function synchronize(run: Run) {
         protection.open(p)
       )
         throw new Paused("落盘期间文件或编辑状态变化，待复核 · " + p);
-      if (bytes) run.written?.(p, await blobId(bytes));
+      if (local.stamp) {
+        const stamp = await local.stamp(p);
+        if (stamp !== undefined) plan.stamps.set(p, stamp);
+        else plan.stamps.delete(p);
+      }
+      const id = bytes ? await blobId(bytes) : null;
+      applied.set(p, id);
+      run.written?.(p, id ?? "");
     }
-  };
-  const download = async (id: string, p: string) => {
-    check();
-    const data = await remote.read(id, p);
-    if ((await blobId(data)) !== id) throw Error("下载文件校验失败");
-    return data;
   };
   let done = 0;
   const progress = (count: number, path?: string) =>
@@ -655,7 +688,12 @@ export async function synchronize(run: Run) {
         continue;
       }
       if (direction === "local" || r === base) {
-        if (direction === "local" && r && !decisions.has(p))
+        if (
+          (direction === "local" ||
+            (protection && (!l || run.inherited?.has(p)))) &&
+          r &&
+          !decisions.has(p)
+        )
           await local.backup(p, await readRemote(r), "远端");
         outgoing.set(p, l);
         continue;
@@ -676,13 +714,26 @@ export async function synchronize(run: Run) {
       }
       const left = await at(p, l);
       if (!left) throw Error("文件已移动");
-      const result = mergeText(
-        base ? decode(await get(base, p)) : undefined,
-        decode(left),
-        decode(right),
-        run.branch,
-        run.daily(p),
-      );
+      let result =
+        merges.get(p) ??
+        mergeText(
+          base ? decode(await get(base, p)) : undefined,
+          decode(left),
+          decode(right),
+          run.branch,
+          run.daily(p),
+        );
+      if (direction === "both") {
+        const parts = splitConflict(result.text);
+        if (!parts) throw new Paused("无法合并");
+        const text = parts.compose(parts.blocks.map(() => "both"));
+        result = {
+          text: result.text.includes("\r\n")
+            ? text.replaceAll("\n", "\r\n")
+            : text,
+          conflict: false,
+        };
+      }
       const bytes = encode(result.text);
       const merged = await blobId(bytes);
       state.writing = {
@@ -702,6 +753,8 @@ export async function synchronize(run: Run) {
           throw e;
         }
       } else {
+        if (protection && merged !== r && !decisions.has(p))
+          await local.backup(p, right, "合并前远端");
         if (merged !== l) {
           await save();
           await put(p, l, bytes);
@@ -779,6 +832,11 @@ export async function synchronize(run: Run) {
     check();
     await verifyEqual(newHead);
     if (remote.finish && !waiting.size) {
+      if (protection && applied.size) {
+        await remote.verifyHead?.(newHead);
+        for (const [p, id] of applied) await at(p, id);
+        for (const p of applied.keys()) protection.check(p);
+      }
       await remote.finish(newHead);
     }
     if (run.resolved || run.settled) {
