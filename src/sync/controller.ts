@@ -889,7 +889,10 @@ export class SyncController {
     const before = state.conflicts.size;
     // Only a complete scan can replace the recovery queue.
     let recover: (() => void) | undefined;
-    const completedReview = this.countVerified && this.awaitingUser;
+    // A restored queue may be newer than the old review. Re-scan both sides
+    // even when their counts differ; only the fresh scope can authorize work.
+    const restoring = why === "start" && this.risks.some((r) => r.recovery);
+    const resumeReview = c.confirmed && this.awaitingUser && !state.initialized;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
     let audit: (() => Promise<void>) | undefined;
@@ -988,13 +991,6 @@ export class SyncController {
       const armedScan = uncertain.delete("*");
       if (armedScan) {
         for (const p of state.base.keys()) uncertain.add(p);
-        // Preserve the guard even for rows skipped by the editor hold.
-        for (const row of this.risks) if (row.recovery) row.guarded = true;
-        if (this.risks.length)
-          this.app.saveLocalStorage(
-            "daily-folio-risks-" + c.binding,
-            this.risks,
-          );
       }
       const persistUncertain = () => writePaths(key, [...uncertain]);
       if (migrated) {
@@ -1063,7 +1059,7 @@ export class SyncController {
           throw new Paused("无法保存落盘保护记录");
       };
       const result = await synchronize({
-        completedReview,
+        resumeReview,
         pendingWrites,
         scanGuard,
         interruptedSession: recovering || armedScan,
@@ -1300,6 +1296,7 @@ export class SyncController {
         .sort()
         .join("|");
       if (
+        restoring ||
         why === "manual" ||
         (result.changed &&
           (!reviewKey ||
@@ -1307,7 +1304,8 @@ export class SyncController {
             result.changed !== this.risks.length))
       )
         this.record(
-          "检查 " +
+          (restoring ? "启动复核 · " : "") +
+            "检查 " +
             result.changed +
             " 项，上传 " +
             result.uploaded +
@@ -1343,6 +1341,13 @@ export class SyncController {
       }
       if (error instanceof Paused) {
         this.status = error.message;
+        if (restoring) {
+          try {
+            this.record("启动复核暂停 · " + error.message);
+          } catch {
+            // A storage failure must not hide the original hold.
+          }
+        }
         return;
       }
       if (error instanceof Timeout) policy.timeout();

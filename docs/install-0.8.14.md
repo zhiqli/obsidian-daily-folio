@@ -19,7 +19,9 @@
 
 已知限制：手动清除 IndexedDB 原件索引可能让隐藏目录中的晚写无法被发现。原件长期占用空间，每轮开始和结束都要读取。若所有保护记录都写入失败，重启后可能按旧基线处理撤回，即使有覆盖备份也请先离线核对。
 
-升级后重新扫描旧队列和中断记录。已成功同步的路径会清理旧记录。暂停或失败请查看云图标里的原因。点「同步状态 → 本机备份」，按路径、时间、来源和 Git 文件哈希找到「本地优先前远端」，下载到库外再核对恢复。删除记录仅说明文件当时不存在。已解决的备份超过 30 天后可能被清理，重要内容请另行保存。
+已确认的连接开启自动同步后，拾日会在工作区布局就绪、读完本机同步记录后启动检查，无需点击或等待定时器。即使设备丢失了 IndexedDB 基线，只要全部差异都属于原绑定的可合并 Markdown 恢复记录、两侧文件仍在且未超出批量限额，就会重新读取文件并自动处理。旧队列数量不一致、历史中断或哈希变化不会单独触发选择框。新增范围、首次连接和批量变更仍需核对。当前会话中断、扫描保护和未确认的同步写入仍限制时间判断。
+
+升级后重新扫描旧队列和中断记录。已成功同步的路径会清理旧记录。暂停或失败请查看云图标里的原因。点「同步状态 → 本机备份」，按路径、时间、来源和 Git 文件哈希找到「恢复前远端」或「本地优先前远端」，下载到库外再核对恢复。删除记录仅说明文件当时不存在。已解决的备份超过 30 天后可能被清理，重要内容请另行保存。
 
 旧版已经写入文件的冲突标记仍可通过「解决同步冲突」处理。保留原件有晚写时须先导出核对。若本机所有保护记录都丢失，无法可靠识别上次未完成的写入或撤回。
 
@@ -31,7 +33,7 @@
 
 ## 独立测试库复验
 
-1. 在备份好的测试库中保留旧绑定和队列，使用可丢弃的本地 Git 上游。确认插件为 0.8.14，关闭测试笔记，等待最近编辑满五分钟后观察自动检查。另做一轮手动「立即同步」。
+1. 在备份好的测试库中保留旧绑定和队列，使用可丢弃的本地 Git 上游。确认插件为 0.8.14，关闭测试笔记，确认最近编辑已满五分钟、自动同步已开启且未离线。完整退出后重启，保持原绑定和本机记录。恢复检查的日志应出现「启动复核」或「启动复核暂停」。如仍只有旧日志，请核对实际加载的 main.js 与候选包的 SHA-256、当前库配置目录、网络和自动同步设置。不要清空本机存储。另做一轮手动「立即同步」。
 2. 用合成日记测试旧记录。远端 287 字节、文件提交时间 18:20:13，本地追加至 999 字节、修改时间 20:52:20（同日 UTC+8）。检查远端变成 999 字节。重新启动后云图标、设置摘要与状态栏均应显示「已同步」，状态面板显示待同步 0 项，无转圈或逐项弹窗。
 3. 从已同步状态在远端删除尾段，核对短版同步到本地。分别改动不同段落再同步，核对两处都保留。再制造同一行改动和附件双改，确认本地版本生效且能从「本机备份」导出与原远端完全相同的副本。
 4. 保持测试文件有未保存输入时检查暂停原因，核对其他安全文件仍能完成。仅在模拟环境注入备份及上传故障，验证失败时未覆盖远端、旧记录可重试，恢复后同步归零。
@@ -56,7 +58,9 @@ Without a trusted ancestor, sync compares full lines. If one version contains th
 
 Deleting the IndexedDB original index can hide late writes to retained files. Originals consume disk space indefinitely and are read before and after each run. If all protection writes fail, restarting can apply a stale baseline to a revert. Check both versions offline even when an overwrite backup exists.
 
-The next scan rechecks legacy queues and interruption records. Successful paths retire old entries. Check the cloud panel for holds or errors. In 同步状态 → 本机备份, locate 本地优先前远端 by path, date, source and Git blob ID, then export outside the vault before recovery. Deletion records describe an absent file. Resolved backups may be pruned after 30 days. Keep independent copies.
+A confirmed automatic connection checks after layout readiness and local state loading. If IndexedDB lost its baseline, automatic recovery requires all differences to be within the binding’s existing mergeable Markdown recovery records, with files present on both sides and within bulk limits. Stale flags and queue counts alone do not prevent this scan. An expanded scope or new connection still requires confirmation. Active interruption guards and pending writes limit time-based decisions.
+
+The next scan rechecks legacy queues and interruption records. Successful paths retire old entries. Check the cloud panel for holds or errors. In 同步状态 → 本机备份, locate 恢复前远端 or 本地优先前远端 by path, date, source and Git blob ID, then export outside the vault before recovery. Deletion records describe an absent file. Resolved backups may be pruned after 30 days. Keep independent copies.
 
 Use 解决同步冲突 for existing legacy markers. Export late writes to retained originals for inspection. Loss of all device protection records can hide incomplete writes or reverts.
 

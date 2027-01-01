@@ -20,6 +20,22 @@ test(
 );
 for (const mode of ["unbound", "changed", "equal", "review"])
   test("upgrade without reviewed headings " + mode, run.bind(null, mode));
+for (const mode of [
+  "current",
+  "legacy",
+  "drift",
+  "armed",
+  "missing",
+  "scope",
+  "offline",
+  "draft",
+  "reverse",
+  "pending",
+  "missing-drift",
+  "missing-legacy",
+  "equal",
+])
+  test("startup recovery " + mode, run.bind(null, "startup-" + mode));
 async function run(method, t) {
   const { window } = new JSDOM("<main></main>", { pretendToBeVisual: true });
   global.window = window;
@@ -254,6 +270,251 @@ async function run(method, t) {
   Object.setPrototypeOf(p.app.vault, Vault.prototype);
   const upgrade = ["unbound", "changed", "equal", "review"].includes(method);
   const binding = crypto.randomUUID();
+  if (method.startsWith("startup-")) {
+    const mode = method.slice(8),
+      path = "daily/2027-01-01.md";
+    const short = "甲".repeat(95) + "ab",
+      long = short + "\n" + "丙".repeat(237);
+    const hash = (text) =>
+      require("node:crypto")
+        .createHash("sha1")
+        .update("blob " + Buffer.byteLength(text) + "\0" + text)
+        .digest("hex");
+    const key = (name) => "daily-folio-" + name + "-" + binding;
+    const draft = "daily-folio-section:" + path + ":body";
+    const oldLog = "21:24:40 · 检查 1 项，上传 0 项，需确认 1 项";
+    t.mock.method(Date, "now", () => Date.parse("2027-01-01T21:28:00+08:00"));
+    disk.set(path, mode === "equal" ? short : long);
+    assert.equal(Buffer.byteLength(short), 287);
+    assert.equal(Buffer.byteLength(long), 999);
+    let cloud = short,
+      head = "abcdef1",
+      uploads = 0,
+      scans = 0,
+      layout;
+    const containerEl = doc.body.createDiv(),
+      icon = containerEl.createDiv();
+    icon.addClass("df-sync-icon");
+    icon.title = "需确认 1 项";
+    p.app.workspace.onLayoutReady = (fn) => {
+      layout = fn;
+    };
+    p.app.workspace.getLeavesOfType = (type) =>
+      type === "daily-folio" ? [{ view: { containerEl } }] : [];
+    p.app.vault.adapter.stat = async (k) =>
+      disk.has(k)
+        ? {
+            type: "file",
+            mtime: Date.parse("2027-01-01T20:52:20+08:00"),
+            size: Buffer.byteLength(disk.get(k)),
+          }
+        : null;
+    settings.set("daily-folio-settings", {
+      sections: ["日记"],
+      startup: false,
+    });
+    settings.set("daily-folio-sync", {
+      binding,
+      enabled: true,
+      confirmed: true,
+      automatic: mode.endsWith("legacy") ? undefined : true,
+      repo: "owner/notes",
+      branch: "main",
+      secret: "test",
+    });
+    secrets.set("test", JSON.stringify({ access_token: "demo-token" }));
+    settings.set(key("queue"), [path]);
+    settings.set(key("review"), { queue: [] });
+    settings.set(key("risks"), [
+      {
+        path,
+        local: hash(mode.endsWith("drift") ? "old left" : long),
+        remote: hash(mode.endsWith("drift") ? "old right" : short),
+        manualOnly: false,
+        recovery: true,
+        reason: "共同基线未核实，无法区分新增和删除，请选择版本",
+        interrupted: true,
+        mergeable: true,
+        guarded: !mode.endsWith("legacy"),
+      },
+    ]);
+    settings.set(key("log"), [oldLog]);
+    if (mode === "draft")
+      settings.set(draft, { text: "not saved", initial: long });
+    if (mode === "offline") settings.set(key("offline"), true);
+    if (!mode.startsWith("missing") && mode !== "scope" && mode !== "equal") {
+      const store = new stores.DeviceStore(binding),
+        state = stores.emptyState();
+      state.initialized = true;
+      state.base.set(path, hash(short));
+      await store.save(state);
+      if (mode === "armed") await store.writeGuard(["*"]);
+      await store.close();
+    }
+    if (mode === "pending")
+      settings.set(key("pending-writes"), [[path, hash(long)]]);
+    if (mode === "scope") disk.set("extra.md", "not approved");
+    fake.requestUrl = async (req) => {
+      const url = new URL(req.url),
+        route = url.pathname.replace("/repos/owner/notes/", "");
+      const reply = (data) => ({
+        status: 200,
+        headers: {},
+        text: JSON.stringify(data),
+      });
+      requests.push(route);
+      if (route === "git/ref/heads/main")
+        return reply({ object: { sha: head } });
+      if (route === "git/commits/" + head)
+        return reply({ tree: { sha: "tree" } });
+      if (route === "git/trees/tree") {
+        scans++;
+        return reply({
+          tree: [
+            {
+              type: "blob",
+              mode: "100644",
+              path,
+              sha: hash(cloud),
+              size: Buffer.byteLength(cloud),
+            },
+          ],
+        });
+      }
+      if (route === "commits")
+        return reply([
+          {
+            sha: "1234567",
+            commit: {
+              committer: {
+                date: ["pending", "reverse"].includes(mode)
+                  ? "2027-01-01T13:00:00Z"
+                  : "2027-01-01T10:20:13Z",
+              },
+            },
+          },
+        ]);
+      if (route === "commits/1234567")
+        return reply({
+          sha: "1234567",
+          files: [{ filename: path, sha: hash(cloud) }],
+        });
+      if (route === "git/blobs/" + hash(cloud))
+        return {
+          ...reply({}),
+          arrayBuffer: new TextEncoder().encode(cloud).buffer,
+        };
+      if (route === "git/blobs") {
+        const data = Buffer.from(
+          JSON.parse(req.body).content,
+          "base64",
+        ).toString();
+        assert.equal(data, long);
+        return reply({ sha: hash(data) });
+      }
+      if (route === "git/trees") {
+        assert.equal(JSON.parse(req.body).tree[0].sha, hash(long));
+        return reply({ sha: "next-tree" });
+      }
+      if (route === "git/commits") return reply({ sha: "abcdef2" });
+      if (route === "git/refs/heads/main") {
+        assert.equal(req.method, "PATCH");
+        uploads++;
+        head = "abcdef2";
+        cloud = long;
+        return reply({});
+      }
+      throw Error(route);
+    };
+    const launch = async (plugin) => {
+      await plugin.onload();
+      const el = doc.body.createDiv();
+      plugin.settings
+        .getSettingDefinitions()
+        .at(-1)
+        .items[0].render({
+          settingEl: el,
+          addToggle: (fn) => fn({ setValue: () => ({ onChange: () => {} }) }),
+        });
+      assert(!plugin.sync.ready);
+      layout();
+      const s = plugin.sync;
+      for (let n = 0; n < 200 && !s.ready; n++)
+        await new Promise((r) => setTimeout(r, 5));
+      assert(s.ready);
+      await s.running;
+      t.diagnostic(
+        JSON.stringify({
+          mode,
+          scans,
+          uploads,
+          status: s.status,
+          label: s.displayLabel,
+          error: s.lastError,
+          log: s.log[0],
+          opened,
+        }),
+      );
+      assert(!s.busy);
+      assert(!opened);
+      if (["draft", "scope", "offline"].includes(mode)) {
+        assert.equal(uploads, 0);
+        assert.equal(cloud, short);
+        assert.equal(settings.get(key("risks")).length, 1);
+        if (mode === "draft") assert.match(s.displayLabel, /草稿/);
+        if (mode === "offline") assert.equal(scans, 0);
+        if (mode === "scope") {
+          assert.equal(s.status, "等待确认");
+          assert.match(s.log[0], /启动复核暂停/);
+        }
+        return;
+      }
+      const remoteWins = ["reverse", "equal"].includes(mode);
+      assert.equal(uploads, remoteWins ? 0 : 1);
+      assert.equal(scans, 1);
+      assert.equal(settings.get(key("log")).length, 2);
+      assert.equal(s.scopePaused, false);
+      assert(!s.awaitingUser);
+      assert.equal(cloud, remoteWins ? short : long);
+      assert.equal(disk.get(path), cloud);
+      assert.deepEqual(settings.get(key("queue")), []);
+      assert.deepEqual(settings.get(key("risks")), []);
+      assert(!settings.get(key("review")));
+      assert.match(settings.get(key("log"))[0], /启动复核 · 检查/);
+      if (mode !== "equal") {
+        const other = remoteWins ? long : short;
+        const row = (await s.store.listBackups()).find(
+          (r) => r.version === hash(other),
+        );
+        assert.equal(
+          new TextDecoder().decode(await s.store.restore(row.key)),
+          other,
+        );
+      }
+      assert.match(s.pendingSummary, /待同步 0 项$/);
+      for (const e of [icon, s.bar]) {
+        assert.equal(e.getAttribute("aria-label"), "已同步");
+        assert(!e.classList.contains("is-syncing"));
+      }
+      assert.equal(el.querySelector("small").textContent, "已同步");
+    };
+    try {
+      await launch(p);
+    } finally {
+      p.onunload();
+    }
+    if (!["draft", "scope", "offline"].includes(mode)) {
+      const next = new bundle.exports.default();
+      next.app = p.app;
+      try {
+        await launch(next);
+        assert(scans <= 2);
+      } finally {
+        next.onunload();
+      }
+    }
+    return;
+  }
   if (upgrade) {
     settings.set("daily-folio-settings", { sections: ["日记"] });
     if (method !== "unbound") {

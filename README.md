@@ -109,7 +109,7 @@ Without a trusted ancestor, sync compares full lines. If one version contains th
 
 Deleting the IndexedDB original index can hide late writes to retained files. Originals consume disk space indefinitely and are read before and after each run. If all protection writes fail, restarting can apply a stale baseline to a revert. Check both versions offline even when an overwrite backup exists.
 
-The next scan rechecks legacy queues and interruption records. Successful paths retire old entries. Check the cloud panel for holds or errors. In 同步状态 → 本机备份, locate 本地优先前远端 by path, date, source and Git blob ID, then export outside the vault before recovery. Deletion records describe an absent file. Resolved backups may be pruned after 30 days. Keep independent copies.
+The next scan rechecks legacy queues and interruption records. Successful paths retire old entries. Check the cloud panel for holds or errors. In 同步状态 → 本机备份, locate 恢复前远端 or 本地优先前远端 by path, date, source and Git blob ID, then export outside the vault before recovery. Deletion records describe an absent file. Resolved backups may be pruned after 30 days. Keep independent copies.
 
 Use 解决同步冲突 for existing legacy markers. Export late writes to retained originals for inspection. Loss of all device protection records can hide incomplete writes or reverts.
 

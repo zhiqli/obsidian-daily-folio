@@ -22,7 +22,7 @@ export type Run = {
   local: Local;
   protection?: Protection;
   interruptedSession?: boolean;
-  completedReview?: boolean;
+  resumeReview?: boolean;
   pendingWrites?: ReadonlyMap<string, string>;
   previousRisks?: ReadonlyMap<string, Risk>;
   inherited?: ReadonlySet<string>;
@@ -292,11 +292,35 @@ export async function synchronize(run: Run) {
     return { uploaded: 0, changed: 0, conflicts: 0, localPriority: 0 };
   }
   let choice: Strategy = "merge";
-  if (
-    plan.first ||
+  // A confirmed binding can lose its IndexedDB checkpoint independently of
+  // localStorage. Resume only previously known, two-sided Markdown paths.
+  // Unrelated differences, deletions and genuine first connections still
+  // require the normal scope review, including the bulk limits.
+  const known = run.previousRisks,
+    scanned = plan;
+  const resume =
+    plan.first &&
+    run.resumeReview &&
+    known &&
+    known.size > 0 &&
+    [...known.values()].every(
+      (r) =>
+        r.recovery &&
+        !r.original &&
+        !r.manualOnly &&
+        r.mergeable &&
+        /\.md$/i.test(r.path) &&
+        r.local &&
+        r.remote &&
+        scanned.here.has(r.path) &&
+        scanned.upstream.has(r.path),
+    ) &&
+    plan.paths.every((path) => known.has(path));
+  const needsApproval =
+    (plan.first && !resume) ||
     plan.report.removed.length > 10 ||
-    plan.paths.length > 100
-  ) {
+    plan.paths.length > 100;
+  if (needsApproval) {
     let changed = false;
     for (;;) {
       const strategy = await run.confirm(
@@ -423,27 +447,15 @@ export async function synchronize(run: Run) {
       const ancestor = risk.recovery ? undefined : bases.get(path);
       const unsafeIncoming = risk.manualOnly && ancestor && left === ancestor;
       const prior = run.previousRisks?.get(path);
-      // 0.8.13 also set interrupted on ordinary edits. Only migrate its
-      // completed two-text review, never a live latch or an armed write.
-      const legacyReview =
-        run.completedReview &&
-        prior?.mergeable &&
-        prior.manualOnly === false &&
-        prior.local === left &&
-        prior.remote === right;
-      if (
-        risk.recovery &&
-        (run.interruptedSession ||
-          !prior?.recovery ||
-          prior.guarded ||
-          // Before the write journal, a copied remote blob could have a
-          // fresh local timestamp even after a clean shutdown.
-          (left && prior.remote === left && prior.local !== left) ||
-          (prior.interrupted && !legacyReview))
-      ) {
-        risk.interrupted = true;
-        risk.guarded = true;
-      }
+      // Older versions copied scan and pair-drift flags into review rows.
+      // Only live latches or evidence of a previous sync write invalidate
+      // direction inferred from the fresh snapshots.
+      const unsafeTime =
+        run.interruptedSession ||
+        run.pendingWrites?.get(path) === left ||
+        (risk.recovery &&
+          (!prior?.recovery ||
+            (prior.remote === left && prior.local !== left)));
       let incoming: Bytes | undefined;
       if (
         !unsafeIncoming &&
@@ -475,9 +487,7 @@ export async function synchronize(run: Run) {
             contained &&
             // A failed session guard can leave a fresh mtime from a partial
             // sync. A per-file legacy review alone does not imply that failure.
-            !run.interruptedSession &&
-            !risk.interrupted &&
-            run.pendingWrites?.get(path) !== left &&
+            !unsafeTime &&
             !invalidTimes.has(path) &&
             plan.fileTime &&
             local.stamp &&
@@ -512,6 +522,13 @@ export async function synchronize(run: Run) {
                 Math.floor(modified / 1000) !== Math.floor(committed / 1000)
               ) {
                 await at(path, left);
+                // Preserve both snapshots during migration of a flagged row.
+                if (prior?.guarded || prior?.interrupted) {
+                  await local.backup(path, bytes, "恢复前本地");
+                  await local.backup(path, incoming, "恢复前远端");
+                  await at(path, left);
+                  backedUp.add(path);
+                }
                 if (modified < committed && risk.manualOnly)
                   waiting.set(path, "宿主不支持安全替换");
                 else
@@ -530,9 +547,7 @@ export async function synchronize(run: Run) {
             base !== undefined ||
             (!contained &&
               run.daily(path) &&
-              !run.interruptedSession &&
-              !risk.interrupted &&
-              run.pendingWrites?.get(path) !== left &&
+              !unsafeTime &&
               !hasMarkers(a) &&
               !hasMarkers(b))
           ) {
@@ -578,8 +593,7 @@ export async function synchronize(run: Run) {
     }
     if (backedUp.size) await verify();
   }
-  if (plan.first || report.removed.length > 10 || paths.length > 100)
-    run.approved?.();
+  if (needsApproval) run.approved?.();
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;

@@ -12954,7 +12954,12 @@ async function synchronize(run) {
     return { uploaded: 0, changed: 0, conflicts: 0, localPriority: 0 };
   }
   let choice = "merge";
-  if (plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
+  const known = run.previousRisks, scanned = plan;
+  const resume = plan.first && run.resumeReview && known && known.size > 0 && [...known.values()].every(
+    (r) => r.recovery && !r.original && !r.manualOnly && r.mergeable && /\.md$/i.test(r.path) && r.local && r.remote && scanned.here.has(r.path) && scanned.upstream.has(r.path)
+  ) && plan.paths.every((path) => known.has(path));
+  const needsApproval = plan.first && !resume || plan.report.removed.length > 10 || plan.paths.length > 100;
+  if (needsApproval) {
     let changed = false;
     for (; ; ) {
       const strategy = await run.confirm(
@@ -13056,13 +13061,7 @@ async function synchronize(run) {
       const ancestor = risk.recovery ? void 0 : bases.get(path);
       const unsafeIncoming = risk.manualOnly && ancestor && left === ancestor;
       const prior = run.previousRisks?.get(path);
-      const legacyReview = run.completedReview && prior?.mergeable && prior.manualOnly === false && prior.local === left && prior.remote === right;
-      if (risk.recovery && (run.interruptedSession || !prior?.recovery || prior.guarded || // Before the write journal, a copied remote blob could have a
-      // fresh local timestamp even after a clean shutdown.
-      left && prior.remote === left && prior.local !== left || prior.interrupted && !legacyReview)) {
-        risk.interrupted = true;
-        risk.guarded = true;
-      }
+      const unsafeTime = run.interruptedSession || run.pendingWrites?.get(path) === left || risk.recovery && (!prior?.recovery || prior.remote === left && prior.local !== left);
       let incoming;
       if (!unsafeIncoming && left && right && /\.(?:md|txt|markdown|csv|css|js|ts|json|ya?ml|html|xml)$/i.test(path)) {
         const bytes = await at(path, left);
@@ -13081,7 +13080,7 @@ async function synchronize(run) {
           const contained = !ancestor && lineContainment(a, b);
           if (contained && // A failed session guard can leave a fresh mtime from a partial
           // sync. A per-file legacy review alone does not imply that failure.
-          !run.interruptedSession && !risk.interrupted && run.pendingWrites?.get(path) !== left && !invalidTimes.has(path) && plan.fileTime && local.stamp && historyBudget > 0 && !hasMarkers(a) && !hasMarkers(b)) {
+          !unsafeTime && !invalidTimes.has(path) && plan.fileTime && local.stamp && historyBudget > 0 && !hasMarkers(a) && !hasMarkers(b)) {
             const stamp2 = plan.stamps.get(path);
             const modified = Number(stamp2?.split(":")[0]);
             const plausible = (ms) => Number.isFinite(ms) && ms >= Date.UTC(1970, 0, 2) && ms <= Date.now();
@@ -13097,6 +13096,12 @@ async function synchronize(run) {
               check();
               if (committed !== void 0 && plausible(committed) && Math.floor(modified / 1e3) !== Math.floor(committed / 1e3)) {
                 await at(path, left);
+                if (prior?.guarded || prior?.interrupted) {
+                  await local.backup(path, bytes, "\u6062\u590D\u524D\u672C\u5730");
+                  await local.backup(path, incoming, "\u6062\u590D\u524D\u8FDC\u7AEF");
+                  await at(path, left);
+                  backedUp.add(path);
+                }
                 if (modified < committed && risk.manualOnly)
                   waiting.set(path, "\u5BBF\u4E3B\u4E0D\u652F\u6301\u5B89\u5168\u66FF\u6362");
                 else
@@ -13108,7 +13113,7 @@ async function synchronize(run) {
               }
             }
           }
-          if (base !== void 0 || !contained && run.daily(path) && !run.interruptedSession && !risk.interrupted && run.pendingWrites?.get(path) !== left && !hasMarkers(a) && !hasMarkers(b)) {
+          if (base !== void 0 || !contained && run.daily(path) && !unsafeTime && !hasMarkers(a) && !hasMarkers(b)) {
             const result = mergeText(base, a, b, run.branch, run.daily(path));
             if (!result.conflict && (base !== void 0 || result.text !== a && result.text !== b)) {
               if (risk.manualOnly && result.text !== a)
@@ -13140,8 +13145,7 @@ async function synchronize(run) {
     }
     if (backedUp.size) await verify();
   }
-  if (plan.first || report.removed.length > 10 || paths.length > 100)
-    run.approved?.();
+  if (needsApproval) run.approved?.();
   for (const [p, id] of initial) if (!waiting.has(p)) state.base.set(p, id);
   state.links = links;
   state.initialized = true;
@@ -15087,7 +15091,8 @@ var SyncController = class {
     };
     const before = state.conflicts.size;
     let recover;
-    const completedReview = this.countVerified && this.awaitingUser;
+    const restoring = why === "start" && this.risks.some((r) => r.recovery);
+    const resumeReview = c.confirmed && this.awaitingUser && !state.initialized;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
     let audit;
@@ -15172,12 +15177,6 @@ var SyncController = class {
       const armedScan = uncertain.delete("*");
       if (armedScan) {
         for (const p of state.base.keys()) uncertain.add(p);
-        for (const row of this.risks) if (row.recovery) row.guarded = true;
-        if (this.risks.length)
-          this.app.saveLocalStorage(
-            "daily-folio-risks-" + c.binding,
-            this.risks
-          );
       }
       const persistUncertain = () => writePaths(key, [...uncertain]);
       if (migrated) {
@@ -15239,7 +15238,7 @@ var SyncController = class {
           throw new Paused("\u65E0\u6CD5\u4FDD\u5B58\u843D\u76D8\u4FDD\u62A4\u8BB0\u5F55");
       };
       const result = await synchronize({
-        completedReview,
+        resumeReview,
         pendingWrites,
         scanGuard,
         interruptedSession: recovering || armedScan,
@@ -15416,9 +15415,9 @@ var SyncController = class {
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
       const originals = this.risks.filter((r) => r.original);
       const reviewKey = originals.map((r) => JSON.stringify([r.path, r.local, r.remote])).sort().join("|");
-      if (why === "manual" || result.changed && (!reviewKey || reviewKey !== this.notifiedReview || result.changed !== this.risks.length))
+      if (restoring || why === "manual" || result.changed && (!reviewKey || reviewKey !== this.notifiedReview || result.changed !== this.risks.length))
         this.record(
-          "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + (this.waiting.size ? " \u9879\uFF0C\u6682\u7F13 " : " \u9879\uFF0C\u51B2\u7A81 ") + (this.waiting.size || result.conflicts) + " \u9879" + (result.localPriority ? "\uFF0C\u5DF2\u5907\u4EFD\u5E76\u4FDD\u7559\u672C\u5730 " + result.localPriority + " \u9879" : "")
+          (restoring ? "\u542F\u52A8\u590D\u6838 \xB7 " : "") + "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + (this.waiting.size ? " \u9879\uFF0C\u6682\u7F13 " : " \u9879\uFF0C\u51B2\u7A81 ") + (this.waiting.size || result.conflicts) + " \u9879" + (result.localPriority ? "\uFF0C\u5DF2\u5907\u4EFD\u5E76\u4FDD\u7559\u672C\u5730 " + result.localPriority + " \u9879" : "")
         );
       this.countVerified = true;
       this.lastError = "";
@@ -15445,6 +15444,12 @@ var SyncController = class {
       }
       if (error instanceof Paused) {
         this.status = error.message;
+        if (restoring) {
+          try {
+            this.record("\u542F\u52A8\u590D\u6838\u6682\u505C \xB7 " + error.message);
+          } catch {
+          }
+        }
         return;
       }
       if (error instanceof Timeout) policy.timeout();
