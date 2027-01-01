@@ -802,10 +802,10 @@ export class SyncUI {
       );
       pending.setText(s.pendingSummary);
       cancel.hidden = !s.busy;
-      label.setText(s.busy ? "同步进度" : s.displayLabel);
+      label.setText(s.showingProgress ? "同步进度" : s.displayLabel);
       const count = s.state.conflicts.size;
       message.setText(
-        s.busy
+        s.showingProgress
           ? s.progress
           : s.lastError ||
               (count
@@ -841,13 +841,13 @@ export class SyncUI {
             paths,
             (r.mergeable ? "选择版本或合并 · " : "选择版本 · ") + r.path,
             () => {
-              if (s.busy) return;
+              if (s.showingProgress) return;
               this.selectedRisk = r.path;
               m.close();
-              s.trigger("manual");
+              s.requestReview();
             },
           );
-          action.disabled = s.busy;
+          action.disabled = s.showingProgress;
         }
       }
       for (const [p, item] of s.state.conflicts) {

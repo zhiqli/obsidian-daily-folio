@@ -23,9 +23,11 @@ export type Run = {
   protection?: Protection;
   background?: boolean;
   interruptedSession?: boolean;
+  completedReview?: boolean;
+  pendingWrites?: ReadonlyMap<string, string>;
   previousRisks?: ReadonlyMap<string, Risk>;
   inherited?: ReadonlySet<string>;
-  writing?: (path?: string) => void;
+  writing?: (path?: string, target?: string) => void;
   uncertain?: Set<string>;
   written?: (path: string, id: string) => void;
   scanGuard?: (scanning: boolean) => Promise<void>;
@@ -432,17 +434,27 @@ export async function synchronize(run: Run) {
       // A pair of hashes identifies versions, not which side deleted lines.
       const ancestor = risk.recovery ? undefined : bases.get(path);
       const prior = run.previousRisks?.get(path);
-      // An interrupted checkpoint can leave an mtime from our own write.
-      // Only re-evaluate a legacy recovery row for its exact recorded pair.
+      // 0.8.13 also set interrupted on ordinary edits. Only migrate its
+      // completed two-text review, never a live latch or an armed write.
+      const legacyReview =
+        run.completedReview &&
+        prior?.mergeable &&
+        prior.manualOnly === false &&
+        prior.local === left &&
+        prior.remote === right;
       if (
         risk.recovery &&
         (run.interruptedSession ||
-          prior?.interrupted ||
           !prior?.recovery ||
-          prior.local !== left ||
-          prior.remote !== right)
-      )
+          prior.guarded ||
+          // Before the write journal, a copied remote blob could have a
+          // fresh local timestamp even after a clean shutdown.
+          (left && prior.remote === left && prior.local !== left) ||
+          (prior.interrupted && !legacyReview))
+      ) {
         risk.interrupted = true;
+        risk.guarded = true;
+      }
       if (!ancestor && left && right && /\.md$/i.test(path))
         risk.reason = "共同基线未核实，无法区分新增和删除，请选择版本";
       if (
@@ -477,6 +489,7 @@ export async function synchronize(run: Run) {
             // sync. A per-file legacy review alone does not imply that failure.
             !run.interruptedSession &&
             !risk.interrupted &&
+            run.pendingWrites?.get(path) !== left &&
             !invalidTimes.has(path) &&
             plan.fileTime &&
             local.stamp &&
@@ -674,8 +687,12 @@ export async function synchronize(run: Run) {
     }
     check();
     await verify();
+    const target =
+      bytes && (timed.has(p) || run.uncertain?.has(p))
+        ? await blobId(bytes)
+        : undefined;
     await recheck(p);
-    run.writing?.(p);
+    run.writing?.(p, target);
     try {
       await local.replace(p, old, bytes, verify);
     } finally {

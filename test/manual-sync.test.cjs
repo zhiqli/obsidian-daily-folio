@@ -3307,3 +3307,219 @@ test("0.8.13 file timestamp changes during history lookup", async (t) => {
   assert.equal(h.disk.get(timedPath), pair413);
   assert.equal(h.cloud.get(timedPath), pair287);
 });
+
+const evening = Date.parse("2027-01-01T20:52:20+08:00");
+const pair999 = pair287 + "\n" + "丙".repeat(237);
+async function upgradeFixture(
+  t,
+  local,
+  remote,
+  mtime,
+  committed,
+  stale = false,
+) {
+  const h = await timedFixture(t, true, local, remote, mtime, committed);
+  Date.now.mock.mockImplementation(() => evening + 600000);
+  const [risk] = h.kv.get("daily-folio-risks-" + h.binding);
+  risk.mergeable = true;
+  if (stale) {
+    risk.local = await h.blobId(h.encode("old local"));
+    risk.remote = await h.blobId(h.encode("old remote"));
+  } else risk.interrupted = true;
+  return h;
+}
+for (const stale of [true, false])
+  for (const upload of [true, false])
+    for (const append of [true, false])
+      test(`0.8.14 upgrade stale=${stale} upload=${upload} append=${append}`, async (t) => {
+        const winner = append ? pair999 : pair287;
+        const other = append ? pair287 : pair999;
+        assert.equal(Buffer.byteLength(pair999), 999);
+        assert.equal(Buffer.byteLength(pair287), 287);
+        const h = await upgradeFixture(
+          t,
+          upload ? winner : other,
+          upload ? other : winner,
+          upload ? evening : early,
+          upload ? early : evening,
+          stale,
+        );
+        for (let i = 0; i < 2; i++) {
+          const s = await restartQueue(h);
+          assertIdle(h);
+          assert.equal(h.disk.get(timedPath), winner);
+          assert.equal(h.cloud.get(timedPath), winner);
+          assert.deepEqual(s.risks, []);
+          assert.deepEqual(h.kv.get("daily-folio-risks-" + h.binding), []);
+          assert(!h.kv.get("daily-folio-review-" + h.binding));
+          assert.deepEqual(await s.store.loadGuard(), []);
+          assert.deepEqual(h.notices, []);
+          assert.equal(s.busy, false);
+          assert(!s.bar.classList.contains("is-syncing"));
+        }
+      });
+test("0.8.14 repeated automatic review keeps a clickable cloud", async (t) => {
+  const h = await upgradeFixture(t, pair999, pair287, evening, evening);
+  const s = await restartQueue(h);
+  const settings = h.doc.body.createDiv();
+  s.ui.controls(settings, () => {});
+  const containerEl = h.doc.body.createDiv();
+  const icon = containerEl.createDiv();
+  icon.addClass("df-sync-icon");
+  h.leaves["daily-folio"].push({ view: { containerEl } });
+  for (let i = 0; i < 3239; i++) {
+    h.disk.set(i + ".md", "equal");
+    h.cloud.set(i + ".md", "equal");
+  }
+  const observed = [];
+  const paint = s.paint.bind(s);
+  s.paint = () => {
+    paint();
+    observed.push([s.progress, icon.classList.contains("is-syncing")]);
+  };
+  const logs = s.log.length;
+  for (let i = 0; i < 2; i++) {
+    s.trigger("timer");
+    for (const el of [s.bar, icon]) {
+      assert(!el.classList.contains("is-syncing"));
+      assert(el.classList.contains("has-conflicts"));
+      assert.equal(el.getAttribute("aria-label"), "需确认 1 项");
+    }
+    assert.equal(settings.querySelector("small").textContent, "需确认 1 项");
+    await s.running;
+    assert.equal(s.busy, false);
+    assert.equal(s.log.length, logs);
+  }
+  assert(
+    observed.some(
+      ([text, spinning]) => /已跳过 3239 .*剩余 0/.test(text) && !spinning,
+    ),
+  );
+  s.trigger("timer");
+  s.bar.click();
+  h.find("选择版本或合并 · " + timedPath).click();
+  await h.wait(() => h.find("核对选择"));
+  assert.equal(h.doc.querySelectorAll("aside").length, 1);
+  assert.equal(h.doc.querySelectorAll("aside select").length, 1);
+  h.doc.querySelector("aside select").value = "local";
+  h.find("核对选择").click();
+  await h.wait(() => h.find("确认执行所选覆盖与删除"));
+  await h.click("确认执行所选覆盖与删除");
+  await s.running;
+  assertIdle(h);
+});
+for (const mode of [
+  "session",
+  "scan",
+  "database",
+  "local",
+  "guarded",
+  "incomplete",
+]) {
+  test("0.8.14 durable protection " + mode, async (t) => {
+    const h = await upgradeFixture(t, pair999, pair287, evening, early);
+    const key = (name) => "daily-folio-" + name + "-" + h.binding;
+    if (mode === "scan") await h.sync.store.writeGuard(["*"]);
+    if (mode === "database") await h.sync.store.requireRecovery(true);
+    if (mode === "local") h.kv.set(key("recovery"), true);
+    if (mode === "guarded") h.kv.get(key("risks"))[0].guarded = true;
+    if (mode === "incomplete") h.kv.set(key("review"), true);
+    if (mode === "session") {
+      h.sync.busy = true;
+      h.kv.set(key("session"), "active");
+    }
+    for (let i = 0; i < 2; i++) {
+      const s = await restartQueue(h);
+      assert.equal(s.displayLabel, "需确认 1 项");
+      assert.equal(s.risks[0].guarded, true);
+      assert.equal(h.disk.get(timedPath), pair999);
+      assert.equal(h.cloud.get(timedPath), pair287);
+    }
+  });
+}
+test("0.8.14 failed process after disk write cannot promote sync mtime", async (t) => {
+  const h = await upgradeFixture(t, pair999, pair287, early, evening, true);
+  const vault = h.pl.app.vault;
+  const processFile = vault.process;
+  Object.getPrototypeOf(vault).process = async (...args) => {
+    await processFile.apply(vault, args);
+    h.mtimes.set(timedPath, evening);
+    throw Error("after write");
+  };
+  const failed = await restartQueue(h);
+  assert.equal(h.disk.get(timedPath), pair287);
+  assert(!failed.busy);
+  assert(!failed.bar.classList.contains("is-syncing"));
+  assert.equal(failed.bar.dataset.icon, "cloud-alert");
+  assert.match(failed.lastError, /after write/);
+  Object.getPrototypeOf(vault).process = processFile;
+  h.cloud.set(timedPath, pair413);
+  const snapshot = h.remote.snapshot;
+  h.remote.snapshot = async () => ({
+    ...(await snapshot()),
+    fileTime: async () => early,
+  });
+  const s = await restartQueue(h);
+  assert.equal(s.displayLabel, "需确认 1 项");
+  assert.equal(h.disk.get(timedPath), pair287);
+  assert.equal(h.cloud.get(timedPath), pair413);
+});
+test("0.8.14 open editor delays upgrade until safe", async (t) => {
+  const h = await upgradeFixture(t, pair999, pair287, early, evening);
+  h.leaves.markdown = [{ view: { file: { path: timedPath } } }];
+  const s = await restartQueue(h);
+  assert.equal(h.disk.get(timedPath), pair999);
+  assert(s.waiting.has(timedPath));
+  h.leaves.markdown = [];
+  s.trigger("timer");
+  await s.running;
+  assertIdle(h);
+  assert.equal(h.disk.get(timedPath), pair287);
+});
+for (const committed of [undefined, NaN, evening + 999, evening + 900000]) {
+  test("0.8.14 ambiguous review " + committed, async (t) => {
+    const h = await upgradeFixture(t, pair999, pair287, evening, committed);
+    const s = await restartQueue(h);
+    assert.equal(s.displayLabel, "需确认 1 项");
+    assert.equal((await s.store.listBackups()).length, 2);
+    assert.equal(h.disk.get(timedPath), pair999);
+    assert.equal(h.cloud.get(timedPath), pair287);
+    assert(!s.busy);
+    assert(!s.bar.classList.contains("is-syncing"));
+    assert.equal(s.progress, "");
+  });
+}
+test("0.8.14 local copy of previous remote has no independent edit time", async (t) => {
+  const h = await upgradeFixture(t, pair999, pair287, evening, early, true);
+  h.kv.get("daily-folio-risks-" + h.binding)[0].remote = await h.blobId(
+    h.encode(pair999),
+  );
+  const s = await restartQueue(h);
+  assert.equal(s.displayLabel, "需确认 1 项");
+  assert.equal(h.cloud.get(timedPath), pair287);
+});
+test("0.8.14 failed upload ends progress on every surface", async (t) => {
+  const h = await boot();
+  t.after(h.cleanup);
+  const s = h.sync;
+  const settings = h.doc.body.createDiv();
+  s.ui.controls(settings, () => {});
+  const containerEl = h.doc.body.createDiv();
+  const icon = containerEl.createDiv();
+  icon.addClass("df-sync-icon");
+  h.leaves["daily-folio"].push({ view: { containerEl } });
+  h.disk.set("a.md", "changed");
+  h.remote.publish = async () => {
+    throw Error("upload refused");
+  };
+  await manual(h);
+  assert(!s.busy);
+  assert.equal(s.progress, "");
+  assert.match(s.displayLabel, /同步失败.*upload refused/);
+  for (const el of [s.bar, icon]) {
+    assert(!el.classList.contains("is-syncing"));
+    assert.equal(el.dataset.icon, "cloud-alert");
+    assert.equal(el.getAttribute("aria-label"), s.displayLabel);
+  }
+  assert.equal(settings.querySelector("small").textContent, s.displayLabel);
+});

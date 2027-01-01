@@ -44,6 +44,18 @@ export class SyncController {
   state: State = emptyState();
   policy = new Policy();
   busy = false;
+  private pollingReview = false;
+  private reviewRequested = false;
+  get showingProgress() {
+    return (
+      this.busy &&
+      !(this.pollingReview && this.awaitingUser && this.risks.length)
+    );
+  }
+  requestReview() {
+    if (this.busy && this.pollingReview) this.reviewRequested = true;
+    else this.trigger("manual");
+  }
   status = "待同步";
   last = "";
   log: string[] = [];
@@ -78,6 +90,8 @@ export class SyncController {
       this.label === "待审查" && this.risks.length
         ? "需确认 " + this.risks.length + " 项"
         : this.label;
+    if (this.lastError && !this.busy && name === "待同步")
+      return "同步失败 · " + this.lastError;
     if (!this.needsCount || this.busy) return name;
     const reason =
       name !== this.status &&
@@ -223,7 +237,7 @@ export class SyncController {
     return !!Platform.isMobile;
   }
   get label() {
-    return this.busy
+    return this.showingProgress
       ? "同步中 · " + this.progress
       : this.seenNetworkLoss || (this.policy.offline && !this.policy.manual)
         ? "离线使用"
@@ -569,6 +583,7 @@ export class SyncController {
     this.screen.stop();
     if (this.busy && this.watchedBinding)
       this.blockedBindings.add(this.watchedBinding);
+    this.pollingReview = this.reviewRequested = false;
     this.session++;
     this.echo = undefined;
     this.pendingEvent.clear();
@@ -729,10 +744,10 @@ export class SyncController {
     const name = this.label;
     const icon =
       (this.awaitingUser || !!this.lastError) &&
-      !this.busy &&
+      !this.showingProgress &&
       name !== "离线使用"
         ? "cloud-alert"
-        : this.busy
+        : this.showingProgress
           ? "refresh-cw"
           : name === "离线使用"
             ? "cloud-off"
@@ -746,10 +761,11 @@ export class SyncController {
     const display = this.displayLabel;
     el.setAttribute("aria-label", display);
     el.title = [display, this.last, this.lastError].filter(Boolean).join(" · ");
-    el.toggleClass("is-syncing", this.busy);
+    el.toggleClass("is-syncing", this.showingProgress);
     el.toggleClass(
       "has-conflicts",
-      this.awaitingUser || !!this.state.conflicts.size,
+      !this.showingProgress &&
+        (this.awaitingUser || !!this.state.conflicts.size),
     );
   }
   paint() {
@@ -828,6 +844,8 @@ export class SyncController {
     this.echo = undefined;
     this.ui.cancelled = false;
     this.busy = true;
+    this.pollingReview =
+      why !== "manual" && this.awaitingUser && !!this.risks.length;
     this.progress = "检查远端更新";
     this.paint();
     const previous = this.running;
@@ -870,6 +888,8 @@ export class SyncController {
     const before = state.conflicts.size;
     // Only a complete scan can replace the recovery queue.
     let recover: (() => void) | undefined;
+    const completedReview =
+      this.countVerified && !this.changed.size && this.awaitingUser;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
     let audit: (() => Promise<void>) | undefined;
@@ -902,6 +922,7 @@ export class SyncController {
           ...this.risks.filter((r) => protection.waiting.has(r.path)),
         ];
         this.pending(true);
+        if (why !== "manual") this.pollingReview = true;
         this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       };
       const resolved = new Set<string>();
@@ -983,8 +1004,17 @@ export class SyncController {
         if (risk.recovery) uncertain.add(risk.path);
       // A crash between scan start and the exact journal commit leaves '*'.
       // Only previously tracked paths have a possibly misleading ancestor.
-      if (uncertain.delete("*"))
+      const armedScan = uncertain.delete("*");
+      if (armedScan) {
         for (const p of state.base.keys()) uncertain.add(p);
+        // Preserve the guard even for rows skipped by the editor hold.
+        for (const row of this.risks) if (row.recovery) row.guarded = true;
+        if (this.risks.length)
+          this.app.saveLocalStorage(
+            "daily-folio-risks-" + c.binding,
+            this.risks,
+          );
+      }
       const persistUncertain = () => writePaths(key, [...uncertain]);
       if (migrated) {
         state.head = undefined;
@@ -1038,13 +1068,32 @@ export class SyncController {
         for (const p of uncertain) state.stamps.delete(p);
       }
       const ownWrites = new Map<string, string>();
+      const writeKey = "daily-folio-pending-writes-" + c.binding;
+      const pendingWrites = new Map<string, string>(
+        (this.app.loadLocalStorage(writeKey) ?? []) as [string, string][],
+      );
+      const saveWrites = () => {
+        const rows = [...pendingWrites];
+        this.app.saveLocalStorage(writeKey, rows.length ? rows : null);
+        if (
+          JSON.stringify(this.app.loadLocalStorage(writeKey) ?? []) !==
+          JSON.stringify(rows)
+        )
+          throw new Paused("无法保存落盘保护记录");
+      };
       const result = await synchronize({
+        completedReview,
+        pendingWrites,
         scanGuard,
-        interruptedSession: recovering,
+        interruptedSession: recovering || armedScan,
         previousRisks: new Map(this.risks.map((r) => [r.path, r])),
         background: why !== "manual",
         inherited: this.inherited,
-        writing: (path) => {
+        writing: (path, target) => {
+          if (path && target) {
+            pendingWrites.set(path, target);
+            saveWrites();
+          }
           this.writingPath = path;
         },
         uncertain,
@@ -1179,11 +1228,18 @@ export class SyncController {
         check();
         this.blockedBindings.delete(c.binding);
       }
+      if (pendingWrites.size) {
+        for (const path of resolved) pendingWrites.delete(path);
+        saveWrites();
+      }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter(
-        (r) => !!r.original || this.waiting.get(r.path) === "等待确认",
+        (r) =>
+          !!r.original ||
+          (r.recovery && this.waiting.has(r.path)) ||
+          this.waiting.get(r.path) === "等待确认",
       );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
@@ -1263,7 +1319,17 @@ export class SyncController {
           ? "待同步"
           : "已同步";
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
-      if (result.changed || why === "manual")
+      const reviewKey = this.risks
+        .map((r) => JSON.stringify([r.path, r.local, r.remote]))
+        .sort()
+        .join("|");
+      if (
+        why === "manual" ||
+        (result.changed &&
+          (!reviewKey ||
+            reviewKey !== this.notifiedReview ||
+            result.changed !== this.risks.length))
+      )
         this.record(
           "检查 " +
             result.changed +
@@ -1276,10 +1342,6 @@ export class SyncController {
       this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
-      const reviewKey = this.risks
-        .map((r) => JSON.stringify([r.path, r.local, r.remote]))
-        .sort()
-        .join("|");
       if (why !== "manual" && reviewKey && reviewKey !== this.notifiedReview)
         new Notice(
           "需确认 " + this.risks.length + " 项，请点云图标选择版本或合并",
@@ -1361,8 +1423,12 @@ export class SyncController {
             "本机存储异常，已暂停。重启可能无法识别撤回，请先离线备份双方版本并核对差异";
         }
         this.busy = false;
-
+        this.progress = "";
+        this.pollingReview = false;
+        const review = this.reviewRequested;
+        this.reviewRequested = false;
         this.paint();
+        if (review && this.risks.length) this.trigger("manual");
       }
     }
   }

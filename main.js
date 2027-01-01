@@ -13051,8 +13051,13 @@ async function synchronize(run) {
       const { path, local: left, remote: right } = risk;
       const ancestor = risk.recovery ? void 0 : bases.get(path);
       const prior = run.previousRisks?.get(path);
-      if (risk.recovery && (run.interruptedSession || prior?.interrupted || !prior?.recovery || prior.local !== left || prior.remote !== right))
+      const legacyReview = run.completedReview && prior?.mergeable && prior.manualOnly === false && prior.local === left && prior.remote === right;
+      if (risk.recovery && (run.interruptedSession || !prior?.recovery || prior.guarded || // Before the write journal, a copied remote blob could have a
+      // fresh local timestamp even after a clean shutdown.
+      left && prior.remote === left && prior.local !== left || prior.interrupted && !legacyReview)) {
         risk.interrupted = true;
+        risk.guarded = true;
+      }
       if (!ancestor && left && right && /\.md$/i.test(path))
         risk.reason = "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u65E0\u6CD5\u533A\u5206\u65B0\u589E\u548C\u5220\u9664\uFF0C\u8BF7\u9009\u62E9\u7248\u672C";
       if (choice === "merge" && left && right && !risk.manualOnly && /\.md$/i.test(path)) {
@@ -13071,7 +13076,7 @@ async function synchronize(run) {
         if (a !== void 0 && b !== void 0 && (!original || base !== void 0)) {
           if (!ancestor && // A failed session guard can leave a fresh mtime from a partial
           // sync. A per-file legacy review alone does not imply that failure.
-          !run.interruptedSession && !risk.interrupted && !invalidTimes.has(path) && plan.fileTime && local.stamp && historyBudget > 0 && !hasMarkers(a) && !hasMarkers(b)) {
+          !run.interruptedSession && !risk.interrupted && run.pendingWrites?.get(path) !== left && !invalidTimes.has(path) && plan.fileTime && local.stamp && historyBudget > 0 && !hasMarkers(a) && !hasMarkers(b)) {
             const stamp2 = plan.stamps.get(path);
             const modified = Number(stamp2?.split(":")[0]);
             const plausible = (ms) => Number.isFinite(ms) && ms >= Date.UTC(1970, 0, 2) && ms <= Date.now();
@@ -13231,8 +13236,9 @@ async function synchronize(run) {
     }
     check();
     await verify();
+    const target = bytes && (timed.has(p) || run.uncertain?.has(p)) ? await blobId(bytes) : void 0;
     await recheck(p);
-    run.writing?.(p);
+    run.writing?.(p, target);
     try {
       await local.replace(p, old, bytes, verify);
     } finally {
@@ -14233,10 +14239,10 @@ var SyncUI = class {
       );
       pending.setText(s.pendingSummary);
       cancel.hidden = !s.busy;
-      label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.displayLabel);
+      label2.setText(s.showingProgress ? "\u540C\u6B65\u8FDB\u5EA6" : s.displayLabel);
       const count = s.state.conflicts.size;
       message.setText(
-        s.busy ? s.progress : s.lastError || (count ? count + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406" : s.last ? "\u4E0A\u6B21\u540C\u6B65 " + s.last : "")
+        s.showingProgress ? s.progress : s.lastError || (count ? count + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406" : s.last ? "\u4E0A\u6B21\u540C\u6B65 " + s.last : "")
       );
       this.updateManual(manual);
       paths.empty();
@@ -14259,13 +14265,13 @@ var SyncUI = class {
             paths,
             (r.mergeable ? "\u9009\u62E9\u7248\u672C\u6216\u5408\u5E76 \xB7 " : "\u9009\u62E9\u7248\u672C \xB7 ") + r.path,
             () => {
-              if (s.busy) return;
+              if (s.showingProgress) return;
               this.selectedRisk = r.path;
               m.close();
-              s.trigger("manual");
+              s.requestReview();
             }
           );
-          action2.disabled = s.busy;
+          action2.disabled = s.showingProgress;
         }
       }
       for (const [p, item] of s.state.conflicts) {
@@ -14517,6 +14523,8 @@ var SyncController = class {
     this.state = emptyState();
     this.policy = new Policy();
     this.busy = false;
+    this.pollingReview = false;
+    this.reviewRequested = false;
     this.status = "\u5F85\u540C\u6B65";
     this.last = "";
     this.log = [];
@@ -14566,11 +14574,20 @@ var SyncController = class {
       automatic: previous?.automatic ?? !!previous?.confirmed
     };
   }
+  get showingProgress() {
+    return this.busy && !(this.pollingReview && this.awaitingUser && this.risks.length);
+  }
+  requestReview() {
+    if (this.busy && this.pollingReview) this.reviewRequested = true;
+    else this.trigger("manual");
+  }
   get needsCount() {
     return !this.countVerified || this.changed.has("*");
   }
   get displayLabel() {
     const name = this.label === "\u5F85\u5BA1\u67E5" && this.risks.length ? "\u9700\u786E\u8BA4 " + this.risks.length + " \u9879" : this.label;
+    if (this.lastError && !this.busy && name === "\u5F85\u540C\u6B65")
+      return "\u540C\u6B65\u5931\u8D25 \xB7 " + this.lastError;
     if (!this.needsCount || this.busy) return name;
     const reason = name !== this.status && this.status !== "\u5DF2\u540C\u6B65" && this.status !== "\u5F85\u540C\u6B65" ? " \xB7 " + this.status : "";
     return (name === "\u5DF2\u540C\u6B65" ? "\u5F85\u540C\u6B65" : name) + reason + " \xB7 \u6570\u91CF\u5F85\u6838\u5B9E";
@@ -14662,7 +14679,7 @@ var SyncController = class {
     return !!import_obsidian13.Platform.isMobile;
   }
   get label() {
-    return this.busy ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.seenNetworkLoss || this.policy.offline && !this.policy.manual ? "\u79BB\u7EBF\u4F7F\u7528" : this.awaitingUser ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
+    return this.showingProgress ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.seenNetworkLoss || this.policy.offline && !this.policy.manual ? "\u79BB\u7EBF\u4F7F\u7528" : this.awaitingUser ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
   }
   get network() {
     const nav = window.navigator;
@@ -14961,6 +14978,7 @@ var SyncController = class {
     this.screen.stop();
     if (this.busy && this.watchedBinding)
       this.blockedBindings.add(this.watchedBinding);
+    this.pollingReview = this.reviewRequested = false;
     this.session++;
     this.echo = void 0;
     this.pendingEvent.clear();
@@ -15103,16 +15121,16 @@ var SyncController = class {
   }
   icon(el) {
     const name = this.label;
-    const icon = (this.awaitingUser || !!this.lastError) && !this.busy && name !== "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-alert" : this.busy ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" && !this.needsCount ? "cloud-check" : "cloud-upload";
+    const icon = (this.awaitingUser || !!this.lastError) && !this.showingProgress && name !== "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-alert" : this.showingProgress ? "refresh-cw" : name === "\u79BB\u7EBF\u4F7F\u7528" ? "cloud-off" : this.state.conflicts.size ? "cloud-alert" : name === "\u5DF2\u540C\u6B65" && !this.needsCount ? "cloud-check" : "cloud-upload";
     el.empty();
     (0, import_obsidian13.setIcon)(el, icon);
     const display = this.displayLabel;
     el.setAttribute("aria-label", display);
     el.title = [display, this.last, this.lastError].filter(Boolean).join(" \xB7 ");
-    el.toggleClass("is-syncing", this.busy);
+    el.toggleClass("is-syncing", this.showingProgress);
     el.toggleClass(
       "has-conflicts",
-      this.awaitingUser || !!this.state.conflicts.size
+      !this.showingProgress && (this.awaitingUser || !!this.state.conflicts.size)
     );
   }
   paint() {
@@ -15177,6 +15195,7 @@ var SyncController = class {
     this.echo = void 0;
     this.ui.cancelled = false;
     this.busy = true;
+    this.pollingReview = why !== "manual" && this.awaitingUser && !!this.risks.length;
     this.progress = "\u68C0\u67E5\u8FDC\u7AEF\u66F4\u65B0";
     this.paint();
     const previous = this.running;
@@ -15210,6 +15229,7 @@ var SyncController = class {
     };
     const before = state.conflicts.size;
     let recover;
+    const completedReview = this.countVerified && !this.changed.size && this.awaitingUser;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
     let audit;
@@ -15242,6 +15262,7 @@ var SyncController = class {
           ...this.risks.filter((r) => protection.waiting.has(r.path))
         ];
         this.pending(true);
+        if (why !== "manual") this.pollingReview = true;
         this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       };
       const resolved = /* @__PURE__ */ new Set();
@@ -15309,8 +15330,16 @@ var SyncController = class {
           migrated = uncertain.delete(risk.path) || migrated;
       for (const risk of this.risks)
         if (risk.recovery) uncertain.add(risk.path);
-      if (uncertain.delete("*"))
+      const armedScan = uncertain.delete("*");
+      if (armedScan) {
         for (const p of state.base.keys()) uncertain.add(p);
+        for (const row of this.risks) if (row.recovery) row.guarded = true;
+        if (this.risks.length)
+          this.app.saveLocalStorage(
+            "daily-folio-risks-" + c.binding,
+            this.risks
+          );
+      }
       const persistUncertain = () => writePaths(key, [...uncertain]);
       if (migrated) {
         state.head = void 0;
@@ -15360,13 +15389,29 @@ var SyncController = class {
         for (const p of uncertain) state.stamps.delete(p);
       }
       const ownWrites = /* @__PURE__ */ new Map();
+      const writeKey = "daily-folio-pending-writes-" + c.binding;
+      const pendingWrites = new Map(
+        this.app.loadLocalStorage(writeKey) ?? []
+      );
+      const saveWrites = () => {
+        const rows = [...pendingWrites];
+        this.app.saveLocalStorage(writeKey, rows.length ? rows : null);
+        if (JSON.stringify(this.app.loadLocalStorage(writeKey) ?? []) !== JSON.stringify(rows))
+          throw new Paused("\u65E0\u6CD5\u4FDD\u5B58\u843D\u76D8\u4FDD\u62A4\u8BB0\u5F55");
+      };
       const result = await synchronize({
+        completedReview,
+        pendingWrites,
         scanGuard,
-        interruptedSession: recovering,
+        interruptedSession: recovering || armedScan,
         previousRisks: new Map(this.risks.map((r) => [r.path, r])),
         background: why !== "manual",
         inherited: this.inherited,
-        writing: (path) => {
+        writing: (path, target) => {
+          if (path && target) {
+            pendingWrites.set(path, target);
+            saveWrites();
+          }
           this.writingPath = path;
         },
         uncertain,
@@ -15479,11 +15524,15 @@ var SyncController = class {
         check();
         this.blockedBindings.delete(c.binding);
       }
+      if (pendingWrites.size) {
+        for (const path of resolved) pendingWrites.delete(path);
+        saveWrites();
+      }
       this.waiting = protection.waiting;
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter(
-        (r) => !!r.original || this.waiting.get(r.path) === "\u7B49\u5F85\u786E\u8BA4"
+        (r) => !!r.original || r.recovery && this.waiting.has(r.path) || this.waiting.get(r.path) === "\u7B49\u5F85\u786E\u8BA4"
       );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
@@ -15530,14 +15579,14 @@ var SyncController = class {
       }
       this.status = this.waiting.size ? "\u5C1A\u672A\u540C\u6B65 \xB7 " + this.waiting.size + " \u9879 \xB7 " + [...new Set(this.waiting.values())].join("\u3001") : this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
-      if (result.changed || why === "manual")
+      const reviewKey = this.risks.map((r) => JSON.stringify([r.path, r.local, r.remote])).sort().join("|");
+      if (why === "manual" || result.changed && (!reviewKey || reviewKey !== this.notifiedReview || result.changed !== this.risks.length))
         this.record(
           "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + (this.risks.length ? " \u9879\uFF0C\u9700\u786E\u8BA4 " : " \u9879\uFF0C\u51B2\u7A81 ") + (this.risks.length || result.conflicts) + " \u9879"
         );
       this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
-      const reviewKey = this.risks.map((r) => JSON.stringify([r.path, r.local, r.remote])).sort().join("|");
       if (why !== "manual" && reviewKey && reviewKey !== this.notifiedReview)
         new import_obsidian13.Notice(
           "\u9700\u786E\u8BA4 " + this.risks.length + " \u9879\uFF0C\u8BF7\u70B9\u4E91\u56FE\u6807\u9009\u62E9\u7248\u672C\u6216\u5408\u5E76",
@@ -15612,7 +15661,12 @@ var SyncController = class {
           this.status = "\u672C\u673A\u5B58\u50A8\u5F02\u5E38\uFF0C\u5DF2\u6682\u505C\u3002\u91CD\u542F\u53EF\u80FD\u65E0\u6CD5\u8BC6\u522B\u64A4\u56DE\uFF0C\u8BF7\u5148\u79BB\u7EBF\u5907\u4EFD\u53CC\u65B9\u7248\u672C\u5E76\u6838\u5BF9\u5DEE\u5F02";
         }
         this.busy = false;
+        this.progress = "";
+        this.pollingReview = false;
+        const review = this.reviewRequested;
+        this.reviewRequested = false;
         this.paint();
+        if (review && this.risks.length) this.trigger("manual");
       }
     }
   }

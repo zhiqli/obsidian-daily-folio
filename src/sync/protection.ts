@@ -10,6 +10,8 @@ export type Risk = {
   mergeable?: boolean;
   recovery?: boolean;
   interrupted?: boolean;
+  // Distinguish actual protection failures from 0.8.13 hash drift.
+  guarded?: boolean;
   original?: { staged: string; version: string };
 };
 export type Protection = {
