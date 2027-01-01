@@ -818,7 +818,7 @@ export class SyncUI {
       for (const [p, reason] of s.waiting)
         if (!reviewPaths.has(p))
           paths.createEl("small", { text: p + " · " + reason });
-      for (const r of s.risks)
+      for (const r of s.risks) {
         paths.createEl("small", {
           text:
             r.path +
@@ -830,6 +830,11 @@ export class SyncUI {
               ? "。已阻止本地写删，请从本机备份导出核对，手动处理后重新同步。"
               : ""),
         });
+        if (r.original)
+          button(paths, "已核对并保留当前文件状态", () =>
+            s.acknowledgeOriginal(r),
+          );
+      }
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
         if (item.kind === "markers")

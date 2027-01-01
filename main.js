@@ -12022,6 +12022,30 @@ var DeviceStore = class {
       request.onerror = () => reject(request.error ?? Error("\u65E0\u6CD5\u8BFB\u53D6\u540C\u6B65\u4FDD\u62A4\u8BB0\u5F55"));
     });
   }
+  // Write ahead of rename. Each original has its own key, independent of
+  // baseline checkpoints and backup retention. Never unlink a moved inode:
+  // another process may keep its original descriptor open indefinitely.
+  async retain(staged, path, version) {
+    const key = "original:" + staged;
+    await this.put("state", key, [path, version, staged]);
+    const saved = await this.readJournal(key);
+    if (saved[0] !== path || saved[1] !== version || saved[2] !== staged)
+      throw Error("\u65E0\u6CD5\u8BB0\u5F55\u539F\u4EF6\u8DEF\u5F84\uFF0C\u5DF2\u505C\u6B62\u79FB\u52A8");
+  }
+  async originals() {
+    const db = await this.db;
+    const rows = await new Promise((resolve, reject) => {
+      const r = db.transaction("state").objectStore("state").getAll(IDBKeyRange.bound("original:", "original;"));
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error ?? Error("\u65E0\u6CD5\u8BFB\u53D6\u539F\u4EF6\u7D22\u5F15"));
+    });
+    return rows.map(([path, version, staged]) => {
+      if (!/^\.daily-folio-sync\/[a-f0-9-]{36}$/.test(staged))
+        throw Error("\u539F\u4EF6\u8DEF\u5F84\u65E0\u6548");
+      validPath(path);
+      return { staged, path, version };
+    });
+  }
   async writeGuard(paths) {
     await this.put("state", "scan-guard", paths);
     const stored = await this.loadGuard();
@@ -12195,6 +12219,8 @@ function localVault(app, store, check, safe, guard, atomic) {
         const staged = dir + "/" + crypto.randomUUID();
         await safe(staged);
         if (!await adapter.exists(dir)) await adapter.mkdir(dir);
+        if (await adapter.exists(staged)) throw Error("\u539F\u4EF6\u8DEF\u5F84\u5DF2\u5360\u7528");
+        await store.retain(staged, path, expected);
         await verify?.();
         const current = await read(path);
         if (!current || await blobId(current) !== expected)
@@ -12222,14 +12248,9 @@ function localVault(app, store, check, safe, guard, atomic) {
           else await store.backup(path, moved, "\u79FB\u52A8\u671F\u95F4\u53D8\u5316");
           throw error;
         }
-        if (typeof adapter.remove === "function") {
-          const last = new Uint8Array(await adapter.readBinary(staged));
-          if (await blobId(last) !== expected) {
-            await store.backup(path, last, "\u79FB\u52A8\u540E\u53D8\u5316");
-            throw new Paused("\u79FB\u52A8\u540E\u6587\u4EF6\u6709\u53D8\u5316\uFF0C\u8BF7\u6838\u5BF9\u5907\u4EFD \xB7 " + path);
-          }
-          await adapter.remove(staged);
-        }
+        const last = new Uint8Array(await adapter.readBinary(staged));
+        if (await blobId(last) !== expected)
+          throw new Paused("\u79FB\u52A8\u540E\u539F\u4EF6\u6709\u53D8\u5316 \xB7 " + path);
         return;
       }
       if (!next) throw new Paused("\u6587\u4EF6\u5DF2\u79FB\u52A8");
@@ -14134,10 +14155,17 @@ var SyncUI = class {
       for (const [p, reason] of s.waiting)
         if (!reviewPaths.has(p))
           paths.createEl("small", { text: p + " \xB7 " + reason });
-      for (const r of s.risks)
+      for (const r of s.risks) {
         paths.createEl("small", {
           text: r.path + " \xB7 " + r.reason + (s.waiting.has(r.path) ? " \xB7 " + s.waiting.get(r.path) : "") + " \xB7 \u5F85\u5BA1\u67E5" + (r.manualOnly ? "\u3002\u5DF2\u963B\u6B62\u672C\u5730\u5199\u5220\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9\uFF0C\u624B\u52A8\u5904\u7406\u540E\u91CD\u65B0\u540C\u6B65\u3002" : "")
         });
+        if (r.original)
+          button2(
+            paths,
+            "\u5DF2\u6838\u5BF9\u5E76\u4FDD\u7559\u5F53\u524D\u6587\u4EF6\u72B6\u6001",
+            () => s.acknowledgeOriginal(r)
+          );
+      }
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
         if (item.kind === "markers")
@@ -15051,6 +15079,14 @@ var SyncController = class {
       if (this.session === id) await this.run(id, why, once);
     })();
   }
+  async acknowledgeOriginal(risk) {
+    const store = this.store;
+    if (this.busy || !store || !risk.original || !this.risks.includes(risk))
+      throw Error("\u8BF7\u5237\u65B0\u540C\u6B65\u72B6\u6001");
+    const { staged, version } = risk.original;
+    await store.retain(staged, risk.path, version);
+    if (store === this.store) this.trigger("manual");
+  }
   async run(id, why, once) {
     const { c, state, policy, approval } = this;
     this.approval = void 0;
@@ -15070,6 +15106,7 @@ var SyncController = class {
     let recover;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
+    let audit;
     const dirty = this.changed;
     this.changed = /* @__PURE__ */ new Set();
     if (why === "manual" || dirty.has("*")) state.stamps.clear();
@@ -15104,6 +15141,37 @@ var SyncController = class {
       const resolved = /* @__PURE__ */ new Set();
       const settled = /* @__PURE__ */ new Set();
       const { remote, safe } = await this.connection(c, check);
+      audit = async () => {
+        const found = [];
+        for (const { staged, path, version } of await store.originals()) {
+          check();
+          await safe(staged);
+          const adapter = this.app.vault.adapter;
+          if (!await adapter.exists(staged)) continue;
+          const bytes = new Uint8Array(await adapter.readBinary(staged));
+          const current = await blobId(bytes);
+          if (current === version) continue;
+          await store.backup(path, bytes, "\u539F\u4EF6\u665A\u5199 \xB7 " + staged);
+          found.push({
+            path,
+            local: current,
+            remote: null,
+            original: { staged, version: current },
+            reason: "\u539F\u4EF6\u6709\u65B0\u5199\u5165\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9 \xB7 " + staged
+          });
+        }
+        check();
+        this.risks = [...this.risks.filter((r) => !r.original), ...found];
+        if (found.length) {
+          this.pending(true);
+          for (const r of found) protection.waiting.set(r.path, "\u539F\u4EF6\u6709\u65B0\u5199\u5165");
+          this.app.saveLocalStorage(
+            "daily-folio-risks-" + c.binding,
+            this.risks
+          );
+        }
+      };
+      await audit();
       const local = localVault(
         this.app,
         store,
@@ -15305,7 +15373,7 @@ var SyncController = class {
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter(
-        (r) => this.waiting.get(r.path) === "\u7B49\u5F85\u786E\u8BA4"
+        (r) => !!r.original || this.waiting.get(r.path) === "\u7B49\u5F85\u786E\u8BA4"
       );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
@@ -15387,6 +15455,26 @@ var SyncController = class {
         reason
       );
     } finally {
+      if (audit && id === this.session && !ui.cancelled) {
+        try {
+          await audit();
+          if (id === this.session) {
+            for (const r of this.risks)
+              if (r.original) {
+                this.changed.add(r.path);
+                this.waiting.set(r.path, "\u539F\u4EF6\u6709\u65B0\u5199\u5165");
+                this.status = "\u539F\u4EF6\u6709\u65B0\u5199\u5165\uFF0C\u8BF7\u6838\u5BF9\u5907\u4EFD";
+                this.echo = void 0;
+              }
+          }
+        } catch (error) {
+          if (id === this.session) {
+            this.countVerified = false;
+            this.echo = void 0;
+            this.warn(error instanceof Error ? error.message : "\u65E0\u6CD5\u6838\u5BF9\u539F\u4EF6");
+          }
+        }
+      }
       this.screen.stop();
       if (id === this.session) {
         if (!this.countVerified) this.echo = void 0;

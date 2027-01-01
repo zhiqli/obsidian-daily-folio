@@ -2738,7 +2738,14 @@ for (const automatic of [true, false])
         "e.jpg": "new",
         "f.jpg": "added",
       };
-      assert.deepEqual(Object.fromEntries(h.disk), expected);
+      const live = new Map(h.disk);
+      const retained = await h.sync.store.originals();
+      assert.equal(retained.length, 2);
+      for (const { staged } of retained) {
+        assert.equal(live.get(staged), "old");
+        live.delete(staged);
+      }
+      assert.deepEqual(Object.fromEntries(live), expected);
       assert.deepEqual(Object.fromEntries(h.cloud), expected);
       assert.equal((await h.sync.store.listBackups()).length, 6);
       await manual(h);
@@ -2791,7 +2798,9 @@ test("0.8.12 one dialog handles overlapping text and delete/edit while unrelated
   await h.click("确认执行所选覆盖与删除");
   assertIdle(h);
   assert.equal(h.disk.get("a.md"), "local\nremote");
-  assert.deepEqual(h.disk, h.cloud);
+  const live = new Map(h.disk);
+  for (const { staged } of await h.sync.store.originals()) live.delete(staged);
+  assert.deepEqual(live, h.cloud);
   assert(!h.disk.has("b.md"));
 });
 
@@ -2817,4 +2826,136 @@ test("verified identical restart disarms an interrupted session on the automatic
   await s.running;
   assertIdle(h);
   assert.equal(h.cloud.get("a.md"), "changed");
+});
+
+for (const mobile of [false, true])
+  for (const binary of [false, true])
+    test(
+      "retained original survives cross-process late fsync mobile=" +
+        mobile +
+        " binary=" +
+        binary,
+      async (t) => {
+        const p = binary ? "a.png" : "a.md",
+          draft = "并发新稿🌙";
+        const h = await boot({
+          mobile,
+          automatic: true,
+          diskFiles: { [p]: "旧" },
+          remoteFiles: binary ? { [p]: "远端" } : {},
+        });
+        const root =
+          fs.mkdtempSync(
+            require("node:path").join(
+              require("node:os").tmpdir(),
+              "folio-retained-",
+            ),
+          ) + "/";
+        const v = h.pl.app.vault;
+        fs.writeFileSync(root + p, "旧");
+        fs.utimesSync(root + p, 1000, 1000);
+        const fd = fs.openSync(root + p, "r+");
+        t.after(() => {
+          fs.closeSync(fd);
+          h.sync.unload();
+          h.cleanup();
+          fs.rmSync(root, { recursive: true, force: true });
+        });
+        function child(text) {
+          require("node:child_process").execFileSync(
+            process.execPath,
+            [
+              "-e",
+              `const f=require("node:fs");f.ftruncateSync(3,0);f.writeSync(3,process.argv[1],0,"utf8");f.fsyncSync(3)`,
+              text,
+            ],
+            { stdio: ["ignore", "pipe", "pipe", fd] },
+          );
+        }
+        let reads = 0,
+          removed = false;
+        v.getFileByPath = (x) => (fs.existsSync(root + x) ? { path: x } : null);
+        v.createBinary = async (x, b) =>
+          fs.writeFileSync(root + x, Buffer.from(b), { flag: "wx" });
+        Object.assign(v.adapter, {
+          exists: async (x) => fs.existsSync(root + x),
+          mkdir: async (x) => fs.mkdirSync(root + x),
+          stat: async (x) => {
+            const st = fs.statSync(root + x, { throwIfNoEntry: false });
+            return st
+              ? {
+                  type: st.isDirectory() ? "folder" : "file",
+                  mtime: st.mtimeMs,
+                  size: st.size,
+                }
+              : null;
+          },
+          list: async () => ({
+            files: fs.existsSync(root + p) ? [p] : [],
+            folders: [],
+          }),
+          rename: async (x, y) => fs.renameSync(root + x, root + y),
+          readBinary: async (x) => {
+            const bytes = Uint8Array.from(fs.readFileSync(root + x)).buffer;
+            // The second staged snapshot has already been taken. Write through
+            // the original open descriptor before the former unlink call.
+            if (x.startsWith(".daily-folio-sync/") && ++reads === 2)
+              child(draft);
+            return bytes;
+          },
+          remove: async () => {
+            removed = true;
+            throw Error("must never unlink retained original");
+          },
+        });
+        await manual(h);
+        assert(!removed);
+        const [record] = await h.sync.store.originals();
+        assert(record, h.sync.displayLabel + " " + h.sync.lastError);
+        assert.equal(record.path, p);
+        assert.equal(
+          fs.statSync(root + record.staged).ino,
+          fs.fstatSync(fd).ino,
+        );
+        assert.equal(fs.readFileSync(root + record.staged, "utf8"), draft);
+        assert.equal(h.sync.label, "待审查");
+        assert.deepEqual(h.kv.get("daily-folio-queue-" + h.binding), [p]);
+        assert.equal(h.sync.risks[0].original.staged, record.staged);
+        const rows = await h.sync.store.listBackups();
+        const copies = await Promise.all(
+          rows.map(async (row) =>
+            h.decode(await h.sync.store.restore(row.key)),
+          ),
+        );
+        assert(copies.includes(draft) && copies.includes("旧"));
+        if (binary) assert.equal(fs.readFileSync(root + p, "utf8"), "远端");
+        else assert(!fs.existsSync(root + p));
+        const s = await restartQueue(h);
+        assert.equal(s.label, "待审查");
+        assert.equal(s.risks[0].original.staged, record.staged);
+        await s.acknowledgeOriginal(s.risks[0]);
+        await s.running;
+        assertIdle(h);
+        child("再次晚写");
+        await restartQueue(h);
+        assert.equal(h.sync.label, "待审查");
+        assert.equal(fs.readFileSync(root + record.staged, "utf8"), "再次晚写");
+        assert.equal(
+          h.sync.risks[0].original.version,
+          await h.blobId(h.encode("再次晚写")),
+        );
+      },
+    );
+test("original index failure stops before move", async (t) => {
+  const h = await boot();
+  t.after(h.cleanup);
+  staging(h);
+  h.cloud.clear();
+  h.sync.store.retain = async () => {
+    throw Error("index unavailable");
+  };
+  await manual(h);
+  assert.equal(h.disk.get("a.md"), "old");
+  assert.notEqual(h.sync.label, "已同步");
+  await baseline(h, "old");
 });

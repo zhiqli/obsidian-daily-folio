@@ -831,6 +831,16 @@ export class SyncController {
       if (this.session === id) await this.run(id, why, once);
     })();
   }
+  async acknowledgeOriginal(risk: Risk) {
+    const store = this.store;
+    if (this.busy || !store || !risk.original || !this.risks.includes(risk))
+      throw Error("请刷新同步状态");
+    // Acknowledge only the exact exported revision. A subsequent write to
+    // the same descriptor is independently detected at the next audit.
+    const { staged, version } = risk.original;
+    await store.retain(staged, risk.path, version);
+    if (store === this.store) this.trigger("manual");
+  }
   private async run(id: number, why: Trigger, once: boolean) {
     const { c, state, policy, approval } = this;
     this.approval = undefined;
@@ -857,6 +867,7 @@ export class SyncController {
     let recover: (() => void) | undefined;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
+    let audit: (() => Promise<void>) | undefined;
     const dirty = this.changed;
     this.changed = new Set();
     if (why === "manual" || dirty.has("*")) state.stamps.clear();
@@ -891,6 +902,38 @@ export class SyncController {
       const resolved = new Set<string>();
       const settled = new Set<string>();
       const { remote, safe } = await this.connection(c, check);
+      audit = async () => {
+        const found: Risk[] = [];
+        for (const { staged, path, version } of await store.originals()) {
+          check();
+          await safe(staged);
+          const adapter = this.app.vault.adapter;
+          // A failed rename may leave only a write-ahead record.
+          if (!(await adapter.exists(staged))) continue;
+          const bytes = new Uint8Array(await adapter.readBinary(staged));
+          const current = await blobId(bytes);
+          if (current === version) continue;
+          await store.backup(path, bytes, "原件晚写 · " + staged);
+          found.push({
+            path,
+            local: current,
+            remote: null,
+            original: { staged, version: current },
+            reason: "原件有新写入，请从本机备份导出核对 · " + staged,
+          });
+        }
+        check();
+        this.risks = [...this.risks.filter((r) => !r.original), ...found];
+        if (found.length) {
+          this.pending(true);
+          for (const r of found) protection.waiting.set(r.path, "原件有新写入");
+          this.app.saveLocalStorage(
+            "daily-folio-risks-" + c.binding,
+            this.risks,
+          );
+        }
+      };
+      await audit();
       const local = localVault(
         this.app,
         store,
@@ -1131,7 +1174,7 @@ export class SyncController {
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter(
-        (r) => this.waiting.get(r.path) === "等待确认",
+        (r) => !!r.original || this.waiting.get(r.path) === "等待确认",
       );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
@@ -1258,6 +1301,25 @@ export class SyncController {
         reason,
       );
     } finally {
+      if (audit && id === this.session && !ui.cancelled) {
+        try {
+          await audit();
+          if (id === this.session)
+            for (const r of this.risks)
+              if (r.original) {
+                this.changed.add(r.path);
+                this.waiting.set(r.path, "原件有新写入");
+                this.status = "原件有新写入，请核对备份";
+                this.echo = undefined;
+              }
+        } catch (error) {
+          if (id === this.session) {
+            this.countVerified = false;
+            this.echo = undefined;
+            this.warn(error instanceof Error ? error.message : "无法核对原件");
+          }
+        }
+      }
       this.screen.stop();
 
       if (id === this.session) {

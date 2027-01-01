@@ -79,6 +79,33 @@ export class DeviceStore {
         reject(request.error ?? Error("无法读取同步保护记录"));
     });
   }
+  // Write ahead of rename. Each original has its own key, independent of
+  // baseline checkpoints and backup retention. Never unlink a moved inode:
+  // another process may keep its original descriptor open indefinitely.
+  async retain(staged: string, path: string, version: string) {
+    const key = "original:" + staged;
+    await this.put("state", key, [path, version, staged]);
+    const saved = await this.readJournal(key);
+    if (saved[0] !== path || saved[1] !== version || saved[2] !== staged)
+      throw Error("无法记录原件路径，已停止移动");
+  }
+  async originals() {
+    const db = await this.db;
+    const rows = await new Promise<string[][]>((resolve, reject) => {
+      const r = db
+        .transaction("state")
+        .objectStore("state")
+        .getAll(IDBKeyRange.bound("original:", "original;"));
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error ?? Error("无法读取原件索引"));
+    });
+    return rows.map(([path, version, staged]) => {
+      if (!/^\.daily-folio-sync\/[a-f0-9-]{36}$/.test(staged))
+        throw Error("原件路径无效");
+      validPath(path);
+      return { staged, path, version };
+    });
+  }
   async writeGuard(paths: string[]) {
     await this.put("state", "scan-guard", paths);
     const stored = await this.loadGuard();
@@ -301,6 +328,8 @@ export function localVault(
         const staged = dir + "/" + crypto.randomUUID();
         await safe(staged);
         if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
+        if (await adapter.exists(staged)) throw Error("原件路径已占用");
+        await store.retain(staged, path, expected!);
         await verify?.();
         const current = await read(path);
         if (!current || (await blobId(current)) !== expected)
@@ -328,15 +357,11 @@ export function localVault(
           else await store.backup(path, moved, "移动期间变化");
           throw error;
         }
-        // The verified DeviceStore backup remains available after cleanup.
-        if (typeof adapter.remove === "function") {
-          const last = new Uint8Array(await adapter.readBinary(staged));
-          if ((await blobId(last)) !== expected) {
-            await store.backup(path, last, "移动后变化");
-            throw new Paused("移动后文件有变化，请核对备份 · " + path);
-          }
-          await adapter.remove(staged);
-        }
+        // This check catches writes during replacement. The controller also
+        // audits retained originals after checkpointing and on subsequent runs.
+        const last = new Uint8Array(await adapter.readBinary(staged));
+        if ((await blobId(last)) !== expected)
+          throw new Paused("移动后原件有变化 · " + path);
         return;
       }
       if (!next) throw new Paused("文件已移动");

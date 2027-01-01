@@ -9,6 +9,7 @@ export type Risk = {
   manualOnly?: boolean;
   mergeable?: boolean;
   recovery?: boolean;
+  original?: { staged: string; version: string };
 };
 export type Protection = {
   open: (path: string) => boolean;
