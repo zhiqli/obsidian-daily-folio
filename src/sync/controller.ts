@@ -55,7 +55,8 @@ export class SyncController {
   private cleanup: (() => void)[] = [];
   private timer?: number;
   private changed = new Set<string>();
-  private lastError = "";
+  private notifiedReview = "";
+  lastError = "";
   private store?: DeviceStore;
   edits: Edits;
   failedDrafts = new Map<
@@ -73,7 +74,10 @@ export class SyncController {
     return !this.countVerified || this.changed.has("*");
   }
   get displayLabel() {
-    const name = this.label;
+    const name =
+      this.label === "待审查" && this.risks.length
+        ? "需确认 " + this.risks.length + " 项"
+        : this.label;
     if (!this.needsCount || this.busy) return name;
     const reason =
       name !== this.status &&
@@ -333,6 +337,7 @@ export class SyncController {
     this.policy = new Policy();
     this.state = emptyState();
     this.counts = "";
+    this.notifiedReview = "";
     this.lastError = "";
     this.failuresShown.clear();
     this.status = "待同步";
@@ -974,6 +979,8 @@ export class SyncController {
           !risk.recovery
         )
           migrated = uncertain.delete(risk.path) || migrated;
+      for (const risk of this.risks)
+        if (risk.recovery) uncertain.add(risk.path);
       // A crash between scan start and the exact journal commit leaves '*'.
       // Only previously tracked paths have a possibly misleading ancestor.
       if (uncertain.delete("*"))
@@ -1260,13 +1267,23 @@ export class SyncController {
             result.changed +
             " 项，上传 " +
             result.uploaded +
-            " 项，冲突 " +
-            result.conflicts +
+            (this.risks.length ? " 项，需确认 " : " 项，冲突 ") +
+            (this.risks.length || result.conflicts) +
             " 项",
         );
       this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
+      const reviewKey = this.risks
+        .map((r) => JSON.stringify([r.path, r.local, r.remote]))
+        .sort()
+        .join("|");
+      if (why !== "manual" && reviewKey && reviewKey !== this.notifiedReview)
+        new Notice(
+          "需确认 " + this.risks.length + " 项，请点云图标选择版本或合并",
+          7000,
+        );
+      this.notifiedReview = reviewKey;
       if (state.conflicts.size > before)
         new Notice(state.conflicts.size + " 个文件需要处理，请查看同步状态");
     } catch (failure) {

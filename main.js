@@ -12716,6 +12716,17 @@ function splitConflict(text) {
     }
   };
 }
+function extension(local, remote, base) {
+  const normalize2 = (s) => s.replaceAll("\r\n", "\n").replace(/\n$/, "");
+  const a = normalize2(local), b = normalize2(remote);
+  const contains = (long2, short2) => !!short2.trim() && ("\n" + long2 + "\n").includes("\n" + short2 + "\n");
+  if ([a, b].some((s) => s.includes("\0") || s.includes("\r") || hasMarkers(s)))
+    return;
+  const [long, short] = a.length > b.length ? [a, b] : [b, a];
+  if (!contains(long, short) || long.trim() === short.trim()) return;
+  if (base !== void 0 && !contains(short, normalize2(base))) return;
+  return long === a ? "local" : "remote";
+}
 
 // src/sync/run.ts
 init_model();
@@ -12944,6 +12955,7 @@ async function synchronize(run) {
   const protection = run.protection;
   const waiting = protection?.waiting ?? /* @__PURE__ */ new Map();
   const decisions = /* @__PURE__ */ new Map();
+  const extensions = /* @__PURE__ */ new Map();
   const merges = /* @__PURE__ */ new Map();
   const download = async (id, p) => {
     check();
@@ -13007,19 +13019,43 @@ async function synchronize(run) {
     for (const risk of candidates2) {
       const { path, local: left, remote: right } = risk;
       const ancestor = bases.get(path);
-      if (choice === "merge" && left && right && !risk.manualOnly && !risk.recovery && /\.md$/i.test(path) && (ancestor || run.daily(path))) {
+      if (choice === "merge" && left && right && !risk.manualOnly && /\.md$/i.test(path)) {
         const bytes = await at(path, left);
         if (!bytes) throw new Paused("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316");
-        const result = mergeText(
-          ancestor ? decode(await download(ancestor, path)) : void 0,
-          decode(bytes),
-          decode(await download(right, path)),
-          run.branch,
-          run.daily(path)
-        );
-        merges.set(path, result);
-        if (!result.conflict) continue;
-        risk.mergeable = !!splitConflict(result.text);
+        const incoming = await download(right, path);
+        const original = ancestor === left ? bytes : ancestor === right ? incoming : ancestor ? await download(ancestor, path) : void 0;
+        const text = (data) => {
+          try {
+            return data.includes(0) ? void 0 : decode(data);
+          } catch {
+            return void 0;
+          }
+        };
+        const a = text(bytes), b = text(incoming), base = original && text(original);
+        if (a !== void 0 && b !== void 0 && (!original || base !== void 0)) {
+          if (risk.recovery || !ancestor || run.inherited?.has(path)) {
+            const side = extension(a, b, base);
+            if (side) {
+              extensions.set(path, side);
+              continue;
+            }
+          }
+          const result = mergeText(
+            risk.recovery ? void 0 : base,
+            a,
+            b,
+            run.branch,
+            !risk.recovery && run.daily(path)
+          );
+          if (!result.conflict && !risk.recovery && (ancestor || run.daily(path))) {
+            merges.set(path, result);
+            continue;
+          }
+          if (result.conflict && splitConflict(result.text)) {
+            merges.set(path, result);
+            risk.mergeable = true;
+          }
+        }
       }
       risks.push(risk);
     }
@@ -13236,13 +13272,13 @@ async function synchronize(run) {
           continue;
         }
       }
-      const direction = decisions.get(p) ?? choice;
+      const direction = decisions.get(p) ?? extensions.get(p) ?? choice;
       if (direction === "remote" || direction === "merge" && l === base) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);
         continue;
       }
-      if (direction === "local" || r === base) {
+      if (direction === "local" || direction === "merge" && r === base) {
         if ((direction === "local" || protection && (!l || run.inherited?.has(p))) && r && !decisions.has(p))
           await local.backup(p, await readRemote(r), "\u8FDC\u7AEF");
         outgoing.set(p, l);
@@ -14147,7 +14183,7 @@ var SyncUI = class {
       label2.setText(s.busy ? "\u540C\u6B65\u8FDB\u5EA6" : s.displayLabel);
       const count = s.state.conflicts.size;
       message.setText(
-        s.busy ? s.progress : count ? count + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406" : s.last ? "\u4E0A\u6B21\u540C\u6B65 " + s.last : ""
+        s.busy ? s.progress : s.lastError || (count ? count + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406" : s.last ? "\u4E0A\u6B21\u540C\u6B65 " + s.last : "")
       );
       this.updateManual(manual);
       paths.empty();
@@ -14165,6 +14201,19 @@ var SyncUI = class {
             "\u5DF2\u6838\u5BF9\u5E76\u4FDD\u7559\u5F53\u524D\u6587\u4EF6\u72B6\u6001",
             () => s.acknowledgeOriginal(r)
           );
+        else {
+          const action2 = button2(
+            paths,
+            (r.mergeable ? "\u9009\u62E9\u7248\u672C\u6216\u5408\u5E76 \xB7 " : "\u9009\u62E9\u7248\u672C \xB7 ") + r.path,
+            () => {
+              if (s.busy) return;
+              this.selectedRisk = r.path;
+              m.close();
+              s.trigger("manual");
+            }
+          );
+          action2.disabled = s.busy;
+        }
       }
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -14301,6 +14350,8 @@ var SyncUI = class {
         });
       options.set(r.path, select);
     }
+    if (this.selectedRisk) options.get(this.selectedRisk)?.focus();
+    this.selectedRisk = void 0;
     const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
     return new Promise(
       (resolve, reject) => {
@@ -14423,6 +14474,7 @@ var SyncController = class {
     this.stopped = false;
     this.cleanup = [];
     this.changed = /* @__PURE__ */ new Set();
+    this.notifiedReview = "";
     this.lastError = "";
     this.failedDrafts = /* @__PURE__ */ new Map();
     this.waiting = /* @__PURE__ */ new Map();
@@ -14465,7 +14517,7 @@ var SyncController = class {
     return !this.countVerified || this.changed.has("*");
   }
   get displayLabel() {
-    const name = this.label;
+    const name = this.label === "\u5F85\u5BA1\u67E5" && this.risks.length ? "\u9700\u786E\u8BA4 " + this.risks.length + " \u9879" : this.label;
     if (!this.needsCount || this.busy) return name;
     const reason = name !== this.status && this.status !== "\u5DF2\u540C\u6B65" && this.status !== "\u5F85\u540C\u6B65" ? " \xB7 " + this.status : "";
     return (name === "\u5DF2\u540C\u6B65" ? "\u5F85\u540C\u6B65" : name) + reason + " \xB7 \u6570\u91CF\u5F85\u6838\u5B9E";
@@ -14654,6 +14706,7 @@ var SyncController = class {
     this.policy = new Policy();
     this.state = emptyState();
     this.counts = "";
+    this.notifiedReview = "";
     this.lastError = "";
     this.failuresShown.clear();
     this.status = "\u5F85\u540C\u6B65";
@@ -15201,6 +15254,8 @@ var SyncController = class {
       for (const risk of this.risks)
         if (!risk.mergeable && (risk.manualOnly || risk.reason?.startsWith("\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E")) && !risk.recovery)
           migrated = uncertain.delete(risk.path) || migrated;
+      for (const risk of this.risks)
+        if (risk.recovery) uncertain.add(risk.path);
       if (uncertain.delete("*"))
         for (const p of state.base.keys()) uncertain.add(p);
       const persistUncertain = () => writePaths(key, [...uncertain]);
@@ -15422,11 +15477,18 @@ var SyncController = class {
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
       if (result.changed || why === "manual")
         this.record(
-          "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + " \u9879\uFF0C\u51B2\u7A81 " + result.conflicts + " \u9879"
+          "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + (this.risks.length ? " \u9879\uFF0C\u9700\u786E\u8BA4 " : " \u9879\uFF0C\u51B2\u7A81 ") + (this.risks.length || result.conflicts) + " \u9879"
         );
       this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
+      const reviewKey = this.risks.map((r) => JSON.stringify([r.path, r.local, r.remote])).sort().join("|");
+      if (why !== "manual" && reviewKey && reviewKey !== this.notifiedReview)
+        new import_obsidian13.Notice(
+          "\u9700\u786E\u8BA4 " + this.risks.length + " \u9879\uFF0C\u8BF7\u70B9\u4E91\u56FE\u6807\u9009\u62E9\u7248\u672C\u6216\u5408\u5E76",
+          7e3
+        );
+      this.notifiedReview = reviewKey;
       if (state.conflicts.size > before)
         new import_obsidian13.Notice(state.conflicts.size + " \u4E2A\u6587\u4EF6\u9700\u8981\u5904\u7406\uFF0C\u8BF7\u67E5\u770B\u540C\u6B65\u72B6\u6001");
     } catch (failure) {

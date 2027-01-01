@@ -57,6 +57,7 @@ function link(el: HTMLElement, title: string, href: string) {
 }
 export class SyncUI {
   private dialog?: Modal;
+  private selectedRisk?: string;
   private draw?: () => void;
   private setting?: HTMLElement;
   private manual?: HTMLButtonElement;
@@ -806,11 +807,12 @@ export class SyncUI {
       message.setText(
         s.busy
           ? s.progress
-          : count
-            ? count + " 个文件需要处理"
-            : s.last
-              ? "上次同步 " + s.last
-              : "",
+          : s.lastError ||
+              (count
+                ? count + " 个文件需要处理"
+                : s.last
+                  ? "上次同步 " + s.last
+                  : ""),
       );
       this.updateManual(manual);
       paths.empty();
@@ -834,6 +836,19 @@ export class SyncUI {
           button(paths, "已核对并保留当前文件状态", () =>
             s.acknowledgeOriginal(r),
           );
+        else {
+          const action = button(
+            paths,
+            (r.mergeable ? "选择版本或合并 · " : "选择版本 · ") + r.path,
+            () => {
+              if (s.busy) return;
+              this.selectedRisk = r.path;
+              m.close();
+              s.trigger("manual");
+            },
+          );
+          action.disabled = s.busy;
+        }
       }
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -979,6 +994,8 @@ export class SyncUI {
         });
       options.set(r.path, select);
     }
+    if (this.selectedRisk) options.get(this.selectedRisk)?.focus();
+    this.selectedRisk = undefined;
     const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
     return new Promise<Map<string, "local" | "remote" | "both">>(
       (resolve, reject) => {

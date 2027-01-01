@@ -1,5 +1,5 @@
 import { riskPaths, type Protection } from "./protection";
-import { mergeText, hasMarkers, splitConflict } from "./merge";
+import { extension, mergeText, hasMarkers, splitConflict } from "./merge";
 import {
   blobId,
   decode,
@@ -335,6 +335,7 @@ export async function synchronize(run: Run) {
   const protection = run.protection;
   const waiting = protection?.waiting ?? new Map<string, string>();
   const decisions = new Map<string, "local" | "remote" | "both">();
+  const extensions = new Map<string, "local" | "remote">();
   const merges = new Map<string, ReturnType<typeof mergeText>>();
   const download = async (id: string, p: string) => {
     check();
@@ -414,22 +415,61 @@ export async function synchronize(run: Run) {
         left &&
         right &&
         !risk.manualOnly &&
-        !risk.recovery &&
-        /\.md$/i.test(path) &&
-        (ancestor || run.daily(path))
+        /\.md$/i.test(path)
       ) {
         const bytes = await at(path, left);
         if (!bytes) throw new Paused("本地文件已变化");
-        const result = mergeText(
-          ancestor ? decode(await download(ancestor, path)) : undefined,
-          decode(bytes),
-          decode(await download(right, path)),
-          run.branch,
-          run.daily(path),
-        );
-        merges.set(path, result);
-        if (!result.conflict) continue;
-        risk.mergeable = !!splitConflict(result.text);
+        const incoming = await download(right, path);
+        const original =
+          ancestor === left
+            ? bytes
+            : ancestor === right
+              ? incoming
+              : ancestor
+                ? await download(ancestor, path)
+                : undefined;
+        const text = (data: Bytes) => {
+          try {
+            return data.includes(0) ? undefined : decode(data);
+          } catch {
+            return undefined;
+          }
+        };
+        const a = text(bytes),
+          b = text(incoming),
+          base = original && text(original);
+        if (
+          a !== undefined &&
+          b !== undefined &&
+          (!original || base !== undefined)
+        ) {
+          if (risk.recovery || !ancestor || run.inherited?.has(path)) {
+            const side = extension(a, b, base);
+            if (side) {
+              extensions.set(path, side);
+              continue;
+            }
+          }
+          const result = mergeText(
+            risk.recovery ? undefined : base,
+            a,
+            b,
+            run.branch,
+            !risk.recovery && run.daily(path),
+          );
+          if (
+            !result.conflict &&
+            !risk.recovery &&
+            (ancestor || run.daily(path))
+          ) {
+            merges.set(path, result);
+            continue;
+          }
+          if (result.conflict && splitConflict(result.text)) {
+            merges.set(path, result);
+            risk.mergeable = true;
+          }
+        }
       }
       risks.push(risk);
     }
@@ -681,13 +721,13 @@ export async function synchronize(run: Run) {
           continue;
         }
       }
-      const direction = decisions.get(p) ?? choice;
+      const direction = decisions.get(p) ?? extensions.get(p) ?? choice;
       if (direction === "remote" || (direction === "merge" && l === base)) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);
         continue;
       }
-      if (direction === "local" || r === base) {
+      if (direction === "local" || (direction === "merge" && r === base)) {
         if (
           (direction === "local" ||
             (protection && (!l || run.inherited?.has(p)))) &&
