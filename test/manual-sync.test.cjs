@@ -1519,6 +1519,9 @@ for (const type of ["markdown", "daily-folio"]) {
       work = root + "/work";
     git(root, "init", "-b", "main", peer);
     git(peer, "config", "receive.denyCurrentBranch", "updateInstead");
+    git(peer, "config", "user.name", "Test");
+    git(peer, "config", "user.email", "test@example.invalid");
+    git(peer, "config", "commit.gpgsign", "false");
     for (const value of ["A", "B"]) {
       fs.writeFileSync(peer + "/a.md", value);
       git(peer, "add", "a.md");
@@ -1534,7 +1537,12 @@ for (const type of ["markdown", "daily-folio"]) {
         "-m",
         value,
       );
-      if (value === "A") git(root, "clone", "--no-local", peer, work);
+      if (value === "A") {
+        git(root, "clone", "--no-local", peer, work);
+        git(work, "config", "user.name", "Test");
+        git(work, "config", "user.email", "test@example.invalid");
+        git(work, "config", "commit.gpgsign", "false");
+      }
     }
     const client = h.createGit({ isDesktop: true }),
       repo = client.repository(work, await client.identity(work));
