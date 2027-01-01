@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import { Edits, cooldown, riskPaths, type Risk } from "../src/sync/protection";
+import { Edits, cooldown, riskPaths } from "../src/sync/protection";
 import { DeviceStore, localVault } from "../src/sync/local";
 import {
   blobId,
@@ -33,8 +33,6 @@ async function example(atomic = true) {
     reads: 0,
     lists: 0,
     backups: [] as string[],
-    events: [] as string[],
-    answer: "cancel",
     hook: (_at: string) => {},
   };
   const app: any = {
@@ -87,18 +85,7 @@ async function example(atomic = true) {
     },
   };
   async function sync() {
-    const protection = h.edits.begin(
-      (x) => h.open && x === p,
-      async (rows: Risk[]) => {
-        h.events.push("review");
-        h.hook("review");
-        if (h.answer === "cancel") throw new Paused("cancel");
-        return new Map(
-          rows.map((r) => [r.path, h.answer as "local" | "remote"]),
-        );
-      },
-    );
-    protection.pending = () => h.events.push("pending");
+    const protection = h.edits.begin((x) => h.open && x === p);
     const run: Run = {
       protection,
       state,
@@ -208,16 +195,8 @@ for (const kind of ["edit", "delete", "create", "both"]) {
     assert.equal(h.writes, 0);
     assert.equal(state.base.get(p), kind === "create" ? undefined : base);
     h.mtime = 1;
-    if (kind !== "edit") {
-      await assert.rejects(sync, /cancel/);
-      assert.deepEqual(h.events, ["pending", "review"]);
-      assert.equal(h.writes, 0);
-      assert.equal(h.backups.length, 2);
-      assert.match(h.backups[1], kind === "delete" ? /不存在/ : /cloud/);
-      h.answer = "remote";
-    }
     if (kind === "delete") {
-      await assert.rejects(sync, /已阻止本地删除/);
+      assert.match((await sync()).waiting.get(p)!, /安全/);
       assert.equal(disk.get(p), "disk");
       assert.equal(cloud.has(p), false);
       assert.equal(h.writes, 0);
@@ -230,7 +209,8 @@ for (const kind of ["edit", "delete", "create", "both"]) {
     }
     await sync();
     assert.equal(disk.get(p), cloud.get(p));
-    assert.equal(h.writes, 1);
+    assert.equal(h.writes, kind === "edit" ? 1 : 0);
+    if (kind !== "edit") assert.equal(h.backups[1], "cloud");
     assert.equal(h.backups[0], kind === "both" ? "offline" : "disk");
   });
 }
@@ -240,16 +220,18 @@ for (const step of [
   "process",
   "verify",
   "commit",
-  "review",
+  "conflict-backup",
 ]) {
   test("discard plan when typing starts at " + step, async () => {
     const { h, disk, cloud, sync, state, base } = await example();
     if (step === "commit") disk.set(p, "off");
-    else if (step === "review") cloud.delete(p);
-    else cloud.set(p, "online");
-    h.answer = "remote";
+    else if (step === "conflict-backup") {
+      disk.set(p, "left");
+      cloud.set(p, "right");
+    } else cloud.set(p, "online");
     h.hook = (at) => {
-      if (at === step) h.edits.changed(p, false);
+      if (at === step || (step === "conflict-backup" && at === "backup"))
+        h.edits.changed(p, false);
     };
     await assert.rejects(sync, /编辑状态/);
     assert.equal(h.writes, 0);
@@ -310,9 +292,8 @@ test("verified backups survive reopening, fail closed on corruption and expire o
 test("confirmed overwrite cannot invoke an unverified process implementation", async () => {
   const { h, sync, cloud, state, base, disk } = await example(false);
   cloud.set(p, "remote");
-  h.answer = "remote";
   h.hook = (stage) => assert.notEqual(stage, "process");
-  await assert.rejects(sync, /已阻止本地删除或非原子覆盖/);
+  assert.match((await sync()).waiting.get(p)!, /安全/);
   assert.equal(state.base.get(p), base);
   assert.equal(h.writes, 0);
   assert.deepEqual(h.backups, ["disk", "remote"]);

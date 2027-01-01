@@ -1,5 +1,5 @@
 import { riskPaths, type Protection, type Risk } from "./protection";
-import { mergeText, hasMarkers, splitConflict } from "./merge";
+import { mergeText, hasMarkers, lineContainment } from "./merge";
 import {
   blobId,
   decode,
@@ -21,7 +21,6 @@ import {
 export type Run = {
   local: Local;
   protection?: Protection;
-  background?: boolean;
   interruptedSession?: boolean;
   completedReview?: boolean;
   pendingWrites?: ReadonlyMap<string, string>;
@@ -79,19 +78,6 @@ function checkNames(paths: string[]) {
       if (names.has(key.slice(0, i))) throw Error("文件与目录同名：" + key);
       i = key.indexOf("/", i + 1);
     }
-  }
-}
-function sibling(path: string, taken: Set<string>) {
-  const dot = path.lastIndexOf(".");
-  const i = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
-  for (let n = 1; ; n++) {
-    const name =
-      path.slice(0, i) +
-      " (remote" +
-      (n === 1 ? "" : " " + n) +
-      ")" +
-      path.slice(i);
-    if (!taken.has(name.normalize("NFC").toLowerCase())) return name;
   }
 }
 export type Review = { head: string; here: Tree; report: Report };
@@ -177,7 +163,6 @@ export async function scan(
     ]),
   ];
   checkNames(all.filter((p) => !paddedPath(p)));
-  const taken = new Set(all.map((p) => p.normalize("NFC").toLowerCase()));
   const rules = new Map<string, string>();
   for (const p of stamps.keys())
     if (/(^|\/)\.gitignore$/.test(p) && !skipped(p) && !protectedPath(p)) {
@@ -239,7 +224,7 @@ export async function scan(
       report.equal.push(p);
       continue;
     }
-    if (first && l && r && !base && snap?.checkout) {
+    if (l && r && !base && snap?.checkout) {
       base = snap.checkout.get(p);
       if (base) initial.set(p, base);
     }
@@ -260,7 +245,6 @@ export async function scan(
     links,
     paths,
     upstream,
-    taken,
     excluded,
     stamps,
     mark,
@@ -305,7 +289,7 @@ export async function synchronize(run: Run) {
   let plan = await guardedScan(run.quick);
   if (!plan) {
     run.progress(0, 0, 0, 0);
-    return { uploaded: 0, changed: 0, conflicts: 0 };
+    return { uploaded: 0, changed: 0, conflicts: 0, localPriority: 0 };
   }
   let choice: Strategy = "merge";
   if (
@@ -334,15 +318,12 @@ export async function synchronize(run: Run) {
       changed = true;
     }
   }
-  const { head, here, report, initial, links, paths, upstream, taken, mark } =
-    plan;
+  const { head, here, report, initial, links, paths, upstream, mark } = plan;
   check();
   const protection = run.protection;
   const waiting = protection?.waiting ?? new Map<string, string>();
-  const decisions = new Map<string, "local" | "remote" | "both">();
-  // Keep inferred choices separate. Manual decisions have already been
-  // backed up, while timed decisions must use the normal backup path.
-  const timed = new Map<string, "local" | "remote">();
+  const directions = new Map<string, "local" | "remote">();
+  const backedUp = new Set<string>();
   const merges = new Map<string, ReturnType<typeof mergeText>>();
   const download = async (id: string, p: string) => {
     check();
@@ -374,8 +355,8 @@ export async function synchronize(run: Run) {
   };
   const bases = initial.size ? new Map(state.base) : state.base;
   for (const [p, id] of initial) bases.set(p, id);
+  const invalidTimes = new Set<string>();
   if (protection) {
-    const invalidTimes = new Set<string>();
     for (const p of paths) {
       // Only unilateral local Markdown edits can use the saved-editor exception.
       const id = here.get(p);
@@ -400,22 +381,24 @@ export async function synchronize(run: Run) {
         plan.stamps.get(p),
         protection.uploads?.get(p),
       );
-      // For two present ambiguous versions an invalid clock must lead to
-      // review. Keep all normal holds for editors and unilateral changes.
+      // Invalid clocks cannot resolve ambiguous versions. Keep editor and
+      // unilateral holds intact; simultaneous changes can use backed-up local priority.
       if (
         reason === "修改时间异常" &&
         choice === "merge" &&
         id &&
         upstream.has(p) &&
-        /\.md$/i.test(p) &&
         !state.conflicts.has(p) &&
-        (!bases.has(p) || run.uncertain?.has(p))
+        (run.uncertain?.has(p) ||
+          (id !== bases.get(p) && upstream.get(p) !== bases.get(p)))
       )
         invalidTimes.add(p);
       else if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
       throw new Paused("覆盖范围内有编辑或冷却中的文件，请稍后重新确认");
+  }
+  {
     const candidates = riskPaths(
       paths.filter((p) => !waiting.has(p) && !state.conflicts.has(p)),
       here,
@@ -424,15 +407,21 @@ export async function synchronize(run: Run) {
       choice,
       local.canUpdate,
       run.uncertain,
-      local.canStage,
+      protection ? local.canStage : true,
     );
-    const risks = [];
+
     let historyBudget = 10;
     for (const risk of candidates) {
       const { path, local: left, remote: right } = risk;
+      if (choice !== "merge") {
+        if (choice === "remote" && risk.manualOnly)
+          throw new Paused("无法安全写入或删除 · " + path);
+        continue;
+      }
       // Recovery invalidates even a stored blob matching one of today's sides.
       // A pair of hashes identifies versions, not which side deleted lines.
       const ancestor = risk.recovery ? undefined : bases.get(path);
+      const unsafeIncoming = risk.manualOnly && ancestor && left === ancestor;
       const prior = run.previousRisks?.get(path);
       // 0.8.13 also set interrupted on ordinary edits. Only migrate its
       // completed two-text review, never a live latch or an armed write.
@@ -455,18 +444,16 @@ export async function synchronize(run: Run) {
         risk.interrupted = true;
         risk.guarded = true;
       }
-      if (!ancestor && left && right && /\.md$/i.test(path))
-        risk.reason = "共同基线未核实，无法区分新增和删除，请选择版本";
+      let incoming: Bytes | undefined;
       if (
-        choice === "merge" &&
+        !unsafeIncoming &&
         left &&
         right &&
-        !risk.manualOnly &&
-        /\.md$/i.test(path)
+        /\.(?:md|txt|markdown|csv|css|js|ts|json|ya?ml|html|xml)$/i.test(path)
       ) {
         const bytes = await at(path, left);
         if (!bytes) throw new Paused("本地文件已变化");
-        const incoming = await download(right, path);
+        incoming = await download(right, path);
         const original = ancestor ? await download(ancestor, path) : undefined;
         const text = (data: Bytes) => {
           try {
@@ -483,8 +470,9 @@ export async function synchronize(run: Run) {
           b !== undefined &&
           (!original || base !== undefined)
         ) {
+          const contained = !ancestor && lineContainment(a, b);
           if (
-            !ancestor &&
+            contained &&
             // A failed session guard can leave a fresh mtime from a partial
             // sync. A per-file legacy review alone does not imply that failure.
             !run.interruptedSession &&
@@ -524,81 +512,71 @@ export async function synchronize(run: Run) {
                 Math.floor(modified / 1000) !== Math.floor(committed / 1000)
               ) {
                 await at(path, left);
-                timed.set(path, modified > committed ? "local" : "remote");
+                if (modified < committed && risk.manualOnly)
+                  waiting.set(path, "宿主不支持安全替换");
+                else
+                  directions.set(
+                    path,
+                    modified > committed ? "local" : "remote",
+                  );
                 continue;
               }
-              risk.reason = "共同基线未核实，文件时间相同或不可信，请选择版本";
             }
           }
-          const result = mergeText(
-            base,
-            a,
-            b,
-            run.branch,
-            !!ancestor && run.daily(path),
-          );
-          if (ancestor && !result.conflict) {
-            merges.set(path, result);
-            continue;
+          // A verified checkout can supply a missing ancestor. For two
+          // independently populated journal sections the template also
+          // identifies disjoint blocks; never apply this to a subset.
+          if (
+            base !== undefined ||
+            (!contained &&
+              run.daily(path) &&
+              !run.interruptedSession &&
+              !risk.interrupted &&
+              run.pendingWrites?.get(path) !== left &&
+              !hasMarkers(a) &&
+              !hasMarkers(b))
+          ) {
+            const result = mergeText(base, a, b, run.branch, run.daily(path));
+            if (
+              !result.conflict &&
+              (base !== undefined || (result.text !== a && result.text !== b))
+            ) {
+              if (risk.manualOnly && result.text !== a)
+                waiting.set(path, "宿主不支持安全替换");
+              else merges.set(path, result);
+              continue;
+            }
           }
-          if (result.conflict && splitConflict(result.text)) {
-            merges.set(path, result);
-            risk.mergeable = true;
-          }
         }
       }
-      risks.push(risk);
+      // Missing direction or true conflict. Persist both snapshots before
+      // publishing the local bytes (including a local deletion).
+      const current = await at(path, left);
+      await local.backup(
+        path,
+        current ?? encode("本地不存在 · " + path),
+        current ? "冲突前本地" : "本地删除记录",
+      );
+      await local.backup(
+        path,
+        right
+          ? (incoming ?? (await download(right, path)))
+          : encode("远端不存在 · " + path),
+        right
+          ? unsafeIncoming
+            ? "暂缓替换前远端"
+            : "本地优先前远端"
+          : "远端删除记录",
+      );
+      await at(path, left);
+      if (unsafeIncoming) {
+        waiting.set(path, "宿主不支持安全替换或删除");
+        continue;
+      }
+      backedUp.add(path);
+      directions.set(path, "local");
     }
-    if (risks.length) {
-      // A saved editor can supply an upload after review, but an incoming
-      // choice must never use the editor exception to overwrite that file.
-      for (const risk of risks)
-        if (protection.uploads?.has(risk.path)) {
-          risk.manualOnly = true;
-          risk.reason += " · 文件已打开，如需保留远端请先关闭文件";
-        }
-      protection.pending?.(risks);
-      for (const r of risks) {
-        const bytes = await at(r.path, r.local);
-        if (bytes) await local.backup(r.path, bytes, "本地 · " + r.reason);
-        else
-          await local.backup(
-            r.path,
-            encode("本地不存在 · " + r.path),
-            "本地删除记录",
-          );
-        if (r.remote) {
-          const other = await remote.read(r.remote, r.path);
-          if ((await blobId(other)) !== r.remote)
-            throw Error("远端备份校验失败");
-          await local.backup(r.path, other, "远端 · " + r.reason);
-        } else
-          await local.backup(
-            r.path,
-            encode("远端不存在 · " + r.path),
-            "远端删除记录",
-          );
-      }
-      await verify();
-      if (run.background) {
-        for (const r of risks) waiting.set(r.path, "等待确认");
-      } else {
-        const answers = await protection.review(risks);
-        await verify();
-        for (const r of risks) {
-          await at(r.path, r.local);
-          const answer = answers.get(r.path);
-          if (!answer) throw new Paused("尚未选择 · " + r.path);
-          if (answer === "remote" && r.manualOnly)
-            throw new Paused(
-              "已阻止本地删除或非原子覆盖，请在同步状态 → 本机备份中核对 · " +
-                r.path,
-            );
-          if (answer === "both" && !r.mergeable) throw new Paused("无法合并");
-          decisions.set(r.path, answer);
-        }
-      }
-    }
+    if (backedUp.size) await verify();
   }
   if (plan.first || report.removed.length > 10 || paths.length > 100)
     run.approved?.();
@@ -679,7 +657,7 @@ export async function synchronize(run: Run) {
     check();
     if (
       old &&
-      !decisions.has(p) &&
+      !backedUp.has(p) &&
       (protection || choice === "remote" || state.conflicts.has(p))
     ) {
       const current = await at(p, old);
@@ -688,7 +666,7 @@ export async function synchronize(run: Run) {
     check();
     await verify();
     const target =
-      bytes && (timed.has(p) || run.uncertain?.has(p))
+      bytes && (directions.has(p) || merges.has(p) || run.uncertain?.has(p))
         ? await blobId(bytes)
         : undefined;
     await recheck(p);
@@ -801,87 +779,48 @@ export async function synchronize(run: Run) {
           continue;
         }
       }
-      const direction = decisions.get(p) ?? timed.get(p) ?? choice;
-      if (direction === "remote" || (direction === "merge" && l === base)) {
+      const direction = directions.get(p) ?? choice;
+      if (
+        direction === "remote" ||
+        (direction === "merge" && !merges.has(p) && l === base)
+      ) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);
         continue;
       }
-      if (direction === "local" || (direction === "merge" && r === base)) {
+      if (
+        direction === "local" ||
+        (direction === "merge" && !merges.has(p) && r === base)
+      ) {
         if (
           (direction === "local" ||
             (protection && (!l || run.inherited?.has(p)))) &&
           r &&
-          !decisions.has(p)
+          !backedUp.has(p)
         )
           await local.backup(p, await readRemote(r), "远端");
         outgoing.set(p, l);
         continue;
       }
-      if (!l || !r) {
-        if (!l && r) await put(p, null, await readRemote(r));
-        state.conflicts.set(p, { kind: "delete", remote: r, local: l ?? r });
-        await save();
-        continue;
-      }
+      const result = merges.get(p);
+      if (!l || !r || !result || result.conflict)
+        throw new Paused("无法核实合并计划 · " + p);
       const right = await readRemote(r);
-      if (!/\.md$/i.test(p)) {
-        const copy = sibling(p, taken);
-        await put(copy, null, right);
-        state.conflicts.set(p, { kind: "both", remote: r, local: l, copy });
-        await save();
-        continue;
-      }
-      const left = await at(p, l);
-      if (!left) throw Error("文件已移动");
-      let result =
-        merges.get(p) ??
-        mergeText(
-          base ? decode(await get(base, p)) : undefined,
-          decode(left),
-          decode(right),
-          run.branch,
-          run.daily(p),
-        );
-      if (direction === "both") {
-        const parts = splitConflict(result.text);
-        if (!parts) throw new Paused("无法合并");
-        const text = parts.compose(parts.blocks.map(() => "both"));
-        result = {
-          text: result.text.includes("\r\n")
-            ? text.replaceAll("\n", "\r\n")
-            : text,
-          conflict: false,
-        };
-      }
       const bytes = encode(result.text);
       const merged = await blobId(bytes);
       state.writing = {
         path: p,
         after: merged,
         remote: r,
-        markers: result.conflict,
+        markers: false,
       };
-      if (result.conflict) {
-        await local.backup(p, right);
-        state.conflicts.set(p, { kind: "markers", local: l, remote: r });
+      if (merged !== r) await local.backup(p, right, "合并前远端");
+      if (merged !== l) {
         await save();
-        try {
-          await put(p, l, bytes);
-        } catch (e) {
-          state.conflicts.delete(p);
-          throw e;
-        }
-      } else {
-        if (protection && merged !== r && !decisions.has(p))
-          await local.backup(p, right, "合并前远端");
-        if (merged !== l) {
-          await save();
-          await put(p, l, bytes);
-        }
-        mark(p, r);
-        if (merged !== r) outgoing.set(p, merged);
+        await put(p, l, bytes);
       }
+      mark(p, r);
+      if (merged !== r) outgoing.set(p, merged);
       state.writing = undefined;
       await save();
     }
@@ -895,7 +834,12 @@ export async function synchronize(run: Run) {
       if (!/\.md$/i.test(p)) continue;
       const b = await at(p, id);
       if (!b) continue;
-      const text = decode(b);
+      let text;
+      try {
+        text = decode(b);
+      } catch {
+        continue;
+      }
       if (/^<<<<<<< HEAD\r?$/m.test(text) && /^>>>>>>> origin\//m.test(text)) {
         state.conflicts.set(p, {
           kind: "markers",
@@ -984,6 +928,7 @@ export async function synchronize(run: Run) {
     completedHead = newHead;
     return {
       uploaded: count,
+      localPriority: [...backedUp].filter((p) => outgoing.has(p)).length,
       changed: paths.length,
       conflicts: state.conflicts.size,
     };

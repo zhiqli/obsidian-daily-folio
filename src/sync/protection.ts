@@ -20,8 +20,6 @@ export type Protection = {
   uploads?: Map<string, string>;
   blocked: (path: string, stamp?: string, disk?: string) => string;
   check: (path: string, disk?: string) => void;
-  pending?: (risks: Risk[]) => void;
-  review: (risks: Risk[]) => Promise<Map<string, "local" | "remote" | "both">>;
   waiting: Map<string, string>;
 };
 
@@ -47,7 +45,6 @@ export class Edits {
   }
   begin(
     open: (path: string) => boolean,
-    review: Protection["review"],
     manual = false,
     uploadReason?: (path: string, disk: string) => string,
   ): Protection {
@@ -65,7 +62,6 @@ export class Edits {
         throw new Paused("编辑状态已变化，尚未同步 · " + p);
     };
     return {
-      review,
       equalReason: (p, text) => {
         const issue =
           text !== undefined && uploadReason

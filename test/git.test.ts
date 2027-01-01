@@ -99,7 +99,7 @@ import { readdir, symlink, unlink } from "node:fs/promises";
 import { synchronize, type Run } from "../src/sync/run";
 import { emptyState } from "../src/sync/model";
 
-test("two actual working trees sync independent edits and preserve unresolved conflicts in place", async () => {
+test("two actual working trees sync independent edits and back up overlaps before local priority", async () => {
   const root = await mkdtemp(join(tmpdir(), "folio-two-")),
     a = join(root, "one"),
     b = join(root, "two"),
@@ -118,6 +118,7 @@ test("two actual working trees sync independent edits and preserve unresolved co
   await git(a, "push", "-u", "origin", "main");
   await git(root, "clone", remote, b);
   await setup(b);
+  const backups: string[] = [];
   const machine = async (dir: string) => {
     const repo = await identity(dir);
     const state = emptyState();
@@ -137,7 +138,10 @@ test("two actual working trees sync independent edits and preserve unresolved co
         if (value) await writeFile(join(dir, p), value);
         else await unlink(join(dir, p));
       },
-      async backup() {},
+      async backup(p, bytes, source) {
+        if (p === "daily.md" && source?.includes("远端"))
+          backups.push(new TextDecoder().decode(bytes));
+      },
     };
     return () =>
       synchronize({
@@ -176,9 +180,13 @@ test("two actual working trees sync independent edits and preserve unresolved co
   await left();
   await writeFile(join(b, "other.md"), "keep");
   await writeFile(join(b, "private.md"), "private");
-  assert.equal((await right()).conflicts, 1);
-  assert.match(await readFile(join(b, "daily.md"), "utf8"), /<<<<<<< HEAD/);
-  assert.equal(await git(remote, "show", "main:daily.md"), "## 日记\nfirst");
+  assert.equal((await right()).conflicts, 0);
+  assert.equal(
+    await readFile(join(b, "daily.md"), "utf8"),
+    "## 日记\nsecond\n",
+  );
+  assert.equal(await git(remote, "show", "main:daily.md"), "## 日记\nsecond");
+  assert(backups.includes("## 日记\nfirst\n"));
   assert.equal(await git(remote, "show", "main:other.md"), "keep");
   assert.equal(
     await git(remote, "ls-tree", "--name-only", "HEAD", "private.md"),

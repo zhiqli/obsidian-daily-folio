@@ -879,7 +879,7 @@ for (const mobile of [false, true])
     for (const size of [1, 3232])
       test(
         [
-          "cancel review",
+          "resolve after protection",
           mobile ? "mobile" : "desktop",
           folio ? "folio" : "markdown",
           size,
@@ -925,35 +925,25 @@ for (const mobile of [false, true])
             for (const [p, text] of h.disk) h.cloud.set(p, text);
             h.cloud.set("0.md", "remote");
           }
-          s.ui.reviewRisks = async () => {
-            throw new h.Paused("取消");
-          };
-          const base = new Map(s.state.base);
+          s.ui.reviewRisks = async () => assert.fail("unexpected dialog");
+          if (size === 1) staging(h);
           await manual(h);
-          assert.deepEqual(s.state.base, base);
-          assert.deepEqual((await s.store.load()).base, base);
+          assertIdle(h);
+          assert.deepEqual((await s.store.load()).base, s.state.base);
           assert.equal(s.waiting.size, 0);
-          assert.deepEqual(
-            s.risks.map((r) => r.path),
-            ["0.md"],
-          );
-          assert.match(s.pendingSummary, /待同步 1 项$/);
-          assert.equal(s.label, "待审查");
+          assert.deepEqual(s.risks, []);
+          assert.equal(h.cloud.get("0.md"), size === 1 ? undefined : "local");
           s.ui.panel();
           assert(!h.doc.body.textContent.includes("文件已打开或有草稿"));
           s.ui.dialog.close();
-          const next = await restartPending(h);
-          t.after(() => next.unload());
-          assert.deepEqual(
-            next.risks.map((r) => r.path),
-            ["0.md"],
-          );
-          assert.match(next.pendingSummary, /待同步 1 项$/);
-          assert.deepEqual(next.state.base, base);
+          const next = await restartQueue(h);
+          await manual(h);
+          assertIdle(h);
+          assert.deepEqual(next.state.base, s.state.base);
         },
       );
 
-test("incomplete scan retains previous holds; cancelled review keeps live edits and newly queued events", async (t) => {
+test("incomplete scan retains previous holds; cancelled backup keeps live edits and newly queued events", async (t) => {
   const h = await boot({
     diskFiles: { "a.md": "old", "b.md": "new" },
     baseFiles: { "a.md": "old", "b.md": "old" },
@@ -970,19 +960,19 @@ test("incomplete scan retains previous holds; cancelled review keeps live edits 
   assert(h.sync.waiting.has("b.md"));
   h.remote.snapshot = snapshot;
   h.cloud.delete("a.md");
-  h.sync.ui.reviewRisks = async () => {
+  staging(h);
+  h.sync.store.backup = async () => {
     h.modify("c.md", "late");
     throw new h.Paused("取消");
   };
+
   await manual(h);
   assert(h.sync.waiting.has("b.md"));
   assert(h.sync.changed.has("c.md"));
   assert.match(h.sync.pendingSummary, /待同步 3 项$/);
-  const next = await restartPending(h);
-  t.after(() => next.unload());
-  assert(next.changed.has("c.md"));
-  assert(next.changed.has("b.md"));
-  assert.match(next.pendingSummary, /待同步 3 项$/);
+  const next = await restartQueue(h);
+  assert.deepEqual([...next.changed].sort(), ["a.md", "b.md", "c.md"]);
+  assert.match(next.pendingSummary, /数量待核实/);
 });
 
 test("cancel bulk confirmation refreshes holds and preserves differences before risk review", async (t) => {
@@ -1153,7 +1143,7 @@ test("an event after a verified review invalidates the count without dropping th
   const next = await restartQueue(h);
   assert.match(next.pendingSummary, /数量待核实/);
   for (const p of ["a.md", "b.md", "c.md"]) assert(next.changed.has(p));
-  assert.equal(next.risks.length, 2);
+  assert.equal(next.risks.length, 0);
 });
 
 function openSaved(h, type, text, path = "a.md") {
@@ -1373,7 +1363,8 @@ for (const mobile of [false, true])
           throw new h.Paused("取消");
         };
         await manual(h);
-        assert.deepEqual([...s.waiting.keys()], ["b.md"]);
+        assert.deepEqual([...s.waiting.keys()], ["b.md", "c.md"]);
+        assert.match(s.waiting.get("c.md"), /安全/);
         assert.deepEqual(new Set(s.changed), new Set(["b.md", "c.md"]));
         assert.match(s.pendingSummary, /待同步 2 项$/);
         assert.equal(h.disk.get("c.md"), "old");
@@ -1630,11 +1621,13 @@ for (const type of ["markdown", "daily-folio"]) {
           assert.equal(h.decode(await h.sync.store.restore(copy.key)), "A");
           continue;
         }
-        assert.equal(h.sync.label, "待审查");
-        assert.equal(fs.readFileSync(path, "utf8"), remote ? "B" : "A");
-        assert.equal(git(peer, "show", "HEAD:a.md"), remote ? "A" : "B");
-        assert.equal(git(work, "show", ":a.md"), "A");
-        assert.equal(git(work, "show", "HEAD:a.md"), "A");
+        assertIdle(h);
+        const expected = remote ? "B" : "A";
+        assert.equal(fs.readFileSync(path, "utf8"), expected);
+        assert.equal(git(peer, "show", "HEAD:a.md"), expected);
+        assert.equal(git(work, "show", ":a.md"), expected);
+        assert.equal(git(work, "show", "HEAD:a.md"), expected);
+
         const store = h.sync.store;
         const copies = await Promise.all(
           (await store.listBackups()).map(async (b) =>
@@ -1642,17 +1635,16 @@ for (const type of ["markdown", "daily-folio"]) {
           ),
         );
         assert.deepEqual(copies.sort(), ["A", "B"]);
-        h.sync.ui.confirm = async () => "merge";
-        h.sync.ui.reviewRisks = async () =>
-          new Map([["a.md", remote ? "remote" : "local"]]);
       }
       await manual(h);
       assert.equal(h.sync.label, "已同步", h.sync.lastError);
-      await baseline(h, value);
-      assert.equal(fs.readFileSync(path, "utf8"), value);
-      assert.equal(git(work, "show", ":a.md"), value);
-      assert.equal(git(work, "show", "HEAD:a.md"), value);
-      assert.equal(git(peer, "show", "HEAD:a.md"), value);
+      const winner = failure && remote ? "B" : value;
+      await baseline(h, winner);
+      assert.equal(fs.readFileSync(path, "utf8"), winner);
+      assert.equal(git(work, "show", ":a.md"), winner);
+      assert.equal(git(work, "show", "HEAD:a.md"), winner);
+      assert.equal(git(peer, "show", "HEAD:a.md"), winner);
+
       assert.equal(git(work, "status", "--porcelain"), "");
       if (!failure) assert.deepEqual(await h.sync.store.listBackups(), []);
     }
@@ -1695,10 +1687,7 @@ for (const mode of ["save", "cancel", "disk", "head", "editor", "finish"]) {
     h.sync.ui.confirm = async () => "merge";
     h.sync.ui.reviewRisks = stop;
     await manual(h);
-    assert.equal(h.disk.get("a.md"), "A");
-    assert.equal(h.cloud.get("a.md"), "B");
-    assert.equal(h.sync.risks.length, 1);
-    assert.equal(h.sync.label, "待审查");
+    await assertRecovery(h, "local");
   });
 }
 
@@ -1780,19 +1769,10 @@ for (const type of ["markdown", "daily-folio"])
               throw new h.Paused("cancel");
             };
             await manual(h);
-            assert.equal(s.label, "待审查");
-            assert.match(s.risks[0].reason, /共同基线未核实/);
-            assert.equal(h.disk.get("a.md"), side === "local" ? "A" : "B");
-            assert.equal(h.cloud.get("a.md"), side === "remote" ? "A" : "B");
-            assert.equal((await s.store.listBackups()).length, 2);
-            await baseline(h, "A");
-            s.ui.confirm = async () => "merge";
-            s.ui.reviewRisks = async () => new Map([["a.md", side]]);
+            await assertRecovery(h, side);
             await manual(h);
-            assert.equal(s.label, "已同步");
-            assert.equal(h.disk.get("a.md"), "A");
-            assert.equal(h.cloud.get("a.md"), "A");
-            await baseline(h, "A");
+            assertIdle(h);
+
             assert.deepEqual(await s.store.loadGuard(), []);
             assert(!h.kv.get("daily-folio-scan-guard-" + h.binding));
             assert(!h.kv.get("daily-folio-unverified-base-" + h.binding));
@@ -1861,7 +1841,7 @@ test("neither journal writable stops before scan", async (t) => {
   await manual(h);
   await baseline(h, "B");
 });
-test("journal interrupted after arming requires review on restart", async (t) => {
+test("journal interrupted after arming backs up before local priority on restart", async (t) => {
   const h = await common(t, "markdown");
   await h.sync.store.writeGuard(["*"]);
   h.leaves.markdown = [];
@@ -1871,9 +1851,7 @@ test("journal interrupted after arming requires review on restart", async (t) =>
     throw new h.Paused("cancel");
   };
   await manual(h);
-  assert.equal(h.sync.label, "待审查");
-  assert.equal(h.disk.get("a.md"), "A");
-  assert.equal(h.cloud.get("a.md"), "B");
+  await assertRecovery(h, "local");
 });
 
 test("partial scan journals common versions before later read failure", async (t) => {
@@ -1896,13 +1874,7 @@ test("partial scan journals common versions before later read failure", async (t
     throw new h.Paused("cancel");
   };
   await manual(h);
-  assert.equal(h.sync.label, "待审查");
-  assert.deepEqual(
-    h.sync.risks.map((r) => r.path),
-    ["a.md"],
-  );
-  assert.equal(h.disk.get("a.md"), "A");
-  assert.equal(h.cloud.get("a.md"), "B");
+  await assertRecovery(h, "local");
 });
 
 for (const type of ["markdown", "daily-folio"])
@@ -1950,15 +1922,8 @@ for (const type of ["markdown", "daily-folio"])
             else h.setRemote("a.md", "A");
             now += 301000;
             await restartQueue(h);
-            assert.equal(h.sync.label, "待审查", h.sync.status);
-            assert.deepEqual(
-              h.sync.risks.map((x) => x.path),
-              ["a.md"],
-            );
-            assert.equal(h.disk.get("a.md"), side === "local" ? "A" : "B");
-            assert.equal(h.cloud.get("a.md"), side === "remote" ? "A" : "B");
+            await assertRecovery(h, side);
             assert.deepEqual(h.writes, []);
-            await baseline(h, "A");
           },
         );
 for (const silent of [true, false])
@@ -1985,9 +1950,7 @@ for (const silent of [true, false])
       throw new h.Paused("cancel");
     };
     await manual(h);
-    assert.equal(h.sync.label, "待审查");
-    assert.equal(h.disk.get("a.md"), "A");
-    assert.equal(h.cloud.get("a.md"), "B");
+    await assertRecovery(h, "local");
   });
 
 for (const type of ["markdown", "daily-folio"])
@@ -2045,23 +2008,9 @@ for (const type of ["markdown", "daily-folio"])
                 s.trigger(retry === "timer" ? "timer" : "manual");
                 await s.running;
               }
-              assert.equal(s.label, "待审查");
-              assert.equal(h.disk.get("a.md"), side === "local" ? "A" : "B");
-              assert.equal(h.cloud.get("a.md"), side === "local" ? "B" : "A");
-              await baseline(h, "A");
-              const copies = await Promise.all(
-                (await s.store.listBackups()).map(async (b) =>
-                  h.decode(await s.store.restore(b.key)),
-                ),
-              );
-              assert.deepEqual(copies.sort(), ["A", "B"]);
-              s.ui.confirm = async () => "merge";
-              s.ui.reviewRisks = async () => new Map([["a.md", side]]);
+              await assertRecovery(h, side);
               await manual(h);
-              assert.equal(h.disk.get("a.md"), "A");
-              assert.equal(h.cloud.get("a.md"), "A");
-              await baseline(h, "A");
-              assert.equal(s.label, "已同步");
+              assertIdle(h);
             },
           );
 for (const restart of [true, false])
@@ -2093,12 +2042,26 @@ for (const restart of [true, false])
         throw new h.Paused("cancel");
       };
       await manual(h);
-      assert.equal(h.sync.label, "待审查");
-      assert.equal(h.disk.get("a.md"), "A");
-      assert.equal(h.cloud.get("a.md"), "B");
+      await assertRecovery(h, "local");
     },
   );
 
+async function assertRecovery(h, side) {
+  const local = side === "local" ? "A" : "B";
+  assertIdle(h);
+  assert.equal(h.disk.get("a.md"), local);
+  assert.equal(h.cloud.get("a.md"), local);
+  await baseline(h, local);
+  const rows = await h.sync.store.listBackups();
+  const copies = await Promise.all(
+    rows
+      .filter((b) => b.path === "a.md")
+      .map(async (b) => h.decode(await h.sync.store.restore(b.key))),
+  );
+  assert.deepEqual(copies.sort(), ["A", "B"]);
+  assert.equal(h.sync.risks.length, 0);
+  assert.equal(h.doc.querySelectorAll("aside").length, 0);
+}
 function assertIdle(h) {
   const s = h.sync;
   assert.equal(s.label, "已同步");
@@ -2342,8 +2305,9 @@ for (const proof of ["active", null])
         assert.equal(h.cloud.get("a.md"), "local");
         return;
       }
-      assert.equal(s.label, "待审查");
-      assert.equal(h.cloud.get("a.md"), "old");
+      assertIdle(h);
+      assert.equal(h.cloud.get("a.md"), "local");
+
       assert.equal(h.disk.get("a.md"), "local");
       assert.equal((await s.store.listBackups()).length, 2);
     },
@@ -2431,24 +2395,13 @@ for (const mobile of [false, true])
                 assert.equal(h.decode(await s.store.restore(copy.key)), "A");
                 return;
               }
-              assert.equal(s.label, "待审查");
-              await baseline(h, "A");
-              assert.equal(h.disk.get("a.md"), local ? "A" : "B");
-              assert.equal(h.cloud.get("a.md"), local ? "B" : "A");
-              const copies = await Promise.all(
-                (await s.store.listBackups()).map(async (b) =>
-                  h.decode(await s.store.restore(b.key)),
-                ),
-              );
-              assert.deepEqual(copies.sort(), ["A", "B"]);
-              s.ui.confirm = async () => "merge";
-              s.ui.reviewRisks = async () => new Map([["a.md", side]]);
+              await assertRecovery(h, side);
               await manual(h);
-              assert.equal(h.disk.get("a.md"), "A");
-              assert.equal(h.cloud.get("a.md"), "A");
+              assertIdle(h);
+
               assert.equal(await s.store.recoveryRequired(), false);
               assert(!h.kv.get("daily-folio-recovery-" + h.binding));
-              await baseline(h, "A");
+              await baseline(h, local ? "A" : "B");
               assert.equal(s.label, "已同步");
             },
           );
@@ -2536,9 +2489,7 @@ test("no durable writes leave the old clean snapshot indistinguishable", async (
     throw new h.Paused("cancel");
   };
   await manual(h);
-  assert.equal(next.label, "待审查");
-  assert.equal(h.disk.get("a.md"), "A");
-  assert.equal(h.cloud.get("a.md"), "B");
+  await assertRecovery(h, "local");
 });
 
 for (const type of ["markdown", "daily-folio"]) {
@@ -2765,7 +2716,7 @@ test("0.8.12 concurrent save during staged deletion is restored", async (t) => {
   await baseline(h, "old");
 });
 
-test("0.8.12 one dialog handles overlapping text and delete/edit while unrelated uploads continue", async (t) => {
+test("0.8.12 no dialog for overlapping text and delete/edit while unrelated uploads continue", async (t) => {
   const h = await boot({
     automatic: true,
     diskFiles: { "a.md": "old", "b.md": "old" },
@@ -2780,29 +2731,19 @@ test("0.8.12 one dialog handles overlapping text and delete/edit while unrelated
   h.sync.trigger("timer");
   await h.sync.running;
   assert.equal(h.cloud.get("safe.md"), "safe");
-  assert.equal(h.sync.label, "待审查");
-  assert.equal(h.sync.risks.length, 2);
+  assertIdle(h);
+  assert.equal(h.sync.risks.length, 0);
+
   h.sync.trigger("timer");
   await h.sync.running;
   assert.equal((await h.sync.store.listBackups()).length, 4);
   assert.equal(h.doc.querySelectorAll("aside").length, 0);
-  h.sync.trigger("manual");
-  await h.wait(() => h.find("核对选择"));
-  assert.equal(h.doc.querySelectorAll("aside").length, 1);
-  const choices = h.doc.querySelectorAll("aside select");
-  assert.equal(choices.length, 2);
-  for (const select of choices)
-    select.value =
-      select.getAttribute("aria-label") === "a.md" ? "both" : "remote";
-  h.find("核对选择").click();
-  await h.wait(() => h.find("确认执行所选覆盖与删除"));
-  await h.click("确认执行所选覆盖与删除");
+  await manual(h);
   assertIdle(h);
-  assert.equal(h.disk.get("a.md"), "local\nremote");
-  const live = new Map(h.disk);
-  for (const { staged } of await h.sync.store.originals()) live.delete(staged);
-  assert.deepEqual(live, h.cloud);
-  assert(!h.disk.has("b.md"));
+  assert.equal(h.disk.get("a.md"), "local");
+  assert.equal(h.disk.get("b.md"), "changed");
+  assert.deepEqual(h.disk, h.cloud);
+  assert.equal(h.doc.querySelectorAll("aside").length, 0);
 });
 
 test("verified identical restart disarms an interrupted session on the automatic scan", async (t) => {
@@ -3049,20 +2990,19 @@ for (const automatic of [true, false])
                   if (local) assert.deepEqual(h.writes, []);
                   continue;
                 }
-                assert.equal(asked, automatic ? 0 : 1);
-                assert.equal(s.displayLabel, "需确认 1 项");
-                assert.equal(s.bar.dataset.icon, "cloud-alert");
-                assert.match(s.risks[0].reason, /无法区分新增和删除/);
+                assert.equal(asked, 0);
+                assertIdle(h);
                 assert.deepEqual(
                   [h.disk.get(path), h.cloud.get(path)],
-                  original,
+                  [original[0], original[0]],
                 );
                 assert.deepEqual(h.writes, []);
                 assert.equal(
                   (await s.store.load()).base.get(path),
-                  hasBase ? await hash(initial) : undefined,
+                  await hash(original[0]),
                 );
                 const backups = await s.store.listBackups();
+
                 assert.deepEqual(
                   new Set(
                     await Promise.all(
@@ -3073,7 +3013,7 @@ for (const automatic of [true, false])
                   ),
                   new Set(original),
                 );
-                assert(h.kv.get(key("review")));
+                assert(!h.kv.get(key("review")));
               }
             },
           );
@@ -3105,35 +3045,22 @@ test("0.8.13 recovery protects deletion, truncation, partial lines, binary and o
   const before = new Map(h.disk),
     cloud = new Map(h.cloud);
   const s = await restartQueue(h);
-  assert.equal(s.displayLabel, "需确认 5 项");
-  assert.equal(s.bar.dataset.icon, "cloud-alert");
-  assert.match(s.log[0], /需确认 5 项/);
+  assertIdle(h);
+  assert.deepEqual(h.disk, before);
+  assert.deepEqual(h.cloud, before);
+  const rows = await s.store.listBackups();
+  assert.equal(rows.length, 10);
+  for (const path of paths) {
+    const row = rows.find((b) => b.path === path && b.source.includes("远端"));
+    assert(row);
+    const saved = h.decode(await s.store.restore(row.key));
+    assert.equal(saved, cloud.get(path) ?? "远端不存在 · " + path);
+  }
   s.trigger("timer");
   await s.running;
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0], /需确认 5 项/);
-  assert.deepEqual(h.disk, before);
-  assert.deepEqual(h.cloud, cloud);
-  s.bar.click();
-  for (const path of paths)
-    assert(
-      [...h.doc.querySelectorAll("aside button")].some((b) =>
-        b.textContent.endsWith(" · " + path),
-      ),
-    );
-  h.find("选择版本或合并 · d.md").click();
-  await h.wait(() => h.find("核对选择"));
-  assert.equal(h.doc.querySelectorAll("aside").length, 1);
-  assert.equal(h.doc.querySelectorAll("aside select").length, 5);
-  assert.equal(h.doc.activeElement.getAttribute("aria-label"), "d.md");
-  assert(
-    !h.doc.querySelector('select[aria-label="c.png"] option[value="both"]'),
-  );
-  for (const el of h.doc.querySelectorAll("aside select")) el.value = "local";
-  h.find("核对选择").click();
-  await h.wait(() => h.find("确认执行所选覆盖与删除"));
-  await h.click("确认执行所选覆盖与删除");
-  await s.running;
+  assert.equal(h.notices.length, 0);
+  assert.equal(h.doc.querySelectorAll("aside").length, 0);
+
   assertIdle(h);
   assert.deepEqual(h.disk, h.cloud);
 });
@@ -3292,9 +3219,10 @@ for (const [name, mtime, date] of [
   test("0.8.13 time review " + name, async (t) => {
     const h = await timedFixture(t, true, pair413, pair287, mtime, date);
     const s = await restartQueue(h);
-    assert.equal(s.displayLabel, "需确认 1 项");
+    assertIdle(h);
     assert.equal(h.disk.get(timedPath), pair413);
-    assert.equal(h.cloud.get(timedPath), pair287);
+    assert.equal(h.cloud.get(timedPath), pair413);
+
     assert.equal((await s.store.listBackups()).length, 2);
   });
 test("0.8.13 file timestamp changes during history lookup", async (t) => {
@@ -3317,8 +3245,9 @@ async function upgradeFixture(
   mtime,
   committed,
   stale = false,
+  automatic = true,
 ) {
-  const h = await timedFixture(t, true, local, remote, mtime, committed);
+  const h = await timedFixture(t, automatic, local, remote, mtime, committed);
   Date.now.mock.mockImplementation(() => evening + 600000);
   const [risk] = h.kv.get("daily-folio-risks-" + h.binding);
   risk.mergeable = true;
@@ -3328,37 +3257,41 @@ async function upgradeFixture(
   } else risk.interrupted = true;
   return h;
 }
-for (const stale of [true, false])
-  for (const upload of [true, false])
-    for (const append of [true, false])
-      test(`0.8.14 upgrade stale=${stale} upload=${upload} append=${append}`, async (t) => {
-        const winner = append ? pair999 : pair287;
-        const other = append ? pair287 : pair999;
-        assert.equal(Buffer.byteLength(pair999), 999);
-        assert.equal(Buffer.byteLength(pair287), 287);
-        const h = await upgradeFixture(
-          t,
-          upload ? winner : other,
-          upload ? other : winner,
-          upload ? evening : early,
-          upload ? early : evening,
-          stale,
-        );
-        for (let i = 0; i < 2; i++) {
-          const s = await restartQueue(h);
-          assertIdle(h);
-          assert.equal(h.disk.get(timedPath), winner);
-          assert.equal(h.cloud.get(timedPath), winner);
-          assert.deepEqual(s.risks, []);
-          assert.deepEqual(h.kv.get("daily-folio-risks-" + h.binding), []);
-          assert(!h.kv.get("daily-folio-review-" + h.binding));
-          assert.deepEqual(await s.store.loadGuard(), []);
-          assert.deepEqual(h.notices, []);
-          assert.equal(s.busy, false);
-          assert(!s.bar.classList.contains("is-syncing"));
-        }
-      });
-test("0.8.14 repeated automatic review keeps a clickable cloud", async (t) => {
+for (const automatic of [true, false])
+  for (const stale of [true, false])
+    for (const upload of [true, false])
+      for (const append of [true, false])
+        test(`0.8.14 upgrade stale=${stale} automatic=${automatic} upload=${upload} append=${append}`, async (t) => {
+          const winner = append ? pair999 : pair287;
+          const other = append ? pair287 : pair999;
+          assert.equal(Buffer.byteLength(pair999), 999);
+          assert.equal(Buffer.byteLength(pair287), 287);
+          const h = await upgradeFixture(
+            t,
+            upload ? winner : other,
+            upload ? other : winner,
+            upload ? evening : early,
+            upload ? early : evening,
+            stale,
+            automatic,
+          );
+          for (let i = 0; i < 2; i++) {
+            const s = await restartQueue(h);
+            if (!automatic) await manual(h);
+            assertIdle(h);
+            assert.equal(h.doc.querySelectorAll("aside").length, 0);
+            assert.equal(h.disk.get(timedPath), winner);
+            assert.equal(h.cloud.get(timedPath), winner);
+            assert.deepEqual(s.risks, []);
+            assert.deepEqual(h.kv.get("daily-folio-risks-" + h.binding), []);
+            assert(!h.kv.get("daily-folio-review-" + h.binding));
+            assert.deepEqual(await s.store.loadGuard(), []);
+            assert.deepEqual(h.notices, []);
+            assert.equal(s.busy, false);
+            assert(!s.bar.classList.contains("is-syncing"));
+          }
+        });
+test("0.8.14 repeated automatic scans settle with a clickable cloud", async (t) => {
   const h = await upgradeFixture(t, pair999, pair287, evening, evening);
   const s = await restartQueue(h);
   const settings = h.doc.body.createDiv();
@@ -3380,32 +3313,22 @@ test("0.8.14 repeated automatic review keeps a clickable cloud", async (t) => {
   const logs = s.log.length;
   for (let i = 0; i < 2; i++) {
     s.trigger("timer");
+    await s.running;
     for (const el of [s.bar, icon]) {
       assert(!el.classList.contains("is-syncing"));
-      assert(el.classList.contains("has-conflicts"));
-      assert.equal(el.getAttribute("aria-label"), "需确认 1 项");
+      assert(!el.classList.contains("has-conflicts"));
+      assert.equal(el.getAttribute("aria-label"), "已同步");
     }
-    assert.equal(settings.querySelector("small").textContent, "需确认 1 项");
-    await s.running;
-    assert.equal(s.busy, false);
+    assert.equal(settings.querySelector("small").textContent, "已同步");
+    assert(!s.busy);
     assert.equal(s.log.length, logs);
   }
-  assert(
-    observed.some(
-      ([text, spinning]) => /已跳过 3239 .*剩余 0/.test(text) && !spinning,
-    ),
-  );
-  s.trigger("timer");
+  assert(observed.some(([text]) => /已跳过 3240 .*剩余 0/.test(text)));
+  assert.equal(h.doc.querySelectorAll("aside").length, 0);
   s.bar.click();
-  h.find("选择版本或合并 · " + timedPath).click();
-  await h.wait(() => h.find("核对选择"));
-  assert.equal(h.doc.querySelectorAll("aside").length, 1);
-  assert.equal(h.doc.querySelectorAll("aside select").length, 1);
-  h.doc.querySelector("aside select").value = "local";
-  h.find("核对选择").click();
-  await h.wait(() => h.find("确认执行所选覆盖与删除"));
-  await h.click("确认执行所选覆盖与删除");
-  await s.running;
+  assert.match(h.doc.body.textContent, /待同步 0 项/);
+  s.ui.dialog.close();
+
   assertIdle(h);
 });
 for (const mode of [
@@ -3430,10 +3353,10 @@ for (const mode of [
     }
     for (let i = 0; i < 2; i++) {
       const s = await restartQueue(h);
-      assert.equal(s.displayLabel, "需确认 1 项");
-      assert.equal(s.risks[0].guarded, true);
+      assertIdle(h);
+      assert.equal((await s.store.listBackups()).length, 2);
       assert.equal(h.disk.get(timedPath), pair999);
-      assert.equal(h.cloud.get(timedPath), pair287);
+      assert.equal(h.cloud.get(timedPath), pair999);
     }
   });
 }
@@ -3460,9 +3383,13 @@ test("0.8.14 failed process after disk write cannot promote sync mtime", async (
     fileTime: async () => early,
   });
   const s = await restartQueue(h);
-  assert.equal(s.displayLabel, "需确认 1 项");
+  assertIdle(h);
   assert.equal(h.disk.get(timedPath), pair287);
-  assert.equal(h.cloud.get(timedPath), pair413);
+  assert.equal(h.cloud.get(timedPath), pair287);
+  const row = (await s.store.listBackups()).find((b) =>
+    b.source.includes("远端"),
+  );
+  assert.equal(h.decode(await s.store.restore(row.key)), pair413);
 });
 test("0.8.14 open editor delays upgrade until safe", async (t) => {
   const h = await upgradeFixture(t, pair999, pair287, early, evening);
@@ -3480,10 +3407,10 @@ for (const committed of [undefined, NaN, evening + 999, evening + 900000]) {
   test("0.8.14 ambiguous review " + committed, async (t) => {
     const h = await upgradeFixture(t, pair999, pair287, evening, committed);
     const s = await restartQueue(h);
-    assert.equal(s.displayLabel, "需确认 1 项");
+    assertIdle(h);
     assert.equal((await s.store.listBackups()).length, 2);
     assert.equal(h.disk.get(timedPath), pair999);
-    assert.equal(h.cloud.get(timedPath), pair287);
+    assert.equal(h.cloud.get(timedPath), pair999);
     assert(!s.busy);
     assert(!s.bar.classList.contains("is-syncing"));
     assert.equal(s.progress, "");
@@ -3495,8 +3422,9 @@ test("0.8.14 local copy of previous remote has no independent edit time", async 
     h.encode(pair999),
   );
   const s = await restartQueue(h);
-  assert.equal(s.displayLabel, "需确认 1 项");
-  assert.equal(h.cloud.get(timedPath), pair287);
+  assertIdle(h);
+  assert.equal(h.cloud.get(timedPath), pair999);
+  assert.equal((await s.store.listBackups()).length, 2);
 });
 test("0.8.14 failed upload ends progress on every surface", async (t) => {
   const h = await boot();
@@ -3522,4 +3450,145 @@ test("0.8.14 failed upload ends progress on every surface", async (t) => {
     assert.equal(el.getAttribute("aria-label"), s.displayLabel);
   }
   assert.equal(settings.querySelector("small").textContent, s.displayLabel);
+});
+
+for (const automatic of [true, false])
+  for (const recovery of [true, false]) {
+    test(
+      "0.8.14 complementary journal sections " + automatic + " " + recovery,
+      async (t) => {
+        const a = "## A\nfirst\n## B\n",
+          b = "## A\n## B\nsecond\n";
+        const h = await timedFixture(
+          t,
+          automatic,
+          a,
+          b,
+          early,
+          early,
+          recovery ? "recovery" : "missing",
+        );
+        const s = await restartQueue(h);
+        if (!automatic) await manual(h);
+        assertIdle(h);
+        assert.equal(h.disk.get(timedPath), "## A\nfirst\n## B\nsecond\n");
+        assert.deepEqual(h.disk, h.cloud);
+        const rows = await s.store.listBackups();
+        assert.deepEqual(
+          new Set(
+            await Promise.all(
+              rows.map(async (r) => h.decode(await s.store.restore(r.key))),
+            ),
+          ),
+          new Set([a, b]),
+        );
+      },
+    );
+    test(
+      "0.8.14 overlapping replacement ignores newer remote clock " +
+        automatic +
+        " " +
+        recovery,
+      async (t) => {
+        const h = await timedFixture(
+          t,
+          automatic,
+          "title\nleft",
+          "title\nright",
+          early,
+          evening,
+          recovery ? "recovery" : "missing",
+        );
+        const s = await restartQueue(h);
+        if (!automatic) await manual(h);
+        assertIdle(h);
+        assert.equal(h.cloud.get(timedPath), "title\nleft");
+        assert.deepEqual(h.disk, h.cloud);
+        const row = (await s.store.listBackups()).find((b) =>
+          b.source.includes("远端"),
+        );
+        assert.equal(h.decode(await s.store.restore(row.key)), "title\nright");
+      },
+    );
+  }
+for (const kind of ["missing", "corrupt", "quota", "upload"]) {
+  test("0.8.14 preserve old risk until verified " + kind, async (t) => {
+    const h = await upgradeFixture(
+      t,
+      pair999,
+      pair287,
+      evening,
+      evening,
+      false,
+      false,
+    );
+    const key = (n) => "daily-folio-" + n + "-" + h.binding;
+    h.kv.set(key("queue"), [timedPath]);
+    h.kv.set(key("review"), { queue: [timedPath] });
+    const s = await restartQueue(h);
+    const store = s.store,
+      restore = store.restore.bind(store);
+    const publish = h.remote.publish;
+    let sent = 0;
+    h.remote.publish = async (...args) => {
+      sent++;
+      if (kind === "upload") throw Error("upload rejected");
+      return publish(...args);
+    };
+    store.restore = async (key) => {
+      if (key.includes("远端")) {
+        if (kind === "quota") throw Error("backup quota");
+        if (kind === "corrupt") return h.encode("bad");
+        if (kind === "missing") throw Error("missing bytes");
+      }
+      return restore(key);
+    };
+    await manual(h);
+    assert.equal(sent, kind === "upload" ? 1 : 0);
+    assert.equal(h.disk.get(timedPath), pair999);
+    assert.equal(h.cloud.get(timedPath), pair287);
+    assert.deepEqual(h.kv.get(key("queue")), [timedPath]);
+    assert(h.kv.get(key("review")));
+    assert.equal(h.kv.get(key("risks")).length, 1);
+    assert(!s.busy);
+    assert(!s.bar.classList.contains("is-syncing"));
+    assert.match(s.displayLabel, /同步失败/);
+    store.restore = restore;
+    h.remote.publish = publish;
+    await manual(h);
+    assertIdle(h);
+    assert.equal(h.cloud.get(timedPath), pair999);
+    assert(!h.kv.get(key("review")));
+    assert.deepEqual(h.kv.get(key("risks")), []);
+  });
+}
+test("0.8.14 binary collision and local deletion recover exact remote bytes after restart", async (t) => {
+  const h = await boot({
+    automatic: true,
+    diskFiles: { "a.png": "old", "b.md": "old", "safe.md": "old" },
+  });
+  t.after(() => {
+    h.sync.unload();
+    h.cleanup();
+  });
+  h.disk.set("a.png", "\0left\0");
+  h.disk.delete("b.md");
+  h.disk.set("safe.md", "another");
+  h.cloud.set("a.png", "\0right\0");
+  h.cloud.set("b.md", "remote");
+  h.sync.trigger("timer");
+  await h.sync.running;
+  assertIdle(h);
+  assert.deepEqual(h.cloud, h.disk);
+  const s = await restartQueue(h);
+  assertIdle(h);
+  const rows = await s.store.listBackups();
+  for (const [path, bytes] of [
+    ["a.png", "\0right\0"],
+    ["b.md", "remote"],
+  ]) {
+    const row = rows.find((r) => r.path === path && r.source.includes("远端"));
+    assert.equal(row.version, await h.blobId(h.encode(bytes)));
+    assert.deepEqual(await s.store.restore(row.key), h.encode(bytes));
+  }
 });

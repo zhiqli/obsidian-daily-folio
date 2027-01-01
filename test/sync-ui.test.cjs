@@ -866,7 +866,7 @@ async function run(method, t) {
   );
   assert.equal(disk.get("phone.md"), "top\ncustom\nend");
   p.sync.ui.dialog.close();
-  // A new conflict, cancel, restart this binding and verify no background retry.
+  // A new conflict, backed-up local priority, then restart with automatic sync paused.
   const left = "local-distinct",
     right = "cloud-distinct";
   disk.set("phone.md", left);
@@ -886,19 +886,31 @@ async function run(method, t) {
       read: async (sha) =>
         sha === id ? new Uint8Array(blob) : new TextEncoder().encode(right),
       verifyHead: async (head) => assert.equal(head, "new"),
+      publish: async (head, changes, load, _message, validate) => {
+        await validate();
+        assert.equal(new TextDecoder().decode(await load("phone.md")), left);
+        assert(changes.has("phone.md"));
+        return head;
+      },
     },
   });
   commands.get("sync")();
-  await wait(() => find("核对选择"));
-  p.sync.ui.dialog.close();
   await wait(() => !p.sync.busy);
+  assert(!doc.querySelector("aside"));
+  const backupRow = (await p.sync.store.listBackups()).find(
+    (b) => b.version === rightId,
+  );
+  assert.equal(
+    new TextDecoder().decode(await p.sync.store.restore(backupRow.key)),
+    right,
+  );
   assert.equal(p.sync.policy.manual, true);
   assert.equal(disk.get("phone.md"), left);
   const beforeRestart = attempts;
   p.sync.configure({ ...p.sync.c });
   await wait(() => p.sync.ready);
-  assert.equal(p.sync.label, "待审查");
-  assert.equal(p.sync.risks[0].path, "phone.md");
+  assert.equal(p.sync.label, "离线使用");
+  assert.deepEqual(p.sync.risks, []);
   p.sync.trigger("timer");
   assert.equal(attempts, beforeRestart);
   assert.equal(p.sync.policy.manual, true);

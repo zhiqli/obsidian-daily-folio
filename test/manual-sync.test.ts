@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import { Edits, cooldown, type Risk } from "../src/sync/protection";
+import { Edits, cooldown } from "../src/sync/protection";
 import { localVault } from "../src/sync/local";
 import {
   blobId,
@@ -12,8 +12,6 @@ import {
   type Report,
 } from "../src/sync/model";
 import { synchronize, type Run } from "../src/sync/run";
-
-type Decision = "local" | "remote" | "cancel";
 
 async function example(
   initial: Record<string, string>,
@@ -37,9 +35,7 @@ async function example(
     edits: new Edits(),
     writes: [] as string[],
     backups: [] as { path: string; content: string; source: string }[],
-    events: [] as string[],
     confirms: [] as Report[],
-    answer: "local" as Decision,
     confirmAnswer: "merge" as "merge" | "cancel",
     hook: (_at: string) => {},
   };
@@ -99,19 +95,7 @@ async function example(
   };
   async function sync(manual = false) {
     const resolved = new Set<string>();
-    const protection = h.edits.begin(
-      (path) => h.open.has(path),
-      async (rows: Risk[]) => {
-        h.events.push("review");
-        h.hook("review");
-        if (h.answer === "cancel") throw new Paused("cancel");
-        return new Map(
-          rows.map((row) => [row.path, h.answer as "local" | "remote"]),
-        );
-      },
-      manual,
-    );
-    protection.pending = () => h.events.push("pending");
+    const protection = h.edits.begin((path) => h.open.has(path), manual);
     const run: Run = {
       protection,
       resolved,
@@ -304,7 +288,7 @@ test("manual sync still rejects abnormal modification timestamps", async (t) => 
   assert.equal(state.base.get("p.md"), base);
 });
 
-test("manual sync still requires review, backups and explicit choice for conflicts", async (t) => {
+test("manual conflict backs up both versions without opening review", async (t) => {
   const t0 = 1_000_000_000;
   t.mock.timers.enable({ apis: ["Date"], now: t0 });
   const { h, disk, cloud, sync, state, setMtime } = await example({
@@ -315,9 +299,7 @@ test("manual sync still requires review, backups and explicit choice for conflic
   cloud.set("p.md", "remote");
   setMtime("p.md", t0);
   h.edits.changed("p.md");
-  h.answer = "cancel";
-  await assert.rejects(sync(true), /cancel/);
-  assert.deepEqual(h.events, ["pending", "review"]);
+  await sync(true);
   assert.equal(h.backups.length, 2);
   assert.deepEqual(
     h.backups.map((row) => row.content),
@@ -325,13 +307,12 @@ test("manual sync still requires review, backups and explicit choice for conflic
   );
   assert.equal(h.writes.length, 0);
   assert.equal(disk.get("p.md"), "local");
-  assert.equal(cloud.get("p.md"), "remote");
-  assert.equal(state.base.get("p.md"), base);
-  h.answer = "remote";
+  assert.equal(cloud.get("p.md"), "local");
+  assert.notEqual(state.base.get("p.md"), base);
   const done = await sync(true);
   assert.equal(done.waiting.size, 0);
-  assert.equal(disk.get("p.md"), "remote");
-  assert.equal(state.base.get("p.md"), await blobId(encode("remote")));
+  assert.equal(disk.get("p.md"), "local");
+  assert.equal(state.base.get("p.md"), await blobId(encode("local")));
   assert(done.resolved.has("p.md"));
 });
 
@@ -339,8 +320,7 @@ test("manual sync still blocks deleting local content for a remote deletion", as
   const { h, disk, cloud, sync, state } = await example({ "p.md": "disk" });
   const base = state.base.get("p.md")!;
   cloud.delete("p.md");
-  h.answer = "remote";
-  await assert.rejects(sync(true), /已阻止本地删除或非原子覆盖/);
+  assert.match((await sync(true)).waiting.get("p.md")!, /安全/);
   assert.equal(disk.get("p.md"), "disk");
   assert.equal(state.base.get("p.md"), base);
   assert.equal(cloud.has("p.md"), false);
@@ -358,8 +338,7 @@ test("manual sync still blocks non-atomic overwrites and presents the actual rea
   );
   const base = state.base.get("p.md")!;
   cloud.set("p.md", "remote");
-  h.answer = "remote";
-  await assert.rejects(sync(true), /已阻止本地删除或非原子覆盖/);
+  assert.match((await sync(true)).waiting.get("p.md")!, /安全/);
   assert.equal(disk.get("p.md"), "disk");
   assert.equal(cloud.get("p.md"), "remote");
   assert.equal(state.base.get("p.md"), base);
@@ -394,16 +373,10 @@ test("settling completed manual paths clears wall time and monotonic cooldown re
   const persisted: [string, number][][] = [];
   const edits = new Edits([], (entries) => persisted.push(entries));
   edits.changed("p.md");
-  const before = edits.begin(
-    () => false,
-    async () => new Map(),
-  );
+  const before = edits.begin(() => false);
   assert.equal(before.blocked("p.md", "1:5"), "等待冷却");
   edits.settle(["p.md"]);
   assert.deepEqual(persisted.at(-1), []);
-  const after = edits.begin(
-    () => false,
-    async () => new Map(),
-  );
+  const after = edits.begin(() => false);
   assert.equal(after.blocked("p.md", "1:5"), "");
 });

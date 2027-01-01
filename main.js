@@ -12337,7 +12337,7 @@ var Edits = class {
     this.until.set(path, performance.now() + cooldown);
     this.persist([...this.times]);
   }
-  begin(open, review, manual = false, uploadReason) {
+  begin(open, manual = false, uploadReason) {
     const start = this.serial;
     const reason = (p, disk) => manual && uploadReason && disk !== void 0 ? uploadReason(p, disk) : open(p) ? "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F" : "";
     const check = (p, disk) => {
@@ -12347,7 +12347,6 @@ var Edits = class {
         throw new Paused("\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u5C1A\u672A\u540C\u6B65 \xB7 " + p);
     };
     return {
-      review,
       equalReason: (p, text) => {
         const issue = text !== void 0 && uploadReason ? uploadReason(p, text) : open(p) ? "\u65E0\u6CD5\u786E\u8BA4\u7F16\u8F91\u72B6\u6001" : "";
         return issue || ((this.generation.get(p) ?? 0) > start ? "\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316" : "");
@@ -12753,6 +12752,15 @@ function splitConflict(text) {
     }
   };
 }
+function lineContainment(a, b) {
+  const lines = (s) => s.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const left = lines(a), right = lines(b);
+  if (!a || !b) return true;
+  const [short, long] = left.length <= right.length ? [left, right] : [right, left];
+  let i = 0;
+  for (const line of long) if (line === short[i]) i++;
+  return i === short.length;
+}
 
 // src/sync/run.ts
 init_model();
@@ -12770,14 +12778,6 @@ function checkNames(paths) {
       if (names.has(key.slice(0, i))) throw Error("\u6587\u4EF6\u4E0E\u76EE\u5F55\u540C\u540D\uFF1A" + key);
       i = key.indexOf("/", i + 1);
     }
-  }
-}
-function sibling(path, taken) {
-  const dot = path.lastIndexOf(".");
-  const i = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
-  for (let n = 1; ; n++) {
-    const name = path.slice(0, i) + " (remote" + (n === 1 ? "" : " " + n) + ")" + path.slice(i);
-    if (!taken.has(name.normalize("NFC").toLowerCase())) return name;
   }
 }
 function matches(a, b) {
@@ -12839,7 +12839,6 @@ async function scan2(run) {
     ])
   ];
   checkNames(all.filter((p) => !paddedPath(p)));
-  const taken = new Set(all.map((p) => p.normalize("NFC").toLowerCase()));
   const rules = /* @__PURE__ */ new Map();
   for (const p of stamps.keys())
     if (/(^|\/)\.gitignore$/.test(p) && !skipped(p) && !protectedPath(p)) {
@@ -12892,7 +12891,7 @@ async function scan2(run) {
       report.equal.push(p);
       continue;
     }
-    if (first && l && r && !base && snap?.checkout) {
+    if (l && r && !base && snap?.checkout) {
       base = snap.checkout.get(p);
       if (base) initial.set(p, base);
     }
@@ -12913,7 +12912,6 @@ async function scan2(run) {
     links,
     paths,
     upstream,
-    taken,
     excluded,
     stamps,
     mark
@@ -12953,7 +12951,7 @@ async function synchronize(run) {
   let plan = await guardedScan(run.quick);
   if (!plan) {
     run.progress(0, 0, 0, 0);
-    return { uploaded: 0, changed: 0, conflicts: 0 };
+    return { uploaded: 0, changed: 0, conflicts: 0, localPriority: 0 };
   }
   let choice = "merge";
   if (plan.first || plan.report.removed.length > 10 || plan.paths.length > 100) {
@@ -12977,12 +12975,12 @@ async function synchronize(run) {
       changed = true;
     }
   }
-  const { head, here, report, initial, links, paths, upstream, taken, mark } = plan;
+  const { head, here, report, initial, links, paths, upstream, mark } = plan;
   check();
   const protection = run.protection;
   const waiting = protection?.waiting ?? /* @__PURE__ */ new Map();
-  const decisions = /* @__PURE__ */ new Map();
-  const timed = /* @__PURE__ */ new Map();
+  const directions = /* @__PURE__ */ new Map();
+  const backedUp = /* @__PURE__ */ new Set();
   const merges = /* @__PURE__ */ new Map();
   const download = async (id, p) => {
     check();
@@ -13014,8 +13012,8 @@ async function synchronize(run) {
   };
   const bases = initial.size ? new Map(state.base) : state.base;
   for (const [p, id] of initial) bases.set(p, id);
+  const invalidTimes = /* @__PURE__ */ new Set();
   if (protection) {
-    const invalidTimes = /* @__PURE__ */ new Set();
     for (const p of paths) {
       const id = here.get(p);
       if (!run.uncertain?.has(p) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
@@ -13029,12 +13027,14 @@ async function synchronize(run) {
         plan.stamps.get(p),
         protection.uploads?.get(p)
       );
-      if (reason === "\u4FEE\u6539\u65F6\u95F4\u5F02\u5E38" && choice === "merge" && id && upstream.has(p) && /\.md$/i.test(p) && !state.conflicts.has(p) && (!bases.has(p) || run.uncertain?.has(p)))
+      if (reason === "\u4FEE\u6539\u65F6\u95F4\u5F02\u5E38" && choice === "merge" && id && upstream.has(p) && !state.conflicts.has(p) && (run.uncertain?.has(p) || id !== bases.get(p) && upstream.get(p) !== bases.get(p)))
         invalidTimes.add(p);
       else if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
       throw new Paused("\u8986\u76D6\u8303\u56F4\u5185\u6709\u7F16\u8F91\u6216\u51B7\u5374\u4E2D\u7684\u6587\u4EF6\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u786E\u8BA4");
+  }
+  {
     const candidates2 = riskPaths(
       paths.filter((p) => !waiting.has(p) && !state.conflicts.has(p)),
       here,
@@ -13043,13 +13043,18 @@ async function synchronize(run) {
       choice,
       local.canUpdate,
       run.uncertain,
-      local.canStage
+      protection ? local.canStage : true
     );
-    const risks = [];
     let historyBudget = 10;
     for (const risk of candidates2) {
       const { path, local: left, remote: right } = risk;
+      if (choice !== "merge") {
+        if (choice === "remote" && risk.manualOnly)
+          throw new Paused("\u65E0\u6CD5\u5B89\u5168\u5199\u5165\u6216\u5220\u9664 \xB7 " + path);
+        continue;
+      }
       const ancestor = risk.recovery ? void 0 : bases.get(path);
+      const unsafeIncoming = risk.manualOnly && ancestor && left === ancestor;
       const prior = run.previousRisks?.get(path);
       const legacyReview = run.completedReview && prior?.mergeable && prior.manualOnly === false && prior.local === left && prior.remote === right;
       if (risk.recovery && (run.interruptedSession || !prior?.recovery || prior.guarded || // Before the write journal, a copied remote blob could have a
@@ -13058,12 +13063,11 @@ async function synchronize(run) {
         risk.interrupted = true;
         risk.guarded = true;
       }
-      if (!ancestor && left && right && /\.md$/i.test(path))
-        risk.reason = "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u65E0\u6CD5\u533A\u5206\u65B0\u589E\u548C\u5220\u9664\uFF0C\u8BF7\u9009\u62E9\u7248\u672C";
-      if (choice === "merge" && left && right && !risk.manualOnly && /\.md$/i.test(path)) {
+      let incoming;
+      if (!unsafeIncoming && left && right && /\.(?:md|txt|markdown|csv|css|js|ts|json|ya?ml|html|xml)$/i.test(path)) {
         const bytes = await at(path, left);
         if (!bytes) throw new Paused("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316");
-        const incoming = await download(right, path);
+        incoming = await download(right, path);
         const original = ancestor ? await download(ancestor, path) : void 0;
         const text = (data) => {
           try {
@@ -13074,7 +13078,8 @@ async function synchronize(run) {
         };
         const a = text(bytes), b = text(incoming), base = original && text(original);
         if (a !== void 0 && b !== void 0 && (!original || base !== void 0)) {
-          if (!ancestor && // A failed session guard can leave a fresh mtime from a partial
+          const contained = !ancestor && lineContainment(a, b);
+          if (contained && // A failed session guard can leave a fresh mtime from a partial
           // sync. A per-file legacy review alone does not imply that failure.
           !run.interruptedSession && !risk.interrupted && run.pendingWrites?.get(path) !== left && !invalidTimes.has(path) && plan.fileTime && local.stamp && historyBudget > 0 && !hasMarkers(a) && !hasMarkers(b)) {
             const stamp2 = plan.stamps.get(path);
@@ -13092,78 +13097,48 @@ async function synchronize(run) {
               check();
               if (committed !== void 0 && plausible(committed) && Math.floor(modified / 1e3) !== Math.floor(committed / 1e3)) {
                 await at(path, left);
-                timed.set(path, modified > committed ? "local" : "remote");
+                if (modified < committed && risk.manualOnly)
+                  waiting.set(path, "\u5BBF\u4E3B\u4E0D\u652F\u6301\u5B89\u5168\u66FF\u6362");
+                else
+                  directions.set(
+                    path,
+                    modified > committed ? "local" : "remote"
+                  );
                 continue;
               }
-              risk.reason = "\u5171\u540C\u57FA\u7EBF\u672A\u6838\u5B9E\uFF0C\u6587\u4EF6\u65F6\u95F4\u76F8\u540C\u6216\u4E0D\u53EF\u4FE1\uFF0C\u8BF7\u9009\u62E9\u7248\u672C";
             }
           }
-          const result = mergeText(
-            base,
-            a,
-            b,
-            run.branch,
-            !!ancestor && run.daily(path)
-          );
-          if (ancestor && !result.conflict) {
-            merges.set(path, result);
-            continue;
-          }
-          if (result.conflict && splitConflict(result.text)) {
-            merges.set(path, result);
-            risk.mergeable = true;
+          if (base !== void 0 || !contained && run.daily(path) && !run.interruptedSession && !risk.interrupted && run.pendingWrites?.get(path) !== left && !hasMarkers(a) && !hasMarkers(b)) {
+            const result = mergeText(base, a, b, run.branch, run.daily(path));
+            if (!result.conflict && (base !== void 0 || result.text !== a && result.text !== b)) {
+              if (risk.manualOnly && result.text !== a)
+                waiting.set(path, "\u5BBF\u4E3B\u4E0D\u652F\u6301\u5B89\u5168\u66FF\u6362");
+              else merges.set(path, result);
+              continue;
+            }
           }
         }
       }
-      risks.push(risk);
-    }
-    if (risks.length) {
-      for (const risk of risks)
-        if (protection.uploads?.has(risk.path)) {
-          risk.manualOnly = true;
-          risk.reason += " \xB7 \u6587\u4EF6\u5DF2\u6253\u5F00\uFF0C\u5982\u9700\u4FDD\u7559\u8FDC\u7AEF\u8BF7\u5148\u5173\u95ED\u6587\u4EF6";
-        }
-      protection.pending?.(risks);
-      for (const r of risks) {
-        const bytes = await at(r.path, r.local);
-        if (bytes) await local.backup(r.path, bytes, "\u672C\u5730 \xB7 " + r.reason);
-        else
-          await local.backup(
-            r.path,
-            encode("\u672C\u5730\u4E0D\u5B58\u5728 \xB7 " + r.path),
-            "\u672C\u5730\u5220\u9664\u8BB0\u5F55"
-          );
-        if (r.remote) {
-          const other = await remote.read(r.remote, r.path);
-          if (await blobId(other) !== r.remote)
-            throw Error("\u8FDC\u7AEF\u5907\u4EFD\u6821\u9A8C\u5931\u8D25");
-          await local.backup(r.path, other, "\u8FDC\u7AEF \xB7 " + r.reason);
-        } else
-          await local.backup(
-            r.path,
-            encode("\u8FDC\u7AEF\u4E0D\u5B58\u5728 \xB7 " + r.path),
-            "\u8FDC\u7AEF\u5220\u9664\u8BB0\u5F55"
-          );
+      const current = await at(path, left);
+      await local.backup(
+        path,
+        current ?? encode("\u672C\u5730\u4E0D\u5B58\u5728 \xB7 " + path),
+        current ? "\u51B2\u7A81\u524D\u672C\u5730" : "\u672C\u5730\u5220\u9664\u8BB0\u5F55"
+      );
+      await local.backup(
+        path,
+        right ? incoming ?? await download(right, path) : encode("\u8FDC\u7AEF\u4E0D\u5B58\u5728 \xB7 " + path),
+        right ? unsafeIncoming ? "\u6682\u7F13\u66FF\u6362\u524D\u8FDC\u7AEF" : "\u672C\u5730\u4F18\u5148\u524D\u8FDC\u7AEF" : "\u8FDC\u7AEF\u5220\u9664\u8BB0\u5F55"
+      );
+      await at(path, left);
+      if (unsafeIncoming) {
+        waiting.set(path, "\u5BBF\u4E3B\u4E0D\u652F\u6301\u5B89\u5168\u66FF\u6362\u6216\u5220\u9664");
+        continue;
       }
-      await verify();
-      if (run.background) {
-        for (const r of risks) waiting.set(r.path, "\u7B49\u5F85\u786E\u8BA4");
-      } else {
-        const answers = await protection.review(risks);
-        await verify();
-        for (const r of risks) {
-          await at(r.path, r.local);
-          const answer = answers.get(r.path);
-          if (!answer) throw new Paused("\u5C1A\u672A\u9009\u62E9 \xB7 " + r.path);
-          if (answer === "remote" && r.manualOnly)
-            throw new Paused(
-              "\u5DF2\u963B\u6B62\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\uFF0C\u8BF7\u5728\u540C\u6B65\u72B6\u6001 \u2192 \u672C\u673A\u5907\u4EFD\u4E2D\u6838\u5BF9 \xB7 " + r.path
-            );
-          if (answer === "both" && !r.mergeable) throw new Paused("\u65E0\u6CD5\u5408\u5E76");
-          decisions.set(r.path, answer);
-        }
-      }
+      backedUp.add(path);
+      directions.set(path, "local");
     }
+    if (backedUp.size) await verify();
   }
   if (plan.first || report.removed.length > 10 || paths.length > 100)
     run.approved?.();
@@ -13230,13 +13205,13 @@ async function synchronize(run) {
   const applied = /* @__PURE__ */ new Map();
   const put = async (p, old, bytes) => {
     check();
-    if (old && !decisions.has(p) && (protection || choice === "remote" || state.conflicts.has(p))) {
+    if (old && !backedUp.has(p) && (protection || choice === "remote" || state.conflicts.has(p))) {
       const current = await at(p, old);
       if (current) await local.backup(p, current);
     }
     check();
     await verify();
-    const target = bytes && (timed.has(p) || run.uncertain?.has(p)) ? await blobId(bytes) : void 0;
+    const target = bytes && (directions.has(p) || merges.has(p) || run.uncertain?.has(p)) ? await blobId(bytes) : void 0;
     await recheck(p);
     run.writing?.(p, target);
     try {
@@ -13331,78 +13306,37 @@ async function synchronize(run) {
           continue;
         }
       }
-      const direction = decisions.get(p) ?? timed.get(p) ?? choice;
-      if (direction === "remote" || direction === "merge" && l === base) {
+      const direction = directions.get(p) ?? choice;
+      if (direction === "remote" || direction === "merge" && !merges.has(p) && l === base) {
         await put(p, l, r ? await readRemote(r) : null);
         mark(p, r);
         continue;
       }
-      if (direction === "local" || direction === "merge" && r === base) {
-        if ((direction === "local" || protection && (!l || run.inherited?.has(p))) && r && !decisions.has(p))
+      if (direction === "local" || direction === "merge" && !merges.has(p) && r === base) {
+        if ((direction === "local" || protection && (!l || run.inherited?.has(p))) && r && !backedUp.has(p))
           await local.backup(p, await readRemote(r), "\u8FDC\u7AEF");
         outgoing.set(p, l);
         continue;
       }
-      if (!l || !r) {
-        if (!l && r) await put(p, null, await readRemote(r));
-        state.conflicts.set(p, { kind: "delete", remote: r, local: l ?? r });
-        await save();
-        continue;
-      }
+      const result = merges.get(p);
+      if (!l || !r || !result || result.conflict)
+        throw new Paused("\u65E0\u6CD5\u6838\u5B9E\u5408\u5E76\u8BA1\u5212 \xB7 " + p);
       const right = await readRemote(r);
-      if (!/\.md$/i.test(p)) {
-        const copy = sibling(p, taken);
-        await put(copy, null, right);
-        state.conflicts.set(p, { kind: "both", remote: r, local: l, copy });
-        await save();
-        continue;
-      }
-      const left = await at(p, l);
-      if (!left) throw Error("\u6587\u4EF6\u5DF2\u79FB\u52A8");
-      let result = merges.get(p) ?? mergeText(
-        base ? decode(await get(base, p)) : void 0,
-        decode(left),
-        decode(right),
-        run.branch,
-        run.daily(p)
-      );
-      if (direction === "both") {
-        const parts = splitConflict(result.text);
-        if (!parts) throw new Paused("\u65E0\u6CD5\u5408\u5E76");
-        const text = parts.compose(parts.blocks.map(() => "both"));
-        result = {
-          text: result.text.includes("\r\n") ? text.replaceAll("\n", "\r\n") : text,
-          conflict: false
-        };
-      }
       const bytes = encode(result.text);
       const merged = await blobId(bytes);
       state.writing = {
         path: p,
         after: merged,
         remote: r,
-        markers: result.conflict
+        markers: false
       };
-      if (result.conflict) {
-        await local.backup(p, right);
-        state.conflicts.set(p, { kind: "markers", local: l, remote: r });
+      if (merged !== r) await local.backup(p, right, "\u5408\u5E76\u524D\u8FDC\u7AEF");
+      if (merged !== l) {
         await save();
-        try {
-          await put(p, l, bytes);
-        } catch (e) {
-          state.conflicts.delete(p);
-          throw e;
-        }
-      } else {
-        if (protection && merged !== r && !decisions.has(p))
-          await local.backup(p, right, "\u5408\u5E76\u524D\u8FDC\u7AEF");
-        if (merged !== l) {
-          await save();
-          await put(p, l, bytes);
-        }
-        mark(p, r);
-        if (merged !== r) outgoing.set(p, merged);
+        await put(p, l, bytes);
       }
+      mark(p, r);
+      if (merged !== r) outgoing.set(p, merged);
       state.writing = void 0;
       await save();
     }
@@ -13415,7 +13349,12 @@ async function synchronize(run) {
       if (!/\.md$/i.test(p)) continue;
       const b = await at(p, id);
       if (!b) continue;
-      const text = decode(b);
+      let text;
+      try {
+        text = decode(b);
+      } catch {
+        continue;
+      }
       if (/^<<<<<<< HEAD\r?$/m.test(text) && /^>>>>>>> origin\//m.test(text)) {
         state.conflicts.set(p, {
           kind: "markers",
@@ -13490,6 +13429,7 @@ async function synchronize(run) {
     completedHead = newHead;
     return {
       uploaded: count,
+      localPriority: [...backedUp].filter((p) => outgoing.has(p)).length,
       changed: paths.length,
       conflicts: state.conflicts.size
     };
@@ -13535,7 +13475,7 @@ var import_obsidian12 = require("obsidian");
 init_model();
 var slug = false ? "" : "daily-folio";
 var clientId = false ? "" : "Iv23lirlF54EwsJEjnmc";
-var syncHint = "\u81EA\u52A8\u540C\u6B65\u4FDD\u62A4\u6253\u5F00\u7684\u6587\u4EF6\uFF0C\u6700\u8FD1\u4FEE\u6539\u540E\u7B49\u5F85 5 \u5206\u949F\u3002\u624B\u52A8\u540C\u6B65\u53EF\u7ACB\u5373\u4E0A\u4F20\u5DF2\u4FDD\u5B58\u4E14\u4E0E\u78C1\u76D8\u4E00\u81F4\u7684\u6253\u5F00\u7B14\u8BB0\u3002\u8F93\u5165\u3001\u7EC4\u8BCD\u3001\u4FDD\u5B58\u4E2D\u3001\u6709\u8349\u7A3F\u6216\u65E0\u6CD5\u6838\u5B9E\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0\u3002\u8FDC\u7AEF\u6539\u52A8\u4ECD\u9700\u5173\u95ED\u7F16\u8F91\u5668\u540E\u6838\u5BF9\u3002";
+var syncHint = "\u81EA\u52A8\u540C\u6B65\u4FDD\u62A4\u6253\u5F00\u7684\u6587\u4EF6\uFF0C\u6700\u8FD1\u4FEE\u6539\u540E\u7B49\u5F85 5 \u5206\u949F\u3002\u624B\u52A8\u540C\u6B65\u53EF\u7ACB\u5373\u4E0A\u4F20\u5DF2\u4FDD\u5B58\u4E14\u4E0E\u78C1\u76D8\u4E00\u81F4\u7684\u6253\u5F00\u7B14\u8BB0\u3002\u8F93\u5165\u3001\u7EC4\u8BCD\u3001\u4FDD\u5B58\u4E2D\u3001\u6709\u8349\u7A3F\u6216\u65E0\u6CD5\u6838\u5B9E\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0\u3002\u8FDC\u7AEF\u6539\u52A8\u4ECD\u9700\u5173\u95ED\u7F16\u8F91\u5668\u540E\u6838\u5BF9\u3002\u65E0\u6CD5\u81EA\u52A8\u5408\u5E76\u65F6\u5148\u5907\u4EFD\u8FDC\u7AEF\uFF0C\u518D\u4FDD\u7559\u672C\u5730\uFF08\u542B\u5220\u9664\uFF09\u3002";
 function button2(el, label2, action2, primary = false) {
   const b = el.createEl("button", {
     text: label2,
@@ -14246,33 +14186,18 @@ var SyncUI = class {
       );
       this.updateManual(manual);
       paths.empty();
-      const reviewPaths = new Set(s.risks.map((r) => r.path));
-      for (const [p, reason] of s.waiting)
-        if (!reviewPaths.has(p))
-          paths.createEl("small", { text: p + " \xB7 " + reason });
+      for (const [path, reason] of s.waiting)
+        paths.createEl("small", { text: path + " \xB7 " + reason });
       for (const r of s.risks) {
-        paths.createEl("small", {
-          text: r.path + " \xB7 " + r.reason + (s.waiting.has(r.path) ? " \xB7 " + s.waiting.get(r.path) : "") + " \xB7 \u5F85\u5BA1\u67E5" + (r.manualOnly ? "\u3002\u5DF2\u963B\u6B62\u672C\u5730\u5199\u5220\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9\uFF0C\u624B\u52A8\u5904\u7406\u540E\u91CD\u65B0\u540C\u6B65\u3002" : "")
-        });
-        if (r.original)
+        if (r.original) {
+          paths.createEl("small", { text: r.path + " \xB7 " + r.reason });
           button2(
             paths,
             "\u5DF2\u6838\u5BF9\u5E76\u4FDD\u7559\u5F53\u524D\u6587\u4EF6\u72B6\u6001",
             () => s.acknowledgeOriginal(r)
           );
-        else {
-          const action2 = button2(
-            paths,
-            (r.mergeable ? "\u9009\u62E9\u7248\u672C\u6216\u5408\u5E76 \xB7 " : "\u9009\u62E9\u7248\u672C \xB7 ") + r.path,
-            () => {
-              if (s.showingProgress) return;
-              this.selectedRisk = r.path;
-              m.close();
-              s.requestReview();
-            }
-          );
-          action2.disabled = s.showingProgress;
-        }
+        } else if (!s.waiting.has(r.path))
+          paths.createEl("small", { text: r.path + " \xB7 \u7B49\u5F85\u91CD\u65B0\u540C\u6B65" });
       }
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -14379,68 +14304,6 @@ var SyncUI = class {
     filter.oninput = show;
     show();
   }
-  reviewRisks(rows) {
-    const m = this.modal("\u9009\u62E9\u8981\u4FDD\u7559\u7684\u7248\u672C"), el = m.contentEl;
-    el.createEl("p", {
-      text: "\u5DF2\u5907\u4EFD\u53CC\u65B9\u7248\u672C\u3002\u5173\u95ED\u540E\u4FDD\u7559\u5F85\u5BA1\uFF0C\u7A0D\u540E\u53EF\u5728\u540C\u6B65\u72B6\u6001\u4E2D\u5BFC\u51FA\u5907\u4EFD\u3002"
-    });
-    const options = /* @__PURE__ */ new Map();
-    for (const r of rows) {
-      const row = el.createEl("label", { text: r.path + " \xB7 " + r.reason });
-      const select = row.createEl("select", { attr: { "aria-label": r.path } });
-      select.createEl("option", { text: "\u8BF7\u9009\u62E9", value: "" });
-      select.createEl("option", {
-        text: r.local ? (r.remote ? "\u4FDD\u7559\u672C\u5730\u5E76\u8986\u76D6\u8FDC\u7AEF " : "\u4FDD\u7559\u672C\u5730\u5E76\u91CD\u65B0\u4E0A\u4F20 ") + r.local.slice(0, 8) : "\u5220\u9664\u8FDC\u7AEF\u6587\u4EF6",
-        value: "local"
-      });
-      if (r.manualOnly)
-        row.createEl("small", {
-          text: "\u672C\u5730\u5220\u9664\u6216\u975E\u539F\u5B50\u8986\u76D6\u5DF2\u963B\u6B62\uFF0C\u4EC5\u53EF\u4FDD\u7559\u672C\u5730\uFF1B\u5173\u95ED\u53EF\u4FDD\u7559\u5F85\u5BA1\u3002"
-        });
-      else
-        select.createEl("option", {
-          text: r.remote ? "\u4FDD\u7559\u8FDC\u7AEF " + r.remote.slice(0, 8) : "\u4FDD\u7559\u8FDC\u7AEF\u5220\u9664",
-          value: "remote"
-        });
-      if (r.mergeable)
-        select.createEl("option", {
-          text: "\u5408\u5E76\uFF08\u51B2\u7A81\u6BB5\u5148\u672C\u5730\u540E\u8FDC\u7AEF\uFF09",
-          value: "both"
-        });
-      options.set(r.path, select);
-    }
-    if (this.selectedRisk) options.get(this.selectedRisk)?.focus();
-    this.selectedRisk = void 0;
-    const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
-    return new Promise(
-      (resolve, reject) => {
-        const close = m.onClose.bind(m);
-        m.onClose = () => {
-          close();
-          reject(new Paused("\u7B49\u5F85\u786E\u8BA4"));
-        };
-        let armed = false;
-        const confirm = button2(el, "\u6838\u5BF9\u9009\u62E9", () => {
-          const answers = /* @__PURE__ */ new Map();
-          for (const [p, select] of options) {
-            if (select.value !== "local" && select.value !== "remote" && select.value !== "both")
-              throw Error("\u8BF7\u9009\u62E9\u7248\u672C \xB7 " + p);
-            answers.set(p, select.value);
-          }
-          if (!armed) {
-            armed = true;
-            for (const select of options.values()) select.disabled = true;
-            confirm.setText(
-              onlyLocal ? "\u786E\u8BA4\u4FDD\u7559\u672C\u5730\u7248\u672C" : "\u786E\u8BA4\u6267\u884C\u6240\u9009\u8986\u76D6\u4E0E\u5220\u9664"
-            );
-            return;
-          }
-          resolve(answers);
-          m.close();
-        });
-      }
-    );
-  }
   reviewControls(el, report, first, submit) {
     const summary = el.createEl("details", { cls: "df-sync-summary" });
     summary.createEl("summary", {
@@ -14471,7 +14334,10 @@ var SyncUI = class {
     const select = el.createEl("label", { text: "\u540C\u6B65\u65B9\u5F0F" }).createEl("select", {
       attr: { "aria-label": "\u540C\u6B65\u7B56\u7565" }
     });
-    select.createEl("option", { value: "merge", text: "\u5408\u5E76\uFF0C\u4FDD\u7559\u53CC\u65B9\u4FEE\u6539" });
+    select.createEl("option", {
+      value: "merge",
+      text: "\u81EA\u52A8\u5408\u5E76\uFF0C\u51B2\u7A81\u65F6\u5907\u4EFD\u8FDC\u7AEF\u5E76\u4FDD\u7559\u672C\u5730"
+    });
     if (first) {
       select.createEl("option", {
         value: "local",
@@ -14524,7 +14390,6 @@ var SyncController = class {
     this.policy = new Policy();
     this.busy = false;
     this.pollingReview = false;
-    this.reviewRequested = false;
     this.status = "\u5F85\u540C\u6B65";
     this.last = "";
     this.log = [];
@@ -14577,16 +14442,12 @@ var SyncController = class {
   get showingProgress() {
     return this.busy && !(this.pollingReview && this.awaitingUser && this.risks.length);
   }
-  requestReview() {
-    if (this.busy && this.pollingReview) this.reviewRequested = true;
-    else this.trigger("manual");
-  }
   get needsCount() {
     return !this.countVerified || this.changed.has("*");
   }
   get displayLabel() {
-    const name = this.label === "\u5F85\u5BA1\u67E5" && this.risks.length ? "\u9700\u786E\u8BA4 " + this.risks.length + " \u9879" : this.label;
-    if (this.lastError && !this.busy && name === "\u5F85\u540C\u6B65")
+    const name = this.label === "\u5F85\u5BA1\u67E5" && this.risks.length ? this.risks.some((r) => r.original) ? "\u539F\u4EF6\u6709\u65B0\u5199\u5165\uFF0C\u8BF7\u6838\u5BF9\u5907\u4EFD" : this.status === "\u5F85\u540C\u6B65" ? "\u5F85\u91CD\u65B0\u540C\u6B65" : this.status : this.label;
+    if (this.lastError && !this.busy && (name === "\u5F85\u540C\u6B65" || this.awaitingUser))
       return "\u540C\u6B65\u5931\u8D25 \xB7 " + this.lastError;
     if (!this.needsCount || this.busy) return name;
     const reason = name !== this.status && this.status !== "\u5DF2\u540C\u6B65" && this.status !== "\u5F85\u540C\u6B65" ? " \xB7 " + this.status : "";
@@ -14679,7 +14540,7 @@ var SyncController = class {
     return !!import_obsidian13.Platform.isMobile;
   }
   get label() {
-    return this.showingProgress ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.seenNetworkLoss || this.policy.offline && !this.policy.manual ? "\u79BB\u7EBF\u4F7F\u7528" : this.awaitingUser ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
+    return this.showingProgress ? "\u540C\u6B65\u4E2D \xB7 " + this.progress : this.seenNetworkLoss || this.policy.offline && !this.policy.manual ? "\u79BB\u7EBF\u4F7F\u7528" : this.awaitingUser && (!this.waiting.size || this.risks.some((r) => r.original)) ? "\u5F85\u5BA1\u67E5" : this.policy.offline ? "\u79BB\u7EBF\u4F7F\u7528" : this.state.conflicts.size ? "\u5B58\u5728\u51B2\u7A81 \xB7 " + this.state.conflicts.size : this.status;
   }
   get network() {
     const nav = window.navigator;
@@ -14978,7 +14839,7 @@ var SyncController = class {
     this.screen.stop();
     if (this.busy && this.watchedBinding)
       this.blockedBindings.add(this.watchedBinding);
-    this.pollingReview = this.reviewRequested = false;
+    this.pollingReview = false;
     this.session++;
     this.echo = void 0;
     this.pendingEvent.clear();
@@ -15024,10 +14885,7 @@ var SyncController = class {
       if (this.plugin.protectedEditor(path))
         throw new Error("\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5");
     };
-    const guard = this.edits.begin(
-      (p) => this.plugin.protectedEditor(p),
-      async () => /* @__PURE__ */ new Map()
-    );
+    const guard = this.edits.begin((p) => this.plugin.protectedEditor(p));
     const store = this.store;
     const desktop = this.c.engine === "git" ? await this.desktop(this.c, check) : null;
     const local = localVault(
@@ -15130,7 +14988,7 @@ var SyncController = class {
     el.toggleClass("is-syncing", this.showingProgress);
     el.toggleClass(
       "has-conflicts",
-      !this.showingProgress && (this.awaitingUser || !!this.state.conflicts.size)
+      !this.showingProgress && (this.risks.some((r) => r.original) || !!this.state.conflicts.size)
     );
   }
   paint() {
@@ -15229,7 +15087,7 @@ var SyncController = class {
     };
     const before = state.conflicts.size;
     let recover;
-    const completedReview = this.countVerified && !this.changed.size && this.awaitingUser;
+    const completedReview = this.countVerified && this.awaitingUser;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
     let audit;
@@ -15243,28 +15101,9 @@ var SyncController = class {
       if (this.storageFailed) this.edits.flush();
       const protection = this.edits.begin(
         (p) => this.plugin.protectedEditor(p),
-        async (risks) => {
-          check();
-          if (why !== "manual") throw new Paused("\u7B49\u5F85\u786E\u8BA4");
-          this.screen.stop();
-          const answers = await ui.reviewRisks(risks);
-          check();
-          keepAwake();
-          return answers;
-        },
         why === "manual",
         (p, disk) => this.plugin.uploadReason(p, disk)
       );
-      protection.pending = (risks) => {
-        check();
-        this.risks = [
-          ...risks,
-          ...this.risks.filter((r) => protection.waiting.has(r.path))
-        ];
-        this.pending(true);
-        if (why !== "manual") this.pollingReview = true;
-        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
-      };
       const resolved = /* @__PURE__ */ new Set();
       const settled = /* @__PURE__ */ new Set();
       const { remote, safe } = await this.connection(c, check);
@@ -15405,7 +15244,6 @@ var SyncController = class {
         scanGuard,
         interruptedSession: recovering || armedScan,
         previousRisks: new Map(this.risks.map((r) => [r.path, r])),
-        background: why !== "manual",
         inherited: this.inherited,
         writing: (path, target) => {
           if (path && target) {
@@ -15441,11 +15279,7 @@ var SyncController = class {
             }
             for (const p of differences) this.changed.add(p);
             this.waiting = waiting;
-            this.risks = this.risks.filter((r) => differences.has(r.path));
-            this.app.saveLocalStorage(
-              "daily-folio-risks-" + c.binding,
-              this.risks
-            );
+            for (const row of this.risks) this.changed.add(row.path);
           };
         },
         quick: !recovering && quick && !dirty.size,
@@ -15529,10 +15363,11 @@ var SyncController = class {
         saveWrites();
       }
       this.waiting = protection.waiting;
+      for (const path of this.waiting.keys()) this.changed.add(path);
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter(
-        (r) => !!r.original || r.recovery && this.waiting.has(r.path) || this.waiting.get(r.path) === "\u7B49\u5F85\u786E\u8BA4"
+        (r) => !!r.original || this.waiting.has(r.path)
       );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
@@ -15579,17 +15414,18 @@ var SyncController = class {
       }
       this.status = this.waiting.size ? "\u5C1A\u672A\u540C\u6B65 \xB7 " + this.waiting.size + " \u9879 \xB7 " + [...new Set(this.waiting.values())].join("\u3001") : this.changed.size ? "\u5F85\u540C\u6B65" : "\u5DF2\u540C\u6B65";
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
-      const reviewKey = this.risks.map((r) => JSON.stringify([r.path, r.local, r.remote])).sort().join("|");
+      const originals = this.risks.filter((r) => r.original);
+      const reviewKey = originals.map((r) => JSON.stringify([r.path, r.local, r.remote])).sort().join("|");
       if (why === "manual" || result.changed && (!reviewKey || reviewKey !== this.notifiedReview || result.changed !== this.risks.length))
         this.record(
-          "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + (this.risks.length ? " \u9879\uFF0C\u9700\u786E\u8BA4 " : " \u9879\uFF0C\u51B2\u7A81 ") + (this.risks.length || result.conflicts) + " \u9879"
+          "\u68C0\u67E5 " + result.changed + " \u9879\uFF0C\u4E0A\u4F20 " + result.uploaded + (this.waiting.size ? " \u9879\uFF0C\u6682\u7F13 " : " \u9879\uFF0C\u51B2\u7A81 ") + (this.waiting.size || result.conflicts) + " \u9879" + (result.localPriority ? "\uFF0C\u5DF2\u5907\u4EFD\u5E76\u4FDD\u7559\u672C\u5730 " + result.localPriority + " \u9879" : "")
         );
       this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
       if (why !== "manual" && reviewKey && reviewKey !== this.notifiedReview)
         new import_obsidian13.Notice(
-          "\u9700\u786E\u8BA4 " + this.risks.length + " \u9879\uFF0C\u8BF7\u70B9\u4E91\u56FE\u6807\u9009\u62E9\u7248\u672C\u6216\u5408\u5E76",
+          "\u539F\u4EF6\u6709\u65B0\u5199\u5165 " + originals.length + " \u9879\uFF0C\u8BF7\u4ECE\u672C\u673A\u5907\u4EFD\u5BFC\u51FA\u6838\u5BF9",
           7e3
         );
       this.notifiedReview = reviewKey;
@@ -15663,10 +15499,7 @@ var SyncController = class {
         this.busy = false;
         this.progress = "";
         this.pollingReview = false;
-        const review = this.reviewRequested;
-        this.reviewRequested = false;
         this.paint();
-        if (review && this.risks.length) this.trigger("manual");
       }
     }
   }

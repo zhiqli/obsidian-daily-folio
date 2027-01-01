@@ -138,3 +138,18 @@ export function splitConflict(text: string) {
     },
   };
 }
+
+// Subsequence, not substring: edits to a partial line are replacements.
+// Which side removed lines remains unknowable without directional evidence.
+export function lineContainment(a: string, b: string) {
+  const lines = (s: string) =>
+    s.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const left = lines(a),
+    right = lines(b);
+  if (!a || !b) return true;
+  const [short, long] =
+    left.length <= right.length ? [left, right] : [right, left];
+  let i = 0;
+  for (const line of long) if (line === short[i]) i++;
+  return i === short.length;
+}

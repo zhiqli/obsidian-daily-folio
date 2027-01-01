@@ -81,86 +81,35 @@ function setup() {
   return { window, doc, noticed: notices, DailyFolio, SyncUI, riskPaths };
 }
 
-test("manual-only review dialog only offers and confirms the local choice", async () => {
-  const { doc, SyncUI } = setup();
-  const ui = new SyncUI({
-    app: {},
-    plugin: {},
-    c: {},
-    policy: {},
-    paint: noop,
-  });
-  const pending = ui.reviewRisks([
-    {
-      path: "note.md",
-      local: "aaaaaaaa",
-      remote: null,
-      reason: "远端已删除或不存在",
-      manualOnly: true,
+for (const manualOnly of [true, false])
+  test(
+    "legacy risk has a backup entry and no version dialog " + manualOnly,
+    () => {
+      const { doc, SyncUI } = setup();
+      const ui = new SyncUI({
+        app: {},
+        plugin: {},
+        c: {},
+        policy: {},
+        paint: noop,
+        risks: [{ path: "note.md", manualOnly, reason: "旧版冲突" }],
+        state: { conflicts: new Map() },
+        waiting: new Map(manualOnly ? [["note.md", "宿主不支持安全替换"]] : []),
+        displayLabel: "待重新同步",
+        pendingSummary: "待同步 1 项",
+      });
+      ui.panel();
+      const panel = doc.querySelector("aside");
+      assert.match(panel.textContent, /本机备份/);
+      assert.match(
+        panel.textContent,
+        manualOnly ? /宿主不支持安全替换/ : /等待重新同步/,
+      );
+      assert(!panel.querySelector("select"));
+      assert.doesNotMatch(panel.textContent, /选择版本|核对选择/);
+      assert.equal(doc.querySelectorAll("aside").length, 1);
     },
-  ]);
-  const aside = doc.querySelector("aside");
-  const select = aside.querySelector("select");
-  assert.deepEqual(
-    [...select.options].map((option) => option.value),
-    ["", "local"],
   );
-  assert.match(aside.textContent, /仅可保留本地/);
-  select.value = "local";
-  [...aside.querySelectorAll("button")]
-    .find((button) => button.textContent === "核对选择")
-    .click();
-  await tick();
-  assert.equal(
-    [...aside.querySelectorAll("button")].some((button) =>
-      button.textContent.includes("确认执行所选覆盖与删除"),
-    ),
-    false,
-  );
-  const confirm = [...aside.querySelectorAll("button")].find(
-    (button) => button.textContent === "确认保留本地版本",
-  );
-  assert(confirm);
-  confirm.click();
-  assert.equal((await pending).get("note.md"), "local");
-  assert(!doc.querySelector("aside"));
-});
-
-test("normal review dialog keeps the overwrite and delete confirmation", async () => {
-  const { doc, SyncUI } = setup();
-  const ui = new SyncUI({
-    app: {},
-    plugin: {},
-    c: {},
-    policy: {},
-    paint: noop,
-  });
-  const pending = ui.reviewRisks([
-    {
-      path: "note.md",
-      local: "aaaaaaaa",
-      remote: "bbbbbbbb",
-      reason: "双方均已修改",
-      manualOnly: false,
-    },
-  ]);
-  const aside = doc.querySelector("aside");
-  const select = aside.querySelector("select");
-  assert.deepEqual(
-    [...select.options].map((option) => option.value),
-    ["", "local", "remote"],
-  );
-  select.value = "remote";
-  [...aside.querySelectorAll("button")]
-    .find((button) => button.textContent === "核对选择")
-    .click();
-  await tick();
-  [...aside.querySelectorAll("button")]
-    .find((button) => button.textContent === "确认执行所选覆盖与删除")
-    .click();
-  assert.equal((await pending).get("note.md"), "remote");
-});
-
 test("optional draft lookup, warns about backups and keeps old keys", async () => {
   const { window, doc, DailyFolio, SyncUI } = setup();
   const kv = new Map(),

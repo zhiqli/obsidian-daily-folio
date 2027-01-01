@@ -45,16 +45,11 @@ export class SyncController {
   policy = new Policy();
   busy = false;
   private pollingReview = false;
-  private reviewRequested = false;
   get showingProgress() {
     return (
       this.busy &&
       !(this.pollingReview && this.awaitingUser && this.risks.length)
     );
-  }
-  requestReview() {
-    if (this.busy && this.pollingReview) this.reviewRequested = true;
-    else this.trigger("manual");
   }
   status = "待同步";
   last = "";
@@ -88,9 +83,17 @@ export class SyncController {
   get displayLabel() {
     const name =
       this.label === "待审查" && this.risks.length
-        ? "需确认 " + this.risks.length + " 项"
+        ? this.risks.some((r) => r.original)
+          ? "原件有新写入，请核对备份"
+          : this.status === "待同步"
+            ? "待重新同步"
+            : this.status
         : this.label;
-    if (this.lastError && !this.busy && name === "待同步")
+    if (
+      this.lastError &&
+      !this.busy &&
+      (name === "待同步" || this.awaitingUser)
+    )
       return "同步失败 · " + this.lastError;
     if (!this.needsCount || this.busy) return name;
     const reason =
@@ -241,7 +244,8 @@ export class SyncController {
       ? "同步中 · " + this.progress
       : this.seenNetworkLoss || (this.policy.offline && !this.policy.manual)
         ? "离线使用"
-        : this.awaitingUser
+        : this.awaitingUser &&
+            (!this.waiting.size || this.risks.some((r) => r.original))
           ? "待审查"
           : this.policy.offline
             ? "离线使用"
@@ -583,7 +587,7 @@ export class SyncController {
     this.screen.stop();
     if (this.busy && this.watchedBinding)
       this.blockedBindings.add(this.watchedBinding);
-    this.pollingReview = this.reviewRequested = false;
+    this.pollingReview = false;
     this.session++;
     this.echo = undefined;
     this.pendingEvent.clear();
@@ -635,10 +639,7 @@ export class SyncController {
       if (this.plugin.protectedEditor(path))
         throw new Error("文件已打开或有草稿，请稍后再试");
     };
-    const guard = this.edits.begin(
-      (p) => this.plugin.protectedEditor(p),
-      async () => new Map(),
-    );
+    const guard = this.edits.begin((p) => this.plugin.protectedEditor(p));
     const store = this.store;
     const desktop =
       this.c.engine === "git" ? await this.desktop(this.c, check) : null;
@@ -765,7 +766,7 @@ export class SyncController {
     el.toggleClass(
       "has-conflicts",
       !this.showingProgress &&
-        (this.awaitingUser || !!this.state.conflicts.size),
+        (this.risks.some((r) => r.original) || !!this.state.conflicts.size),
     );
   }
   paint() {
@@ -888,8 +889,7 @@ export class SyncController {
     const before = state.conflicts.size;
     // Only a complete scan can replace the recovery queue.
     let recover: (() => void) | undefined;
-    const completedReview =
-      this.countVerified && !this.changed.size && this.awaitingUser;
+    const completedReview = this.countVerified && this.awaitingUser;
     const quick = why === "focus" && this.countVerified && !this.waiting.size;
     this.countVerified = false;
     let audit: (() => Promise<void>) | undefined;
@@ -903,28 +903,9 @@ export class SyncController {
       if (this.storageFailed) this.edits.flush();
       const protection = this.edits.begin(
         (p) => this.plugin.protectedEditor(p),
-        async (risks) => {
-          check();
-          if (why !== "manual") throw new Paused("等待确认");
-          this.screen.stop();
-          const answers = await ui.reviewRisks(risks);
-          check();
-          keepAwake();
-          return answers;
-        },
         why === "manual",
         (p, disk) => this.plugin.uploadReason(p, disk),
       );
-      protection.pending = (risks) => {
-        check();
-        this.risks = [
-          ...risks,
-          ...this.risks.filter((r) => protection.waiting.has(r.path)),
-        ];
-        this.pending(true);
-        if (why !== "manual") this.pollingReview = true;
-        this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
-      };
       const resolved = new Set<string>();
       const settled = new Set<string>();
       const { remote, safe } = await this.connection(c, check);
@@ -1087,7 +1068,6 @@ export class SyncController {
         scanGuard,
         interruptedSession: recovering || armedScan,
         previousRisks: new Map(this.risks.map((r) => [r.path, r])),
-        background: why !== "manual",
         inherited: this.inherited,
         writing: (path, target) => {
           if (path && target) {
@@ -1123,11 +1103,8 @@ export class SyncController {
             }
             for (const p of differences) this.changed.add(p);
             this.waiting = waiting;
-            this.risks = this.risks.filter((r) => differences.has(r.path));
-            this.app.saveLocalStorage(
-              "daily-folio-risks-" + c.binding,
-              this.risks,
-            );
+            // A failed attempt cannot retire a previous recovery row.
+            for (const row of this.risks) this.changed.add(row.path);
           };
         },
 
@@ -1233,13 +1210,11 @@ export class SyncController {
         saveWrites();
       }
       this.waiting = protection.waiting;
+      for (const path of this.waiting.keys()) this.changed.add(path);
       if (why === "manual") this.edits.settle(settled);
       this.edits.flush();
       this.risks = this.risks.filter(
-        (r) =>
-          !!r.original ||
-          (r.recovery && this.waiting.has(r.path)) ||
-          this.waiting.get(r.path) === "等待确认",
+        (r) => !!r.original || this.waiting.has(r.path),
       );
       this.app.saveLocalStorage("daily-folio-risks-" + c.binding, this.risks);
       if (this.awaitingUser && !this.risks.length) this.pending(false);
@@ -1319,7 +1294,8 @@ export class SyncController {
           ? "待同步"
           : "已同步";
       if ([...this.changed].some((p) => !this.waiting.has(p))) this.schedule();
-      const reviewKey = this.risks
+      const originals = this.risks.filter((r) => r.original);
+      const reviewKey = originals
         .map((r) => JSON.stringify([r.path, r.local, r.remote]))
         .sort()
         .join("|");
@@ -1335,16 +1311,19 @@ export class SyncController {
             result.changed +
             " 项，上传 " +
             result.uploaded +
-            (this.risks.length ? " 项，需确认 " : " 项，冲突 ") +
-            (this.risks.length || result.conflicts) +
-            " 项",
+            (this.waiting.size ? " 项，暂缓 " : " 项，冲突 ") +
+            (this.waiting.size || result.conflicts) +
+            " 项" +
+            (result.localPriority
+              ? "，已备份并保留本地 " + result.localPriority + " 项"
+              : ""),
         );
       this.countVerified = true;
       this.lastError = "";
       this.failuresShown.clear();
       if (why !== "manual" && reviewKey && reviewKey !== this.notifiedReview)
         new Notice(
-          "需确认 " + this.risks.length + " 项，请点云图标选择版本或合并",
+          "原件有新写入 " + originals.length + " 项，请从本机备份导出核对",
           7000,
         );
       this.notifiedReview = reviewKey;
@@ -1425,10 +1404,7 @@ export class SyncController {
         this.busy = false;
         this.progress = "";
         this.pollingReview = false;
-        const review = this.reviewRequested;
-        this.reviewRequested = false;
         this.paint();
-        if (review && this.risks.length) this.trigger("manual");
       }
     }
   }

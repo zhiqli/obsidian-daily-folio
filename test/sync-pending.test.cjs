@@ -258,11 +258,12 @@ for (const mobile of [false, true])
               assert.equal(writes.length, action === "state" ? 1 : 0);
               return;
             }
-            let reviews = 0;
-            sync.ui.reviewRisks = async (rows) => {
-              assert.equal(rows[0].manualOnly, true);
-              reviews++;
-              // Insert immediately before admitting a stale remote choice. No write hook
+            let backups = 0;
+            const save = store.backup.bind(store);
+            store.backup = async (...args) => {
+              await save(...args);
+              if (++backups !== 2) return;
+              // Insert immediately after the second backup. No write hook
               // may have to fire to make the new text observable.
               const view = journal
                 ? Object.assign(Object.create(Folio.prototype), {
@@ -278,18 +279,17 @@ for (const mobile of [false, true])
               events["editor-change"](null, { file });
               events.modify(file);
               if (close) views.length = 0;
-              return new Map([[path, "remote"]]);
             };
             sync.trigger("manual");
             await sync.running;
-            assert.equal(reviews, 1);
+            assert.equal(backups, 2);
             assert.equal(disk, draft);
             assert.deepEqual(writes, []);
             assert.equal(
               remote.get(path),
               action === "delete" ? undefined : other,
             );
-            assert.equal(sync.label, "待审查");
+            assert.match(sync.status, /变化/);
             assert.notEqual(sync.status, "已同步");
             assert.equal((await store.load()).base.get(path), id);
             assert(sync.changed.has(path));

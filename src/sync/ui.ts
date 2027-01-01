@@ -1,5 +1,4 @@
 import { Modal, Notice, Setting } from "obsidian";
-import type { Risk } from "./protection";
 import type { Review } from "./run";
 import type { SyncController } from "./controller";
 import { splitConflict, type Choice } from "./merge";
@@ -13,7 +12,7 @@ const slug = typeof GITHUB_APP_SLUG === "undefined" ? "" : GITHUB_APP_SLUG;
 const clientId =
   typeof GITHUB_CLIENT_ID === "undefined" ? "" : GITHUB_CLIENT_ID;
 const syncHint =
-  "自动同步保护打开的文件，最近修改后等待 5 分钟。手动同步可立即上传已保存且与磁盘一致的打开笔记。输入、组词、保存中、有草稿或无法核实的文件会跳过并提示原因。远端改动仍需关闭编辑器后核对。";
+  "自动同步保护打开的文件，最近修改后等待 5 分钟。手动同步可立即上传已保存且与磁盘一致的打开笔记。输入、组词、保存中、有草稿或无法核实的文件会跳过并提示原因。远端改动仍需关闭编辑器后核对。无法自动合并时先备份远端，再保留本地（含删除）。";
 function button(
   el: HTMLElement,
   label: string,
@@ -57,7 +56,6 @@ function link(el: HTMLElement, title: string, href: string) {
 }
 export class SyncUI {
   private dialog?: Modal;
-  private selectedRisk?: string;
   private draw?: () => void;
   private setting?: HTMLElement;
   private manual?: HTMLButtonElement;
@@ -816,39 +814,16 @@ export class SyncUI {
       );
       this.updateManual(manual);
       paths.empty();
-      const reviewPaths = new Set(s.risks.map((r) => r.path));
-      for (const [p, reason] of s.waiting)
-        if (!reviewPaths.has(p))
-          paths.createEl("small", { text: p + " · " + reason });
+      for (const [path, reason] of s.waiting)
+        paths.createEl("small", { text: path + " · " + reason });
       for (const r of s.risks) {
-        paths.createEl("small", {
-          text:
-            r.path +
-            " · " +
-            r.reason +
-            (s.waiting.has(r.path) ? " · " + s.waiting.get(r.path) : "") +
-            " · 待审查" +
-            (r.manualOnly
-              ? "。已阻止本地写删，请从本机备份导出核对，手动处理后重新同步。"
-              : ""),
-        });
-        if (r.original)
+        if (r.original) {
+          paths.createEl("small", { text: r.path + " · " + r.reason });
           button(paths, "已核对并保留当前文件状态", () =>
             s.acknowledgeOriginal(r),
           );
-        else {
-          const action = button(
-            paths,
-            (r.mergeable ? "选择版本或合并 · " : "选择版本 · ") + r.path,
-            () => {
-              if (s.showingProgress) return;
-              this.selectedRisk = r.path;
-              m.close();
-              s.requestReview();
-            },
-          );
-          action.disabled = s.showingProgress;
-        }
+        } else if (!s.waiting.has(r.path))
+          paths.createEl("small", { text: r.path + " · 等待重新同步" });
       }
       for (const [p, item] of s.state.conflicts) {
         const row = paths.createDiv({ cls: "df-conflict-row" });
@@ -960,76 +935,6 @@ export class SyncUI {
     filter.oninput = show;
     show();
   }
-  reviewRisks(rows: Risk[]) {
-    const m = this.modal("选择要保留的版本"),
-      el = m.contentEl;
-    el.createEl("p", {
-      text: "已备份双方版本。关闭后保留待审，稍后可在同步状态中导出备份。",
-    });
-    const options = new Map<string, HTMLSelectElement>();
-    for (const r of rows) {
-      const row = el.createEl("label", { text: r.path + " · " + r.reason });
-      const select = row.createEl("select", { attr: { "aria-label": r.path } });
-      select.createEl("option", { text: "请选择", value: "" });
-      select.createEl("option", {
-        text: r.local
-          ? (r.remote ? "保留本地并覆盖远端 " : "保留本地并重新上传 ") +
-            r.local.slice(0, 8)
-          : "删除远端文件",
-        value: "local",
-      });
-      if (r.manualOnly)
-        row.createEl("small", {
-          text: "本地删除或非原子覆盖已阻止，仅可保留本地；关闭可保留待审。",
-        });
-      else
-        select.createEl("option", {
-          text: r.remote ? "保留远端 " + r.remote.slice(0, 8) : "保留远端删除",
-          value: "remote",
-        });
-      if (r.mergeable)
-        select.createEl("option", {
-          text: "合并（冲突段先本地后远端）",
-          value: "both",
-        });
-      options.set(r.path, select);
-    }
-    if (this.selectedRisk) options.get(this.selectedRisk)?.focus();
-    this.selectedRisk = undefined;
-    const onlyLocal = rows.length > 0 && rows.every((r) => r.manualOnly);
-    return new Promise<Map<string, "local" | "remote" | "both">>(
-      (resolve, reject) => {
-        const close = m.onClose.bind(m);
-        m.onClose = () => {
-          close();
-          reject(new Paused("等待确认"));
-        };
-        let armed = false;
-        const confirm = button(el, "核对选择", () => {
-          const answers = new Map<string, "local" | "remote" | "both">();
-          for (const [p, select] of options) {
-            if (
-              select.value !== "local" &&
-              select.value !== "remote" &&
-              select.value !== "both"
-            )
-              throw Error("请选择版本 · " + p);
-            answers.set(p, select.value);
-          }
-          if (!armed) {
-            armed = true;
-            for (const select of options.values()) select.disabled = true;
-            confirm.setText(
-              onlyLocal ? "确认保留本地版本" : "确认执行所选覆盖与删除",
-            );
-            return;
-          }
-          resolve(answers);
-          m.close();
-        });
-      },
-    );
-  }
   private reviewControls(
     el: HTMLElement,
     report: Report,
@@ -1069,7 +974,10 @@ export class SyncUI {
       .createEl("select", {
         attr: { "aria-label": "同步策略" },
       });
-    select.createEl("option", { value: "merge", text: "合并，保留双方修改" });
+    select.createEl("option", {
+      value: "merge",
+      text: "自动合并，冲突时备份远端并保留本地",
+    });
     if (first) {
       select.createEl("option", {
         value: "local",

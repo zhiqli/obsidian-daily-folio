@@ -138,7 +138,7 @@ test("same-day template, append, true three-way merge and markers", () => {
     "<<<<<<< HEAD\nA\n=======\nB\n>>>>>>> origin/dev",
   );
 });
-test("unresolved markers stay local across retries, unrelated changes commit, resolution propagates", async () => {
+test("local priority avoids markers across retries, unrelated changes commit, resolution propagates", async () => {
   const { disk, cloud, run, sync } = fixture();
   cloud.set("one.md", "first");
   await sync();
@@ -147,11 +147,11 @@ test("unresolved markers stay local across retries, unrelated changes commit, re
   disk.set("two.md", "ok");
   await sync();
   const conflict = disk.get("one.md")!;
-  assert.match(conflict, /<<<<<<< HEAD/);
+  assert.equal(conflict, "mac");
   assert.equal(cloud.get("two.md"), "ok");
   await sync();
   assert.equal(disk.get("one.md"), conflict);
-  assert.equal(cloud.get("one.md"), "phone");
+  assert.equal(cloud.get("one.md"), "mac");
   disk.set("one.md", "resolved");
   await sync();
   assert.equal(run.state.conflicts.size, 0);
@@ -168,10 +168,11 @@ test("delete vs modify, binary collision and name disambiguation", async () => {
   disk.set("a (remote).jpg", "exists");
   cloud.set("a.jpg", "right");
   await sync();
-  assert.equal(disk.get("one.md"), "mobile");
-  assert.equal(disk.get("a (remote 2).jpg"), "right");
-  assert.equal(run.state.conflicts.size, 2);
-  assert.equal(cloud.get("a.jpg"), "right");
+  assert(!disk.has("one.md") && !cloud.has("one.md"));
+  assert(!disk.has("a (remote 2).jpg"));
+  assert.equal(disk.get("a (remote).jpg"), "exists");
+  assert.equal(run.state.conflicts.size, 0);
+  assert.equal(cloud.get("a.jpg"), "left");
 });
 test("ack lost after upload never duplicates an appended paragraph", async () => {
   const { disk, cloud, run, sync, commits } = fixture();
@@ -263,7 +264,7 @@ test("accepted upload followed by more edits before reconnect uses the acknowled
   await sync();
   assert.equal(cloud.get("a.md"), "base\nmac\nnext");
 });
-test("skip two-way attachment dependencies but still sync an unrelated file", async () => {
+test("resolve two-way attachment dependencies but still sync an unrelated file", async () => {
   const { disk, cloud, sync } = fixture();
   cloud.set("picture.jpg", "old");
   await sync();
@@ -275,8 +276,9 @@ test("skip two-way attachment dependencies but still sync an unrelated file", as
   await sync();
   await sync();
   assert.equal(cloud.get("independent.md"), "test");
-  assert(!cloud.has("upload.md"));
-  assert(!disk.has("download.md"));
+  assert(cloud.has("upload.md"));
+  assert(disk.has("download.md"));
+  assert.equal(cloud.get("picture.jpg"), "local");
   assert(!cloud.has("picture (remote).jpg"));
 });
 test("resume partially applied remote snapshot without mistaking missing files for deletions", async () => {
@@ -506,13 +508,10 @@ test("resume across repeated interruptions preserves offline edits, remote chang
   await sync();
   assert.equal(cloud.get("daily/1.md"), "offline phone edit");
   assert.equal(disk.get("daily/2.md"), "updated on mac");
-  assert.match(
-    disk.get("daily/3.md")!,
-    /<<<<<<< HEAD\niphone\n=======\nmacbook/,
-  );
-  assert.equal(cloud.get("daily/3.md"), "macbook");
+  assert.equal(disk.get("daily/3.md"), "iphone");
+  assert.equal(cloud.get("daily/3.md"), "iphone");
   assert.equal(disk.size, 260);
-  assert.equal(run.state.conflicts.size, 1);
+  assert.equal(run.state.conflicts.size, 0);
 });
 
 test("bulk review boundaries, merged thresholds and changed snapshot", async () => {
