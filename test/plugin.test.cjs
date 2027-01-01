@@ -1105,6 +1105,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     const backups = [];
     sync.store = {
       loadGuard: async () => [],
+      originals: async () => [],
       recoveryRequired: async () => false,
       writeGuard: async () => {},
       save: async () => {},
