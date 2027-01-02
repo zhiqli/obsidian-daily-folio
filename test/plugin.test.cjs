@@ -1143,7 +1143,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
           };
         },
         read: async () => {
-          throw Error("protected download");
+          throw Error("network unavailable");
         },
         publish: async () => {
           throw Error("protected publish");
@@ -1162,9 +1162,12 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
       await sync.running;
       assert.equal(calls, prev + 1);
       assert.equal(files.get(path), before);
-      assert.equal(backups.length, 0);
       assert.equal(sync.state.base.get(path), hash(before));
-      assert.equal(sync.lastError, "");
+      if (remote && remote !== before) {
+        assert.match(sync.lastError, /network unavailable/);
+        assert.equal(notices.pop(), "network unavailable");
+        assert.equal(sync.waiting.size, 0);
+      } else assert.equal(sync.lastError, "");
     };
     editor.focus();
     editor.dispatchEvent(new window.CompositionEvent("compositionstart"));
@@ -1177,7 +1180,7 @@ test("compiled plugin loads, browses, detects stale writes and saves into Markdo
     await cycle();
     remote = "remote-" + mark;
     await cycle();
-    assert(sync.waiting.has(path));
+    assert.equal(backups.length, 1);
     remote = null;
     await cycle();
     assert(sync.waiting.has(path));

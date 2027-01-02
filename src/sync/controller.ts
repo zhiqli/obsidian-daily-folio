@@ -205,7 +205,9 @@ export class SyncController {
     });
   }
   constructor(readonly plugin: DailyFolio) {
-    const key = "daily-folio-edits";
+    // Older timestamps mixed unsaved input with vault writes. Use disk mtime
+    // on upgrade and only persist actual vault events from now on.
+    const key = "daily-folio-disk-edits";
     this.edits = new Edits(
       (this.app.loadLocalStorage(key) ?? []) as [string, number][],
       (entries) => {
@@ -475,33 +477,7 @@ export class SyncController {
       target.addEventListener(event, fn);
       this.cleanup.push(() => target.removeEventListener(event, fn));
     };
-    const w = this.app.workspace;
-    if (w.on) {
-      const edit = w.on("editor-change", (_, info) => {
-        if (info.file) this.edits.changed(info.file.path);
-      });
-      const open = w.on("file-open", (f) => {
-        if (f) this.edits.changed(f.path, false);
-      });
-      this.cleanup.push(
-        () => w.offref(edit),
-        () => w.offref(open),
-      );
-    }
     const doc = this.app.workspace.containerEl.ownerDocument;
-    // Catch input before editor-change, including IME sessions that leave
-    // the buffer unchanged by the time publication resumes.
-    const input = (event: Event) => {
-      for (const { view } of w.getLeavesOfType("markdown")) {
-        const file = (view as { file?: { path: string } }).file;
-        if (file && view.containerEl?.contains(event.target as Node))
-          this.edits.changed(file.path, false);
-      }
-    };
-    for (const event of ["compositionstart", "beforeinput"]) {
-      doc.addEventListener(event, input, true);
-      this.cleanup.push(() => doc.removeEventListener(event, input, true));
-    }
     listen(doc, "visibilitychange", () =>
       this.trigger(doc.hidden ? "hide" : "focus"),
     );
@@ -636,10 +612,8 @@ export class SyncController {
       if (id !== this.session || this.state.conflicts.get(path) !== item)
         throw Error("冲突已变化，请重新打开");
       if (this.busy) throw Error("请等待同步结束");
-      if (this.plugin.protectedEditor(path))
-        throw new Error("文件已打开或有草稿，请稍后再试");
     };
-    const guard = this.edits.begin((p) => this.plugin.protectedEditor(p));
+    const guard = this.edits.begin();
     const store = this.store;
     const desktop =
       this.c.engine === "git" ? await this.desktop(this.c, check) : null;
@@ -871,7 +845,8 @@ export class SyncController {
     const store = this.store!;
     const ui = this.ui;
     const check = () => {
-      if (this.storageFailed) throw new Paused("无法记录编辑时间，尚未同步");
+      if (this.storageFailed)
+        throw new Paused("无法记录磁盘修改时间，尚未同步");
       if (
         id !== this.session ||
         (policy.manual && why !== "manual") ||
@@ -901,14 +876,9 @@ export class SyncController {
     if (why === "manual" || dirty.has("*")) state.stamps.clear();
     else for (const p of dirty) state.stamps.delete(p);
     try {
-      this.plugin.checkLegacyEditors?.();
       keepAwake();
       if (this.storageFailed) this.edits.flush();
-      const protection = this.edits.begin(
-        (p) => this.plugin.protectedEditor(p),
-        why === "manual",
-        (p, disk) => this.plugin.uploadReason(p, disk),
-      );
+      const protection = this.edits.begin(why === "manual");
       const resolved = new Set<string>();
       const settled = new Set<string>();
       const { remote, safe } = await this.connection(c, check);
@@ -1090,11 +1060,7 @@ export class SyncController {
             const waiting = new Map<string, string>();
             const differences = new Set(paths);
             for (const p of paths) {
-              const reason = protection.blocked(
-                p,
-                stamps.get(p),
-                protection.uploads?.get(p),
-              );
+              const reason = protection.blocked(p, stamps.get(p));
               if (reason) waiting.set(p, reason);
             }
             for (const p of differences) this.changed.add(p);
@@ -1232,8 +1198,7 @@ export class SyncController {
         const bytes = await local.read(p);
         return (
           (bytes ? await blobId(bytes) : "") === hash &&
-          serial === this.pendingEvent.get(p) &&
-          !protection.open(p)
+          serial === this.pendingEvent.get(p)
         );
       };
       for (const p of ownWrites.keys()) {
@@ -1264,8 +1229,7 @@ export class SyncController {
             this.echo !== echo ||
             this.busy ||
             !this.changed.has(p) ||
-            this.pendingEvent.get(p) !== serial ||
-            protection.open(p)
+            this.pendingEvent.get(p) !== serial
           )
             return;
           if (this.changed.size === 1)

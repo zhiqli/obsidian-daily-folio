@@ -367,7 +367,7 @@ export async function synchronize(run: Run) {
     if (!protection) return;
     if (local.stamp && (await local.stamp(p)) !== plan.stamps.get(p))
       throw new Paused("文件时间或存在状态已变化 · " + p);
-    protection.check(p, protection.uploads?.get(p));
+    protection.check(p);
     check();
   };
   const at = async (p: string, expected: string | null) => {
@@ -382,30 +382,9 @@ export async function synchronize(run: Run) {
   const invalidTimes = new Set<string>();
   if (protection) {
     for (const p of paths) {
-      // Only unilateral local Markdown edits can use the saved-editor exception.
       const id = here.get(p);
-      if (
-        !run.uncertain?.has(p) &&
-        protection.uploads &&
-        choice === "merge" &&
-        id &&
-        /\.md$/i.test(p) &&
-        !state.conflicts.has(p) &&
-        upstream.get(p) === bases.get(p) &&
-        id !== upstream.get(p) &&
-        protection.open(p)
-      ) {
-        const bytes = await local.read(p);
-        if (!bytes || (await blobId(bytes)) !== id)
-          throw new Paused("同步期间笔记有变化，将重新比较");
-        protection.uploads.set(p, decode(bytes));
-      }
-      const reason = protection.blocked(
-        p,
-        plan.stamps.get(p),
-        protection.uploads?.get(p),
-      );
-      // Invalid clocks cannot resolve ambiguous versions. Keep editor and
+      const reason = protection.blocked(p, plan.stamps.get(p));
+      // Invalid clocks cannot resolve ambiguous versions. Keep
       // unilateral holds intact; simultaneous changes can use backed-up local priority.
       if (
         reason === "修改时间异常" &&
@@ -420,7 +399,7 @@ export async function synchronize(run: Run) {
       else if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
-      throw new Paused("覆盖范围内有编辑或冷却中的文件，请稍后重新确认");
+      throw new Paused("覆盖范围内有文件变化或仍在冷却，请稍后重新确认");
   }
   {
     const candidates = riskPaths(
@@ -600,17 +579,13 @@ export async function synchronize(run: Run) {
   // Equality is a common ancestor, even for open notes. Verify it before
   // advancing the index so a later intentional revert has the right direction.
   const candidates = report.equal.filter(
-    (p) =>
-      run.uncertain?.has(p) ||
-      state.base.get(p) !== here.get(p) ||
-      protection?.open(p),
+    (p) => run.uncertain?.has(p) || state.base.get(p) !== here.get(p),
   );
-  const verifyEqual = async (expectedHead: string, initialCheck = false) => {
+  const verifyEqual = async (expectedHead: string) => {
     if (!protection || !candidates.length) return;
     check();
     if (!remote.verifyHead) throw new Paused("无法核验远端版本，已暂停");
     await remote.verifyHead(expectedHead);
-    const opened = new Map<string, string>();
     for (const p of candidates) {
       if (waiting.has(p)) continue;
       const bytes = await local.read(p);
@@ -621,23 +596,11 @@ export async function synchronize(run: Run) {
         state.stamps.delete(p);
         throw new Paused("共同版本已变化，请重新同步 · " + p);
       }
-      if (bytes && protection.open(p) && /\.md$/i.test(p))
-        opened.set(p, decode(bytes));
+      protection.check(p);
     }
     check();
-    for (const p of candidates) {
-      if (waiting.has(p)) continue;
-      const reason =
-        protection.equalReason?.(p, opened.get(p)) ??
-        (protection.open(p) ? "无法确认编辑状态" : "");
-      if (reason) {
-        const message = "编辑内容尚未同步 · " + reason;
-        if (!initialCheck) throw new Paused(message + " · " + p);
-        waiting.set(p, message);
-      }
-    }
   };
-  await verifyEqual(head, true);
+  await verifyEqual(head);
   let checkpoint = false;
   for (const p of report.equal) {
     if (waiting.has(p)) continue;
@@ -696,10 +659,9 @@ export async function synchronize(run: Run) {
       const written = await local.read(p);
       if (
         (written ? await blobId(written) : null) !==
-          (bytes ? await blobId(bytes) : null) ||
-        protection.open(p)
+        (bytes ? await blobId(bytes) : null)
       )
-        throw new Paused("落盘期间文件或编辑状态变化，待复核 · " + p);
+        throw new Paused("落盘期间磁盘内容变化，待复核 · " + p);
       if (local.stamp) {
         const stamp = await local.stamp(p);
         if (stamp !== undefined) plan.stamps.set(p, stamp);
@@ -745,7 +707,7 @@ export async function synchronize(run: Run) {
     for (const [index, p] of paths.entries()) {
       check();
       if (waiting.has(p)) continue;
-      protection?.check(p, protection.uploads?.get(p));
+      protection?.check(p);
       if (remote.size && !state.conflicts.size && choice === "merge") {
         for (const path of paths.slice(index, index + 4)) {
           const id = upstream.get(path);
@@ -874,8 +836,7 @@ export async function synchronize(run: Run) {
       ? async () => {
           check();
           for (const [p, id] of outgoing) await at(p, id);
-          for (const p of outgoing.keys())
-            protection.check(p, protection.uploads?.get(p));
+          for (const p of outgoing.keys()) protection.check(p);
           check();
         }
       : undefined;
@@ -948,7 +909,7 @@ export async function synchronize(run: Run) {
     };
   } finally {
     if (!saveFailed) await save();
-    // A draft or disk write can arrive during Git finalization or IndexedDB commit.
+    // A disk write can arrive during Git finalization or IndexedDB commit.
     if (completedHead !== undefined) await verifyEqual(completedHead);
   }
 }

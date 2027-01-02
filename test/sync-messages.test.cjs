@@ -133,7 +133,7 @@ test("optional draft lookup, warns about backups and keeps old keys", async () =
   ui.lookupDraft();
   const aside = doc.querySelector("aside");
   assert.match(aside.textContent, /未识别的草稿不会进入本机备份/);
-  assert.match(aside.textContent, /无法自动保护对应文件/);
+  assert.match(aside.textContent, /同步不会检查草稿/);
   assert.match(aside.textContent, /旧键仍保留在本地存储/);
   const inputs = aside.querySelectorAll('input[type="text"]');
   assert.equal(inputs.length, 2);

@@ -15,11 +15,8 @@ export type Risk = {
   original?: { staged: string; version: string };
 };
 export type Protection = {
-  open: (path: string) => boolean;
-  equalReason?: (path: string, text?: string) => string;
-  uploads?: Map<string, string>;
-  blocked: (path: string, stamp?: string, disk?: string) => string;
-  check: (path: string, disk?: string) => void;
+  blocked: (path: string, stamp?: string) => string;
+  check: (path: string) => void;
   waiting: Map<string, string>;
 };
 
@@ -36,52 +33,22 @@ export class Edits {
   ) {
     this.times = new Map(saved);
   }
-  changed(path: string, saved = true) {
+  changed(path: string) {
     this.generation.set(path, ++this.serial);
-    if (!saved) return;
     this.times.set(path, Date.now());
     this.until.set(path, performance.now() + cooldown);
     this.persist([...this.times]);
   }
-  begin(
-    open: (path: string) => boolean,
-    manual = false,
-    uploadReason?: (path: string, disk: string) => string,
-  ): Protection {
+  begin(manual = false): Protection {
     const start = this.serial;
-    const reason = (p: string, disk?: string) =>
-      manual && uploadReason && disk !== undefined
-        ? uploadReason(p, disk)
-        : open(p)
-          ? "文件已打开或有草稿"
-          : "";
-    const check = (p: string, disk?: string) => {
-      const issue = reason(p, disk);
-      if (issue && disk !== undefined) throw new Paused(issue + " · " + p);
-      if ((this.generation.get(p) ?? 0) > start || issue)
-        throw new Paused("编辑状态已变化，尚未同步 · " + p);
-    };
+    const changed = (p: string) => (this.generation.get(p) ?? 0) > start;
     return {
-      equalReason: (p, text) => {
-        const issue =
-          text !== undefined && uploadReason
-            ? uploadReason(p, text)
-            : open(p)
-              ? "无法确认编辑状态"
-              : "";
-        return (
-          issue ||
-          ((this.generation.get(p) ?? 0) > start ? "编辑状态已变化" : "")
-        );
+      check: (p) => {
+        if (changed(p)) throw new Paused("磁盘文件已变化，尚未同步 · " + p);
       },
-      open,
-      check,
       waiting: new Map(),
-      uploads: manual && uploadReason ? new Map() : undefined,
-      blocked: (p, stamp, disk) => {
-        const issue = reason(p, disk);
-        if (issue) return issue;
-        if ((this.generation.get(p) ?? 0) > start) return "编辑状态已变化";
+      blocked: (p, stamp) => {
+        if (changed(p)) return "磁盘文件已变化";
         const now = Date.now(),
           modified = stamp === undefined ? 0 : Number(stamp.split(":")[0]);
         const last = Math.max(modified, this.times.get(p) ?? 0);

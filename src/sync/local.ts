@@ -305,19 +305,6 @@ export function localVault(
       const old = await read(path);
       if ((old ? await blobId(old) : null) !== expected)
         throw Error("本地文件已变化，保留本机版本");
-      for (const leaf of app.workspace.getLeavesOfType("markdown")) {
-        const view = leaf.view;
-        if (
-          "file" in view &&
-          (view.file as { path?: string } | null)?.path === path &&
-          "editor" in view &&
-          old
-        ) {
-          const editor = view.editor as { getValue(): string };
-          if (editor.getValue() !== decode(old).replaceAll("\r\n", "\n"))
-            throw Error("原文仍在编辑，稍后重试");
-        }
-      }
       check();
       guard?.(path);
       const file = v.getFileByPath(path);

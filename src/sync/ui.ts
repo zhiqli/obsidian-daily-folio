@@ -12,7 +12,7 @@ const slug = typeof GITHUB_APP_SLUG === "undefined" ? "" : GITHUB_APP_SLUG;
 const clientId =
   typeof GITHUB_CLIENT_ID === "undefined" ? "" : GITHUB_CLIENT_ID;
 const syncHint =
-  "自动同步保护打开的文件，最近修改后等待 5 分钟。手动同步可立即上传已保存且与磁盘一致的打开笔记。输入、组词、保存中、有草稿或无法核实的文件会跳过并提示原因。远端改动仍需关闭编辑器后核对。无法自动合并时先备份远端，再保留本地（含删除）。";
+  "同步只比较磁盘文件与远端版本。打开的文件也可能被覆盖或删除，未保存的文字和草稿不参与同步。自动同步在磁盘修改后等待 5 分钟，手动同步跳过冷却。无法自动合并时先备份远端，再保留本地（含删除）。";
 function button(
   el: HTMLElement,
   label: string,
@@ -119,7 +119,7 @@ export class SyncUI {
   private manualButton(el: HTMLElement, close?: () => void) {
     const action = el.createEl("button", { cls: "df-sync-manual" });
     action.title =
-      "立即同步所有可安全处理的本地和远端改动；正在编辑或仍有草稿的文件会跳过并提示原因";
+      "立即同步磁盘文件与远端改动，打开的文件也可能被覆盖或删除";
     action.onclick = () => {
       if (this.s.busy) return;
       close?.();
@@ -860,7 +860,7 @@ export class SyncUI {
       text: "旧版未记录所有栏目名。按路径和改名前的栏目查询本库草稿，留空查正文。未找到不能证明没有其他草稿。",
     });
     el.createEl("p", {
-      text: "重要：无法枚举未知栏目名下的历史草稿。未识别的草稿不会进入本机备份，也无法自动保护对应文件。旧键仍保留在本地存储，日后知道旧栏目名仍可在此找回；请勿删除旧键或旧草稿。若清空插件本地存储将无法恢复。",
+      text: "重要：无法枚举未知栏目名下的历史草稿。未识别的草稿不会进入本机备份，同步不会检查草稿。旧键仍保留在本地存储，日后知道旧栏目名仍可在此找回；请勿删除旧键或旧草稿。若清空插件本地存储将无法恢复。",
     });
     const path = field(el, "库内路径", "", "daily/2026-12-29.md"),
       heading = field(el, "旧栏目名", "", "");
@@ -875,7 +875,7 @@ export class SyncUI {
         "未找到该键，请核对路径及旧栏目名";
     });
     el.createEl("p", {
-      text: "请复制到库外。找到的草稿仍受保护，可恢复原栏目名后重开该栏目处理。",
+      text: "请复制到库外。草稿仅保留在本机，可恢复原栏目名后重开该栏目处理。",
     });
   }
   private async backupList() {

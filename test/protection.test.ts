@@ -25,7 +25,6 @@ async function example(atomic = true) {
   state.base.set(p, base);
   objects.set(base, encode("disk"));
   const h = {
-    open: false,
     mtime: 1,
     head: "h",
     edits: new Edits(),
@@ -85,7 +84,7 @@ async function example(atomic = true) {
     },
   };
   async function sync() {
-    const protection = h.edits.begin((x) => h.open && x === p);
+    const protection = h.edits.begin();
     const run: Run = {
       protection,
       state,
@@ -143,7 +142,7 @@ async function example(atomic = true) {
   }
   return { h, disk, cloud, sync, state, base };
 }
-test("4:59, restart, 5:00, active editor, rolling saves, future clock and safe retry", async (t) => {
+test("4:59, restart, 5:00, rolling saves, future clock and safe retry", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1000000000 });
   const { h, disk, cloud, sync, state, base } = await example();
   disk.set(p, "local");
@@ -159,9 +158,7 @@ test("4:59, restart, 5:00, active editor, rolling saves, future clock and safe r
   assert.equal(state.head, undefined);
   assert.equal(state.base.get(p), base);
   t.mock.timers.tick(1000);
-  h.open = true;
-  assert.match((await sync()).waiting.get(p)!, /打开/);
-  h.open = false;
+  assert.equal(h.edits.begin().blocked(p, String(h.mtime)), "");
   for (let i = 0; i < 4; i++) {
     h.mtime = Date.now();
     t.mock.timers.tick(120000);
@@ -222,7 +219,7 @@ for (const step of [
   "commit",
   "conflict-backup",
 ]) {
-  test("discard plan when typing starts at " + step, async () => {
+  test("discard plan when a vault write occurs at " + step, async () => {
     const { h, disk, cloud, sync, state, base } = await example();
     if (step === "commit") disk.set(p, "off");
     else if (step === "conflict-backup") {
@@ -231,9 +228,9 @@ for (const step of [
     } else cloud.set(p, "online");
     h.hook = (at) => {
       if (at === step || (step === "conflict-backup" && at === "backup"))
-        h.edits.changed(p, false);
+        h.edits.changed(p);
     };
-    await assert.rejects(sync, /编辑状态/);
+    await assert.rejects(sync, /磁盘文件/);
     assert.equal(h.writes, 0);
     assert.equal(state.base.get(p), base);
     assert.notEqual(cloud.get(p), "off");

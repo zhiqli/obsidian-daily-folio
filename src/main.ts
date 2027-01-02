@@ -31,7 +31,6 @@ import { defaultDateFormat, JournalSource } from "./journal-source";
 import { LegacyTemplate } from "./legacy-template";
 import { readTemplate, templateControls } from "./template-picker";
 import { openSourcePreview } from "./source-preview";
-import { Paused } from "./sync/model";
 import { SyncController } from "./sync/controller";
 import {
   Weather,
@@ -41,51 +40,6 @@ import {
   type City,
 } from "./weather";
 import { weatherRequest, weatherSettings } from "./weather-ui";
-// A retained view belongs to the previous plugin instance after hot reload.
-type RetainedView = {
-  protects?: (path: string) => boolean;
-  active?: { d: string };
-  opening?: Set<number>;
-  p?: {
-    path?: (day: string) => string;
-    writing?: Set<string>;
-    sync?: {
-      failedDrafts?: Map<string, { path: string }>;
-      edits?: { generation?: Map<string, number> };
-    };
-  };
-};
-
-function legacyTargets(view: RetainedView) {
-  if (
-    view.active &&
-    !view.p?.path &&
-    (view.opening?.size || typeof view.protects !== "function")
-  )
-    throw new Paused("无法确认旧版拾日的编辑路径，请先保存并关闭旧编辑器");
-  if (view.opening instanceof Set && view.opening.size) {
-    // 0.8.9 stores only request numbers in opening. Before awaiting read()
-    // it registers each target in generation, which never drops paths.
-    // Other edits can interleave, so the latest entry alone is unsafe.
-    const candidates = view.p?.sync?.edits?.generation;
-    if (!candidates?.size)
-      throw new Paused(
-        "旧版拾日正在加载，无法确认笔记路径，请等加载结束后重新同步",
-      );
-    return candidates;
-  }
-}
-
-function retainedProtection(view: RetainedView, path: string) {
-  const owner = view.p;
-  if (owner?.writing?.has(path)) return true;
-  for (const draft of owner?.sync?.failedDrafts?.values() ?? [])
-    if (draft.path === path) return true;
-  if (view.active && owner?.path?.(view.active.d) === path) return true;
-  const targets = legacyTargets(view);
-  if (targets) return targets.has(path);
-  return typeof view.protects === "function" && view.protects(path);
-}
 
 const defaults = {
   city: null as City | null,
@@ -114,22 +68,6 @@ export default class DailyFolio extends Plugin {
   private redraw?: number;
   private stopped = false;
   private writing = new Set<string>();
-  private draftTitles = new Set<string>();
-  private rememberTitles() {
-    const count = this.draftTitles.size;
-    for (const name of this.opts.sections) this.draftTitles.add(label(name));
-    for (const pair of this.opts.aliases ?? [])
-      for (const title of pair) this.draftTitles.add(label(title));
-    if (this.draftTitles.size !== count) {
-      try {
-        this.app.saveLocalStorage("daily-folio-known-headings", [
-          ...this.draftTitles,
-        ]);
-      } catch {
-        // Keep known titles in memory for per-file protection this session.
-      }
-    }
-  }
   findLegacyDraft(path: string, heading: string) {
     if (!path.endsWith(".md") || path.includes(":") || path.includes(".."))
       throw Error("请输入库内 Markdown 文件路径");
@@ -151,87 +89,6 @@ export default class DailyFolio extends Plugin {
     }
     return value.text;
   }
-  checkLegacyEditors() {
-    for (const { view } of this.app.workspace.getLeavesOfType(TYPE))
-      if (!(view instanceof Folio)) legacyTargets(view as RetainedView);
-  }
-  protectedEditor(path: string) {
-    return !!this.editorReason(path);
-  }
-  uploadReason(path: string, disk: string) {
-    try {
-      return this.editorReason(path, disk);
-    } catch (error) {
-      if (error instanceof Paused) throw error;
-      return "无法确认编辑状态";
-    }
-  }
-  private editorReason(path: string, disk?: string): string {
-    if (this.writing.has(path)) return "正在保存";
-    for (const draft of this.sync.failedDrafts.values())
-      if (draft.path === path) return "有未保存草稿";
-    if (!/\.md$/i.test(path)) return "";
-    const w = this.app.workspace;
-    for (const leaf of w.getLeavesOfType("markdown")) {
-      const file = (leaf.view as { file?: TFile }).file;
-      if (file?.path !== path) continue;
-      if (disk === undefined) return "文件已打开";
-      const view = leaf.view as {
-        editor?: {
-          getValue?: () => string;
-          cm?: { composing?: boolean; compositionStarted?: boolean };
-          composing?: boolean;
-          inputting?: boolean;
-          saving?: boolean;
-        };
-        saving?: boolean;
-        dirty?: boolean;
-      };
-      const e = view.editor;
-      if (view.saving || e?.saving) return "正在保存";
-      if (e?.composing || e?.cm?.composing || e?.cm?.compositionStarted)
-        return "输入法组词中";
-      if (e?.inputting) return "正在输入";
-      if (!e?.getValue) return "无法确认 Markdown 编辑状态";
-      if (view.dirty || e.getValue() !== disk) return "Markdown 有未保存内容";
-      if (e.cm?.composing !== false && e.composing !== false)
-        return "无法确认 Markdown 输入状态";
-    }
-    for (const leaf of w.getLeavesOfType(TYPE)) {
-      const view = leaf.view;
-      if (view instanceof Folio) {
-        if (disk === undefined) {
-          if (view.protects(path)) return "拾日已打开";
-        } else {
-          const reason = view.uploadReason(path, disk);
-          if (reason) return reason;
-        }
-      } else if (retainedProtection(view as RetainedView, path))
-        return "旧版拾日仍在编辑或有草稿";
-    }
-    const load = (key: string) => this.app.loadLocalStorage(key) as unknown;
-    const keys = new Set(
-      (load("daily-folio-draft-keys:" + path) ?? []) as string[],
-    );
-    keys.add("daily-folio-section:" + path + ":body");
-    for (const title of this.draftTitles)
-      keys.add("daily-folio-section:" + path + ":heading:" + title);
-    for (const pair of this.opts.aliases ?? [])
-      for (const title of pair)
-        keys.add("daily-folio-section:" + path + ":heading:" + label(title));
-    for (const [i, name] of this.opts.sections.entries()) {
-      keys.add("daily-folio-section:" + path + ":heading:" + label(name));
-      keys.add("daily-folio-inline:" + path + ":" + i);
-    }
-    for (
-      let i = this.opts.sections.length;
-      i <= Math.max(this.opts.sections.length, this.draftTitles.size);
-      i++
-    )
-      keys.add("daily-folio-inline:" + path + ":" + i);
-    for (const key of keys) if (load(key)) return "有本机草稿";
-    return "";
-  }
   private sourceModal?: Modal;
   async onload() {
     this.sync = new SyncController(this);
@@ -244,12 +101,6 @@ export default class DailyFolio extends Plugin {
       staticTemplate: saved?.staticTemplate === true && !!saved.template,
       sourceReviewed: saved?.sourceReviewed ?? !!saved,
     };
-    // App exposes keyed access only. Never inspect storage of another vault.
-    this.draftTitles = new Set(
-      (this.app.loadLocalStorage("daily-folio-known-headings") ??
-        []) as string[],
-    );
-    this.rememberTitles();
     this.legacy.prepare(saved?.legacyBlank);
     let source: JournalSource;
     try {
@@ -433,7 +284,6 @@ export default class DailyFolio extends Plugin {
     m.open();
   }
   save() {
-    this.rememberTitles();
     this.app.saveLocalStorage("daily-folio-settings", this.opts);
     this.refresh();
   }
@@ -461,7 +311,6 @@ export default class DailyFolio extends Plugin {
     if (!path || !(file instanceof TFile) || !row?.todos.includes(todo))
       throw Error("待办已变化，请刷新后重试");
     if (this.writing.has(path)) throw Error("正在保存");
-    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       await vault.process(file, (raw) => {
@@ -508,7 +357,6 @@ export default class DailyFolio extends Plugin {
     if (expectedPath !== undefined && expectedPath !== path)
       throw Error("日记来源已变化，请重新选择封面");
     if (this.writing.has(path)) throw Error("正在保存");
-    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const file = v.getAbstractFileByPath(path);
@@ -583,7 +431,6 @@ export default class DailyFolio extends Plugin {
     };
     check();
     if (this.writing.has(path)) throw Error("正在保存");
-    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const v = this.app.vault;

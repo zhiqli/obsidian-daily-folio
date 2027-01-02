@@ -9681,7 +9681,6 @@ var Folio = class extends import_obsidian8.ItemView {
     this.indent = { unit: "	", width: 4 };
     this.todoPage = 0;
     this.taskDay = "";
-    this.opening = /* @__PURE__ */ new Map();
     this.pendingEdit = 0;
     this.cards = /* @__PURE__ */ new Map();
     this.offsets = [0];
@@ -10187,21 +10186,6 @@ var Folio = class extends import_obsidian8.ItemView {
       return !row || row.count || row.cover;
     });
   }
-  uploadReason(path, disk) {
-    if ([...this.opening.values()].includes(path)) return "\u62FE\u65E5\u6B63\u5728\u52A0\u8F7D";
-    const a = this.active;
-    if (!a || !this.protects(path)) return "";
-    if (a.composing) return "\u8F93\u5165\u6CD5\u7EC4\u8BCD\u4E2D";
-    if (a.inputting) return "\u6B63\u5728\u8F93\u5165";
-    if (a.area?.disabled) return "\u6B63\u5728\u4FDD\u5B58";
-    if (!a.area || a.path !== path || a.config !== this.config || this.p.path(a.d) !== path || a.area.readOnly || a.composing !== false || a.inputting !== false || typeof a.initial !== "string")
-      return "\u65E0\u6CD5\u786E\u8BA4\u62FE\u65E5\u7F16\u8F91\u72B6\u6001";
-    if (a.area.value !== a.initial) return "\u62FE\u65E5\u6709\u672A\u4FDD\u5B58\u5185\u5BB9";
-    return a.base === disk ? "" : "\u62FE\u65E5\u539F\u6587\u4E0E\u78C1\u76D8\u4E0D\u4E00\u81F4";
-  }
-  protects(path) {
-    return [...this.opening.values()].includes(path) || !!this.active && (this.active.path === path || this.p.path(this.active.d) === path);
-  }
   clearCards() {
     for (const card of this.cards.values()) {
       this.dispose(card);
@@ -10521,8 +10505,6 @@ var Folio = class extends import_obsidian8.ItemView {
     const names = this.p.opts.sections, config = this.config;
     const token = ++this.pendingEdit;
     const folder = this.p.opts.folder, path = this.p.path(d), draft = "daily-folio-section:" + path + ":" + (names[i] === void 0 ? "body" : "heading:" + label(names[i]));
-    this.opening.set(token, path);
-    this.p.sync.edits.changed(path, false);
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
       const base = file instanceof import_obsidian8.TFile ? await this.app.vault.read(file) : null;
@@ -10593,8 +10575,7 @@ var Folio = class extends import_obsidian8.ItemView {
         path,
         base,
         initial,
-        composing: false,
-        inputting: false
+        composing: false
       };
       const current = this.active;
       const finish = () => {
@@ -10698,7 +10679,6 @@ var Folio = class extends import_obsidian8.ItemView {
         "download"
       );
       const history = editHistory(area, () => {
-        this.p.sync.edits.changed(path, false);
         try {
           const index = "daily-folio-draft-keys:" + path;
           const keys = this.app.loadLocalStorage(index) ?? [];
@@ -10745,11 +10725,6 @@ var Folio = class extends import_obsidian8.ItemView {
         save.onpointerdown = (event) => event.preventDefault();
       }
       area.addEventListener("beforeinput", (event) => {
-        current.inputting = true;
-        this.p.sync.edits.changed(path, false);
-        queueMicrotask(() => {
-          current.inputting = false;
-        });
         if (!current.composing) markdown.beforeinput(event);
       });
       area.oninput = (event) => {
@@ -10759,7 +10734,6 @@ var Folio = class extends import_obsidian8.ItemView {
         links.update();
       };
       area.addEventListener("compositionstart", () => {
-        this.p.sync.edits.changed(path, false);
         current.composing = true;
         history.before();
         links.close();
@@ -10798,8 +10772,6 @@ var Folio = class extends import_obsidian8.ItemView {
       if (!phone) el.scrollIntoView({ block: "nearest" });
     } catch (e) {
       new import_obsidian8.Notice(String(e));
-    } finally {
-      this.opening.delete(token);
     }
   }
   async original(d) {
@@ -11619,9 +11591,6 @@ function openSourcePreview(plugin, detect, onApply) {
   return modal;
 }
 
-// src/main.ts
-init_model();
-
 // src/sync/controller.ts
 var import_obsidian13 = require("obsidian");
 
@@ -12240,14 +12209,6 @@ function localVault(app, store, check, safe, guard, atomic) {
       const old = await read(path);
       if ((old ? await blobId(old) : null) !== expected)
         throw Error("\u672C\u5730\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u4FDD\u7559\u672C\u673A\u7248\u672C");
-      for (const leaf of app.workspace.getLeavesOfType("markdown")) {
-        const view = leaf.view;
-        if ("file" in view && view.file?.path === path && "editor" in view && old) {
-          const editor = view.editor;
-          if (editor.getValue() !== decode(old).replaceAll("\r\n", "\n"))
-            throw Error("\u539F\u6587\u4ECD\u5728\u7F16\u8F91\uFF0C\u7A0D\u540E\u91CD\u8BD5");
-        }
-      }
       check();
       guard?.(path);
       const file = v.getFileByPath(path);
@@ -12330,35 +12291,22 @@ var Edits = class {
     this.until = /* @__PURE__ */ new Map();
     this.times = new Map(saved);
   }
-  changed(path, saved = true) {
+  changed(path) {
     this.generation.set(path, ++this.serial);
-    if (!saved) return;
     this.times.set(path, Date.now());
     this.until.set(path, performance.now() + cooldown);
     this.persist([...this.times]);
   }
-  begin(open, manual = false, uploadReason) {
+  begin(manual = false) {
     const start = this.serial;
-    const reason = (p, disk) => manual && uploadReason && disk !== void 0 ? uploadReason(p, disk) : open(p) ? "\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F" : "";
-    const check = (p, disk) => {
-      const issue = reason(p, disk);
-      if (issue && disk !== void 0) throw new Paused(issue + " \xB7 " + p);
-      if ((this.generation.get(p) ?? 0) > start || issue)
-        throw new Paused("\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u5C1A\u672A\u540C\u6B65 \xB7 " + p);
-    };
+    const changed = (p) => (this.generation.get(p) ?? 0) > start;
     return {
-      equalReason: (p, text) => {
-        const issue = text !== void 0 && uploadReason ? uploadReason(p, text) : open(p) ? "\u65E0\u6CD5\u786E\u8BA4\u7F16\u8F91\u72B6\u6001" : "";
-        return issue || ((this.generation.get(p) ?? 0) > start ? "\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316" : "");
+      check: (p) => {
+        if (changed(p)) throw new Paused("\u78C1\u76D8\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u5C1A\u672A\u540C\u6B65 \xB7 " + p);
       },
-      open,
-      check,
       waiting: /* @__PURE__ */ new Map(),
-      uploads: manual && uploadReason ? /* @__PURE__ */ new Map() : void 0,
-      blocked: (p, stamp2, disk) => {
-        const issue = reason(p, disk);
-        if (issue) return issue;
-        if ((this.generation.get(p) ?? 0) > start) return "\u7F16\u8F91\u72B6\u6001\u5DF2\u53D8\u5316";
+      blocked: (p, stamp2) => {
+        if (changed(p)) return "\u78C1\u76D8\u6587\u4EF6\u5DF2\u53D8\u5316";
         const now = Date.now(), modified = stamp2 === void 0 ? 0 : Number(stamp2.split(":")[0]);
         const last = Math.max(modified, this.times.get(p) ?? 0);
         if (!Number.isSafeInteger(now) || now <= 0 || !Number.isFinite(last) || last > now || modified < 0 || stamp2 !== void 0 && !modified)
@@ -13005,7 +12953,7 @@ async function synchronize(run) {
     if (!protection) return;
     if (local.stamp && await local.stamp(p) !== plan.stamps.get(p))
       throw new Paused("\u6587\u4EF6\u65F6\u95F4\u6216\u5B58\u5728\u72B6\u6001\u5DF2\u53D8\u5316 \xB7 " + p);
-    protection.check(p, protection.uploads?.get(p));
+    protection.check(p);
     check();
   };
   const at = async (p, expected) => {
@@ -13021,23 +12969,13 @@ async function synchronize(run) {
   if (protection) {
     for (const p of paths) {
       const id = here.get(p);
-      if (!run.uncertain?.has(p) && protection.uploads && choice === "merge" && id && /\.md$/i.test(p) && !state.conflicts.has(p) && upstream.get(p) === bases.get(p) && id !== upstream.get(p) && protection.open(p)) {
-        const bytes = await local.read(p);
-        if (!bytes || await blobId(bytes) !== id)
-          throw new Paused("\u540C\u6B65\u671F\u95F4\u7B14\u8BB0\u6709\u53D8\u5316\uFF0C\u5C06\u91CD\u65B0\u6BD4\u8F83");
-        protection.uploads.set(p, decode(bytes));
-      }
-      const reason = protection.blocked(
-        p,
-        plan.stamps.get(p),
-        protection.uploads?.get(p)
-      );
+      const reason = protection.blocked(p, plan.stamps.get(p));
       if (reason === "\u4FEE\u6539\u65F6\u95F4\u5F02\u5E38" && choice === "merge" && id && upstream.has(p) && !state.conflicts.has(p) && (run.uncertain?.has(p) || id !== bases.get(p) && upstream.get(p) !== bases.get(p)))
         invalidTimes.add(p);
       else if (reason) waiting.set(p, reason);
     }
     if (waiting.size && choice !== "merge")
-      throw new Paused("\u8986\u76D6\u8303\u56F4\u5185\u6709\u7F16\u8F91\u6216\u51B7\u5374\u4E2D\u7684\u6587\u4EF6\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u786E\u8BA4");
+      throw new Paused("\u8986\u76D6\u8303\u56F4\u5185\u6709\u6587\u4EF6\u53D8\u5316\u6216\u4ECD\u5728\u51B7\u5374\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u786E\u8BA4");
   }
   {
     const candidates2 = riskPaths(
@@ -13150,14 +13088,13 @@ async function synchronize(run) {
   state.links = links;
   state.initialized = true;
   const candidates = report.equal.filter(
-    (p) => run.uncertain?.has(p) || state.base.get(p) !== here.get(p) || protection?.open(p)
+    (p) => run.uncertain?.has(p) || state.base.get(p) !== here.get(p)
   );
-  const verifyEqual = async (expectedHead, initialCheck = false) => {
+  const verifyEqual = async (expectedHead) => {
     if (!protection || !candidates.length) return;
     check();
     if (!remote.verifyHead) throw new Paused("\u65E0\u6CD5\u6838\u9A8C\u8FDC\u7AEF\u7248\u672C\uFF0C\u5DF2\u6682\u505C");
     await remote.verifyHead(expectedHead);
-    const opened = /* @__PURE__ */ new Map();
     for (const p of candidates) {
       if (waiting.has(p)) continue;
       const bytes = await local.read(p);
@@ -13165,21 +13102,11 @@ async function synchronize(run) {
         state.stamps.delete(p);
         throw new Paused("\u5171\u540C\u7248\u672C\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u540C\u6B65 \xB7 " + p);
       }
-      if (bytes && protection.open(p) && /\.md$/i.test(p))
-        opened.set(p, decode(bytes));
+      protection.check(p);
     }
     check();
-    for (const p of candidates) {
-      if (waiting.has(p)) continue;
-      const reason = protection.equalReason?.(p, opened.get(p)) ?? (protection.open(p) ? "\u65E0\u6CD5\u786E\u8BA4\u7F16\u8F91\u72B6\u6001" : "");
-      if (reason) {
-        const message = "\u7F16\u8F91\u5185\u5BB9\u5C1A\u672A\u540C\u6B65 \xB7 " + reason;
-        if (!initialCheck) throw new Paused(message + " \xB7 " + p);
-        waiting.set(p, message);
-      }
-    }
   };
-  await verifyEqual(head, true);
+  await verifyEqual(head);
   let checkpoint = false;
   for (const p of report.equal) {
     if (waiting.has(p)) continue;
@@ -13227,8 +13154,8 @@ async function synchronize(run) {
     if (protection) {
       check();
       const written = await local.read(p);
-      if ((written ? await blobId(written) : null) !== (bytes ? await blobId(bytes) : null) || protection.open(p))
-        throw new Paused("\u843D\u76D8\u671F\u95F4\u6587\u4EF6\u6216\u7F16\u8F91\u72B6\u6001\u53D8\u5316\uFF0C\u5F85\u590D\u6838 \xB7 " + p);
+      if ((written ? await blobId(written) : null) !== (bytes ? await blobId(bytes) : null))
+        throw new Paused("\u843D\u76D8\u671F\u95F4\u78C1\u76D8\u5185\u5BB9\u53D8\u5316\uFF0C\u5F85\u590D\u6838 \xB7 " + p);
       if (local.stamp) {
         const stamp2 = await local.stamp(p);
         if (stamp2 !== void 0) plan.stamps.set(p, stamp2);
@@ -13268,7 +13195,7 @@ async function synchronize(run) {
     for (const [index, p] of paths.entries()) {
       check();
       if (waiting.has(p)) continue;
-      protection?.check(p, protection.uploads?.get(p));
+      protection?.check(p);
       if (remote.size && !state.conflicts.size && choice === "merge") {
         for (const path of paths.slice(index, index + 4)) {
           const id = upstream.get(path);
@@ -13378,8 +13305,7 @@ async function synchronize(run) {
     const validate = protection ? async () => {
       check();
       for (const [p, id] of outgoing) await at(p, id);
-      for (const p of outgoing.keys())
-        protection.check(p, protection.uploads?.get(p));
+      for (const p of outgoing.keys()) protection.check(p);
       check();
     } : void 0;
     if (validate && count) {
@@ -13479,7 +13405,7 @@ var import_obsidian12 = require("obsidian");
 init_model();
 var slug = false ? "" : "daily-folio";
 var clientId = false ? "" : "Iv23lirlF54EwsJEjnmc";
-var syncHint = "\u81EA\u52A8\u540C\u6B65\u4FDD\u62A4\u6253\u5F00\u7684\u6587\u4EF6\uFF0C\u6700\u8FD1\u4FEE\u6539\u540E\u7B49\u5F85 5 \u5206\u949F\u3002\u624B\u52A8\u540C\u6B65\u53EF\u7ACB\u5373\u4E0A\u4F20\u5DF2\u4FDD\u5B58\u4E14\u4E0E\u78C1\u76D8\u4E00\u81F4\u7684\u6253\u5F00\u7B14\u8BB0\u3002\u8F93\u5165\u3001\u7EC4\u8BCD\u3001\u4FDD\u5B58\u4E2D\u3001\u6709\u8349\u7A3F\u6216\u65E0\u6CD5\u6838\u5B9E\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0\u3002\u8FDC\u7AEF\u6539\u52A8\u4ECD\u9700\u5173\u95ED\u7F16\u8F91\u5668\u540E\u6838\u5BF9\u3002\u65E0\u6CD5\u81EA\u52A8\u5408\u5E76\u65F6\u5148\u5907\u4EFD\u8FDC\u7AEF\uFF0C\u518D\u4FDD\u7559\u672C\u5730\uFF08\u542B\u5220\u9664\uFF09\u3002";
+var syncHint = "\u540C\u6B65\u53EA\u6BD4\u8F83\u78C1\u76D8\u6587\u4EF6\u4E0E\u8FDC\u7AEF\u7248\u672C\u3002\u6253\u5F00\u7684\u6587\u4EF6\u4E5F\u53EF\u80FD\u88AB\u8986\u76D6\u6216\u5220\u9664\uFF0C\u672A\u4FDD\u5B58\u7684\u6587\u5B57\u548C\u8349\u7A3F\u4E0D\u53C2\u4E0E\u540C\u6B65\u3002\u81EA\u52A8\u540C\u6B65\u5728\u78C1\u76D8\u4FEE\u6539\u540E\u7B49\u5F85 5 \u5206\u949F\uFF0C\u624B\u52A8\u540C\u6B65\u8DF3\u8FC7\u51B7\u5374\u3002\u65E0\u6CD5\u81EA\u52A8\u5408\u5E76\u65F6\u5148\u5907\u4EFD\u8FDC\u7AEF\uFF0C\u518D\u4FDD\u7559\u672C\u5730\uFF08\u542B\u5220\u9664\uFF09\u3002";
 function button2(el, label2, action2, primary = false) {
   const b = el.createEl("button", {
     text: label2,
@@ -13572,7 +13498,7 @@ var SyncUI = class {
   }
   manualButton(el, close) {
     const action2 = el.createEl("button", { cls: "df-sync-manual" });
-    action2.title = "\u7ACB\u5373\u540C\u6B65\u6240\u6709\u53EF\u5B89\u5168\u5904\u7406\u7684\u672C\u5730\u548C\u8FDC\u7AEF\u6539\u52A8\uFF1B\u6B63\u5728\u7F16\u8F91\u6216\u4ECD\u6709\u8349\u7A3F\u7684\u6587\u4EF6\u4F1A\u8DF3\u8FC7\u5E76\u63D0\u793A\u539F\u56E0";
+    action2.title = "\u7ACB\u5373\u540C\u6B65\u78C1\u76D8\u6587\u4EF6\u4E0E\u8FDC\u7AEF\u6539\u52A8\uFF0C\u6253\u5F00\u7684\u6587\u4EF6\u4E5F\u53EF\u80FD\u88AB\u8986\u76D6\u6216\u5220\u9664";
     action2.onclick = () => {
       if (this.s.busy) return;
       close?.();
@@ -14238,7 +14164,7 @@ var SyncUI = class {
       text: "\u65E7\u7248\u672A\u8BB0\u5F55\u6240\u6709\u680F\u76EE\u540D\u3002\u6309\u8DEF\u5F84\u548C\u6539\u540D\u524D\u7684\u680F\u76EE\u67E5\u8BE2\u672C\u5E93\u8349\u7A3F\uFF0C\u7559\u7A7A\u67E5\u6B63\u6587\u3002\u672A\u627E\u5230\u4E0D\u80FD\u8BC1\u660E\u6CA1\u6709\u5176\u4ED6\u8349\u7A3F\u3002"
     });
     el.createEl("p", {
-      text: "\u91CD\u8981\uFF1A\u65E0\u6CD5\u679A\u4E3E\u672A\u77E5\u680F\u76EE\u540D\u4E0B\u7684\u5386\u53F2\u8349\u7A3F\u3002\u672A\u8BC6\u522B\u7684\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u4E5F\u65E0\u6CD5\u81EA\u52A8\u4FDD\u62A4\u5BF9\u5E94\u6587\u4EF6\u3002\u65E7\u952E\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u65E5\u540E\u77E5\u9053\u65E7\u680F\u76EE\u540D\u4ECD\u53EF\u5728\u6B64\u627E\u56DE\uFF1B\u8BF7\u52FF\u5220\u9664\u65E7\u952E\u6216\u65E7\u8349\u7A3F\u3002\u82E5\u6E05\u7A7A\u63D2\u4EF6\u672C\u5730\u5B58\u50A8\u5C06\u65E0\u6CD5\u6062\u590D\u3002"
+      text: "\u91CD\u8981\uFF1A\u65E0\u6CD5\u679A\u4E3E\u672A\u77E5\u680F\u76EE\u540D\u4E0B\u7684\u5386\u53F2\u8349\u7A3F\u3002\u672A\u8BC6\u522B\u7684\u8349\u7A3F\u4E0D\u4F1A\u8FDB\u5165\u672C\u673A\u5907\u4EFD\uFF0C\u540C\u6B65\u4E0D\u4F1A\u68C0\u67E5\u8349\u7A3F\u3002\u65E7\u952E\u4ECD\u4FDD\u7559\u5728\u672C\u5730\u5B58\u50A8\uFF0C\u65E5\u540E\u77E5\u9053\u65E7\u680F\u76EE\u540D\u4ECD\u53EF\u5728\u6B64\u627E\u56DE\uFF1B\u8BF7\u52FF\u5220\u9664\u65E7\u952E\u6216\u65E7\u8349\u7A3F\u3002\u82E5\u6E05\u7A7A\u63D2\u4EF6\u672C\u5730\u5B58\u50A8\u5C06\u65E0\u6CD5\u6062\u590D\u3002"
     });
     const path = field(el, "\u5E93\u5185\u8DEF\u5F84", "", "daily/2026-12-29.md"), heading = field(el, "\u65E7\u680F\u76EE\u540D", "", "");
     const preview = el.createEl("textarea", {
@@ -14250,7 +14176,7 @@ var SyncUI = class {
       preview.value = plugin.findLegacyDraft(path.value.trim(), heading.value) ?? "\u672A\u627E\u5230\u8BE5\u952E\uFF0C\u8BF7\u6838\u5BF9\u8DEF\u5F84\u53CA\u65E7\u680F\u76EE\u540D";
     });
     el.createEl("p", {
-      text: "\u8BF7\u590D\u5236\u5230\u5E93\u5916\u3002\u627E\u5230\u7684\u8349\u7A3F\u4ECD\u53D7\u4FDD\u62A4\uFF0C\u53EF\u6062\u590D\u539F\u680F\u76EE\u540D\u540E\u91CD\u5F00\u8BE5\u680F\u76EE\u5904\u7406\u3002"
+      text: "\u8BF7\u590D\u5236\u5230\u5E93\u5916\u3002\u8349\u7A3F\u4EC5\u4FDD\u7559\u5728\u672C\u673A\uFF0C\u53EF\u6062\u590D\u539F\u680F\u76EE\u540D\u540E\u91CD\u5F00\u8BE5\u680F\u76EE\u5904\u7406\u3002"
     });
   }
   async backupList() {
@@ -14424,7 +14350,7 @@ var SyncController = class {
     this.scopePaused = false;
     this.awaitingUser = false;
     this.failuresShown = /* @__PURE__ */ new Set();
-    const key = "daily-folio-edits";
+    const key = "daily-folio-disk-edits";
     this.edits = new Edits(
       this.app.loadLocalStorage(key) ?? [],
       (entries) => {
@@ -14745,31 +14671,7 @@ var SyncController = class {
       target.addEventListener(event, fn);
       this.cleanup.push(() => target.removeEventListener(event, fn));
     };
-    const w = this.app.workspace;
-    if (w.on) {
-      const edit = w.on("editor-change", (_, info) => {
-        if (info.file) this.edits.changed(info.file.path);
-      });
-      const open = w.on("file-open", (f) => {
-        if (f) this.edits.changed(f.path, false);
-      });
-      this.cleanup.push(
-        () => w.offref(edit),
-        () => w.offref(open)
-      );
-    }
     const doc = this.app.workspace.containerEl.ownerDocument;
-    const input = (event) => {
-      for (const { view } of w.getLeavesOfType("markdown")) {
-        const file = view.file;
-        if (file && view.containerEl?.contains(event.target))
-          this.edits.changed(file.path, false);
-      }
-    };
-    for (const event of ["compositionstart", "beforeinput"]) {
-      doc.addEventListener(event, input, true);
-      this.cleanup.push(() => doc.removeEventListener(event, input, true));
-    }
     listen(
       doc,
       "visibilitychange",
@@ -14886,10 +14788,8 @@ var SyncController = class {
       if (id !== this.session || this.state.conflicts.get(path) !== item)
         throw Error("\u51B2\u7A81\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
       if (this.busy) throw Error("\u8BF7\u7B49\u5F85\u540C\u6B65\u7ED3\u675F");
-      if (this.plugin.protectedEditor(path))
-        throw new Error("\u6587\u4EF6\u5DF2\u6253\u5F00\u6216\u6709\u8349\u7A3F\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5");
     };
-    const guard = this.edits.begin((p) => this.plugin.protectedEditor(p));
+    const guard = this.edits.begin();
     const store = this.store;
     const desktop = this.c.engine === "git" ? await this.desktop(this.c, check) : null;
     const local = localVault(
@@ -15080,7 +14980,8 @@ var SyncController = class {
     const store = this.store;
     const ui = this.ui;
     const check = () => {
-      if (this.storageFailed) throw new Paused("\u65E0\u6CD5\u8BB0\u5F55\u7F16\u8F91\u65F6\u95F4\uFF0C\u5C1A\u672A\u540C\u6B65");
+      if (this.storageFailed)
+        throw new Paused("\u65E0\u6CD5\u8BB0\u5F55\u78C1\u76D8\u4FEE\u6539\u65F6\u95F4\uFF0C\u5C1A\u672A\u540C\u6B65");
       if (id !== this.session || policy.manual && why !== "manual" || ui.cancelled)
         throw new Paused("\u5DF2\u6682\u505C");
       if (!once && !this.network) throw new Paused("\u7B49\u5F85 Wi-Fi");
@@ -15101,14 +15002,9 @@ var SyncController = class {
     if (why === "manual" || dirty.has("*")) state.stamps.clear();
     else for (const p of dirty) state.stamps.delete(p);
     try {
-      this.plugin.checkLegacyEditors?.();
       keepAwake();
       if (this.storageFailed) this.edits.flush();
-      const protection = this.edits.begin(
-        (p) => this.plugin.protectedEditor(p),
-        why === "manual",
-        (p, disk) => this.plugin.uploadReason(p, disk)
-      );
+      const protection = this.edits.begin(why === "manual");
       const resolved = /* @__PURE__ */ new Set();
       const settled = /* @__PURE__ */ new Set();
       const { remote, safe } = await this.connection(c, check);
@@ -15269,11 +15165,7 @@ var SyncController = class {
             const waiting = /* @__PURE__ */ new Map();
             const differences = new Set(paths);
             for (const p of paths) {
-              const reason = protection.blocked(
-                p,
-                stamps.get(p),
-                protection.uploads?.get(p)
-              );
+              const reason = protection.blocked(p, stamps.get(p));
               if (reason) waiting.set(p, reason);
             }
             for (const p of differences) this.changed.add(p);
@@ -15380,7 +15272,7 @@ var SyncController = class {
         if (hash === void 0 || (state.base.get(p) ?? "") !== hash || this.waiting.has(p))
           return false;
         const bytes = await local.read(p);
-        return (bytes ? await blobId(bytes) : "") === hash && serial === this.pendingEvent.get(p) && !protection.open(p);
+        return (bytes ? await blobId(bytes) : "") === hash && serial === this.pendingEvent.get(p);
       };
       for (const p of ownWrites.keys()) {
         const serial = this.pendingEvent.get(p);
@@ -15396,7 +15288,7 @@ var SyncController = class {
           if (performance.now() > expires || !await matchesWrite(p, serial))
             return;
           check();
-          if (this.echo !== echo || this.busy || !this.changed.has(p) || this.pendingEvent.get(p) !== serial || protection.open(p))
+          if (this.echo !== echo || this.busy || !this.changed.has(p) || this.pendingEvent.get(p) !== serial)
             return;
           if (this.changed.size === 1)
             this.app.saveLocalStorage("daily-folio-queue-" + c.binding, []);
@@ -15511,28 +15403,6 @@ var SyncController = class {
 };
 
 // src/main.ts
-function legacyTargets(view) {
-  if (view.active && !view.p?.path && (view.opening?.size || typeof view.protects !== "function"))
-    throw new Paused("\u65E0\u6CD5\u786E\u8BA4\u65E7\u7248\u62FE\u65E5\u7684\u7F16\u8F91\u8DEF\u5F84\uFF0C\u8BF7\u5148\u4FDD\u5B58\u5E76\u5173\u95ED\u65E7\u7F16\u8F91\u5668");
-  if (view.opening instanceof Set && view.opening.size) {
-    const candidates = view.p?.sync?.edits?.generation;
-    if (!candidates?.size)
-      throw new Paused(
-        "\u65E7\u7248\u62FE\u65E5\u6B63\u5728\u52A0\u8F7D\uFF0C\u65E0\u6CD5\u786E\u8BA4\u7B14\u8BB0\u8DEF\u5F84\uFF0C\u8BF7\u7B49\u52A0\u8F7D\u7ED3\u675F\u540E\u91CD\u65B0\u540C\u6B65"
-      );
-    return candidates;
-  }
-}
-function retainedProtection(view, path) {
-  const owner = view.p;
-  if (owner?.writing?.has(path)) return true;
-  for (const draft of owner?.sync?.failedDrafts?.values() ?? [])
-    if (draft.path === path) return true;
-  if (view.active && owner?.path?.(view.active.d) === path) return true;
-  const targets = legacyTargets(view);
-  if (targets) return targets.has(path);
-  return typeof view.protects === "function" && view.protects(path);
-}
 var defaults3 = {
   city: null,
   autoWeather: true,
@@ -15559,21 +15429,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     this.weather = new Weather(weatherRequest);
     this.stopped = false;
     this.writing = /* @__PURE__ */ new Set();
-    this.draftTitles = /* @__PURE__ */ new Set();
-  }
-  rememberTitles() {
-    const count = this.draftTitles.size;
-    for (const name of this.opts.sections) this.draftTitles.add(label(name));
-    for (const pair of this.opts.aliases ?? [])
-      for (const title of pair) this.draftTitles.add(label(title));
-    if (this.draftTitles.size !== count) {
-      try {
-        this.app.saveLocalStorage("daily-folio-known-headings", [
-          ...this.draftTitles
-        ]);
-      } catch {
-      }
-    }
   }
   findLegacyDraft(path, heading) {
     if (!path.endsWith(".md") || path.includes(":") || path.includes(".."))
@@ -15592,73 +15447,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     }
     return value.text;
   }
-  checkLegacyEditors() {
-    for (const { view } of this.app.workspace.getLeavesOfType(TYPE))
-      if (!(view instanceof Folio)) legacyTargets(view);
-  }
-  protectedEditor(path) {
-    return !!this.editorReason(path);
-  }
-  uploadReason(path, disk) {
-    try {
-      return this.editorReason(path, disk);
-    } catch (error) {
-      if (error instanceof Paused) throw error;
-      return "\u65E0\u6CD5\u786E\u8BA4\u7F16\u8F91\u72B6\u6001";
-    }
-  }
-  editorReason(path, disk) {
-    if (this.writing.has(path)) return "\u6B63\u5728\u4FDD\u5B58";
-    for (const draft of this.sync.failedDrafts.values())
-      if (draft.path === path) return "\u6709\u672A\u4FDD\u5B58\u8349\u7A3F";
-    if (!/\.md$/i.test(path)) return "";
-    const w = this.app.workspace;
-    for (const leaf of w.getLeavesOfType("markdown")) {
-      const file = leaf.view.file;
-      if (file?.path !== path) continue;
-      if (disk === void 0) return "\u6587\u4EF6\u5DF2\u6253\u5F00";
-      const view = leaf.view;
-      const e = view.editor;
-      if (view.saving || e?.saving) return "\u6B63\u5728\u4FDD\u5B58";
-      if (e?.composing || e?.cm?.composing || e?.cm?.compositionStarted)
-        return "\u8F93\u5165\u6CD5\u7EC4\u8BCD\u4E2D";
-      if (e?.inputting) return "\u6B63\u5728\u8F93\u5165";
-      if (!e?.getValue) return "\u65E0\u6CD5\u786E\u8BA4 Markdown \u7F16\u8F91\u72B6\u6001";
-      if (view.dirty || e.getValue() !== disk) return "Markdown \u6709\u672A\u4FDD\u5B58\u5185\u5BB9";
-      if (e.cm?.composing !== false && e.composing !== false)
-        return "\u65E0\u6CD5\u786E\u8BA4 Markdown \u8F93\u5165\u72B6\u6001";
-    }
-    for (const leaf of w.getLeavesOfType(TYPE)) {
-      const view = leaf.view;
-      if (view instanceof Folio) {
-        if (disk === void 0) {
-          if (view.protects(path)) return "\u62FE\u65E5\u5DF2\u6253\u5F00";
-        } else {
-          const reason = view.uploadReason(path, disk);
-          if (reason) return reason;
-        }
-      } else if (retainedProtection(view, path))
-        return "\u65E7\u7248\u62FE\u65E5\u4ECD\u5728\u7F16\u8F91\u6216\u6709\u8349\u7A3F";
-    }
-    const load = (key) => this.app.loadLocalStorage(key);
-    const keys = new Set(
-      load("daily-folio-draft-keys:" + path) ?? []
-    );
-    keys.add("daily-folio-section:" + path + ":body");
-    for (const title of this.draftTitles)
-      keys.add("daily-folio-section:" + path + ":heading:" + title);
-    for (const pair of this.opts.aliases ?? [])
-      for (const title of pair)
-        keys.add("daily-folio-section:" + path + ":heading:" + label(title));
-    for (const [i, name] of this.opts.sections.entries()) {
-      keys.add("daily-folio-section:" + path + ":heading:" + label(name));
-      keys.add("daily-folio-inline:" + path + ":" + i);
-    }
-    for (let i = this.opts.sections.length; i <= Math.max(this.opts.sections.length, this.draftTitles.size); i++)
-      keys.add("daily-folio-inline:" + path + ":" + i);
-    for (const key of keys) if (load(key)) return "\u6709\u672C\u673A\u8349\u7A3F";
-    return "";
-  }
   async onload() {
     this.sync = new SyncController(this);
     const saved = this.app.loadLocalStorage("daily-folio-settings");
@@ -15668,10 +15456,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
       staticTemplate: saved?.staticTemplate === true && !!saved.template,
       sourceReviewed: saved?.sourceReviewed ?? !!saved
     };
-    this.draftTitles = new Set(
-      this.app.loadLocalStorage("daily-folio-known-headings") ?? []
-    );
-    this.rememberTitles();
     this.legacy.prepare(saved?.legacyBlank);
     let source;
     try {
@@ -15838,7 +15622,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     m.open();
   }
   save() {
-    this.rememberTitles();
     this.app.saveLocalStorage("daily-folio-settings", this.opts);
     this.refresh();
   }
@@ -15866,7 +15649,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     if (!path || !(file instanceof import_obsidian14.TFile) || !row?.todos.includes(todo))
       throw Error("\u5F85\u529E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
-    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       await vault.process(file, (raw) => {
@@ -15904,7 +15686,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     if (expectedPath !== void 0 && expectedPath !== path)
       throw Error("\u65E5\u8BB0\u6765\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u5C01\u9762");
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
-    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const file = v.getAbstractFileByPath(path);
@@ -15954,7 +15735,6 @@ var DailyFolio = class extends import_obsidian14.Plugin {
     };
     check();
     if (this.writing.has(path)) throw Error("\u6B63\u5728\u4FDD\u5B58");
-    this.sync.edits.changed(path, false);
     this.writing.add(path);
     try {
       const v = this.app.vault;

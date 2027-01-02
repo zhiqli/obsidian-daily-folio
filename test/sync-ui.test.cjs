@@ -457,11 +457,10 @@ async function run(method, t) {
       );
       assert(!s.busy);
       assert(!opened);
-      if (["draft", "scope", "offline"].includes(mode)) {
+      if (["scope", "offline"].includes(mode)) {
         assert.equal(uploads, 0);
         assert.equal(cloud, short);
         assert.equal(settings.get(key("risks")).length, 1);
-        if (mode === "draft") assert.match(s.displayLabel, /草稿/);
         if (mode === "offline") assert.equal(scans, 0);
         if (mode === "scope") {
           assert.equal(s.status, "等待确认");
@@ -503,7 +502,7 @@ async function run(method, t) {
     } finally {
       p.onunload();
     }
-    if (!["draft", "scope", "offline"].includes(mode)) {
+    if (!["scope", "offline"].includes(mode)) {
       const next = new bundle.exports.default();
       next.app = p.app;
       try {
@@ -569,7 +568,6 @@ async function run(method, t) {
     const s = p.sync;
     assert(!settings.has("daily-folio-reviewed-headings"));
     if (method === "unbound") {
-      assert(!p.protectedEditor("0.md"));
       assert(!s.c.automatic);
       return;
     }

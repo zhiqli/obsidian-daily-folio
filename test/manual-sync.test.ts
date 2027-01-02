@@ -30,7 +30,6 @@ async function example(
     objects.set(id, encode(text));
   }
   const h = {
-    open: new Set<string>(),
     head: "h",
     edits: new Edits(),
     writes: [] as string[],
@@ -95,7 +94,7 @@ async function example(
   };
   async function sync(manual = false) {
     const resolved = new Set<string>();
-    const protection = h.edits.begin((path) => h.open.has(path), manual);
+    const protection = h.edits.begin(manual);
     const run: Run = {
       protection,
       resolved,
@@ -237,7 +236,7 @@ test("manual sync at 0 seconds uploads all safe local edits and applies remote u
   assert.deepEqual([...done.resolved].sort(), ["a.md", "b.md", "c.md"]);
 });
 
-test("manual sync skips open, editing or draft-protected files with reasons and keeps their baseline", async (t) => {
+test("manual sync publishes all recent disk changes", async (t) => {
   const t0 = 1_000_000_000;
   t.mock.timers.enable({ apis: ["Date"], now: t0 });
   const initial = {
@@ -253,24 +252,14 @@ test("manual sync skips open, editing or draft-protected files with reasons and 
     setMtime(path, t0);
     h.edits.changed(path);
   }
-  for (const path of ["open.md", "edit.md", "draft.md"]) h.open.add(path);
-  const skipped = await sync(true);
-  for (const path of ["open.md", "edit.md", "draft.md"]) {
-    assert.equal(skipped.waiting.get(path), "文件已打开或有草稿");
-    assert.equal(cloud.get(path), "old");
-    assert.equal(disk.get(path), path + "-local");
-    assert.equal(state.base.get(path), bases.get(path));
-    assert(!skipped.resolved.has(path));
-  }
-  assert.equal(skipped.waiting.has("safe.md"), false);
-  assert.equal(cloud.get("safe.md"), "safe.md-local");
-  assert(skipped.resolved.has("safe.md"));
-  h.open.clear();
-  const resumed = await sync(true);
-  assert.equal(resumed.waiting.size, 0);
-  for (const path of ["open.md", "edit.md", "draft.md"])
+  const result = await sync(true);
+  assert.equal(result.waiting.size, 0);
+  assert.equal(result.uploaded, 4);
+  for (const path of Object.keys(initial)) {
     assert.equal(cloud.get(path), path + "-local");
-  assert.equal(resumed.uploaded, 3);
+    assert.notEqual(state.base.get(path), bases.get(path));
+    assert(result.resolved.has(path));
+  }
 });
 
 test("manual sync still rejects abnormal modification timestamps", async (t) => {
@@ -373,10 +362,10 @@ test("settling completed manual paths clears wall time and monotonic cooldown re
   const persisted: [string, number][][] = [];
   const edits = new Edits([], (entries) => persisted.push(entries));
   edits.changed("p.md");
-  const before = edits.begin(() => false);
+  const before = edits.begin();
   assert.equal(before.blocked("p.md", "1:5"), "等待冷却");
   edits.settle(["p.md"]);
   assert.deepEqual(persisted.at(-1), []);
-  const after = edits.begin(() => false);
+  const after = edits.begin();
   assert.equal(after.blocked("p.md", "1:5"), "");
 });

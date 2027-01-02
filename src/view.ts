@@ -675,42 +675,12 @@ export class Folio extends ItemView {
     base: string | null;
     initial: string;
     composing: boolean;
-    inputting: boolean;
     config: string;
     d: string;
     el: HTMLElement;
     area: HTMLTextAreaElement;
     detach?: () => void;
   };
-  private opening = new Map<number, string>();
-  uploadReason(path: string, disk: string) {
-    if ([...this.opening.values()].includes(path)) return "拾日正在加载";
-    const a = this.active;
-    if (!a || !this.protects(path)) return "";
-    if (a.composing) return "输入法组词中";
-    if (a.inputting) return "正在输入";
-    if (a.area?.disabled) return "正在保存";
-    if (
-      !a.area ||
-      a.path !== path ||
-      a.config !== this.config ||
-      this.p.path(a.d) !== path ||
-      a.area.readOnly ||
-      a.composing !== false ||
-      a.inputting !== false ||
-      typeof a.initial !== "string"
-    )
-      return "无法确认拾日编辑状态";
-    if (a.area.value !== a.initial) return "拾日有未保存内容";
-    return a.base === disk ? "" : "拾日原文与磁盘不一致";
-  }
-  protects(path: string) {
-    return (
-      [...this.opening.values()].includes(path) ||
-      (!!this.active &&
-        (this.active.path === path || this.p.path(this.active.d) === path))
-    );
-  }
   private pendingEdit = 0;
   private popup?: HTMLElement;
   private hoverTimer?: number;
@@ -1075,8 +1045,6 @@ export class Folio extends ItemView {
         path +
         ":" +
         (names[i] === undefined ? "body" : "heading:" + label(names[i]));
-    this.opening.set(token, path);
-    this.p.sync.edits.changed(path, false);
     const file = this.app.vault.getAbstractFileByPath(path);
     try {
       const base =
@@ -1180,7 +1148,6 @@ export class Folio extends ItemView {
         base,
         initial,
         composing: false,
-        inputting: false,
       };
       const current = this.active;
       const finish = () => {
@@ -1293,7 +1260,6 @@ export class Folio extends ItemView {
         "download",
       );
       const history = editHistory(area, () => {
-        this.p.sync.edits.changed(path, false);
         try {
           const index = "daily-folio-draft-keys:" + path;
           const keys = (this.app.loadLocalStorage(index) ?? []) as string[];
@@ -1341,11 +1307,6 @@ export class Folio extends ItemView {
         save.onpointerdown = (event) => event.preventDefault();
       }
       area.addEventListener("beforeinput", (event) => {
-        current.inputting = true;
-        this.p.sync.edits.changed(path, false);
-        queueMicrotask(() => {
-          current.inputting = false;
-        });
         if (!current.composing) markdown.beforeinput(event);
       });
       area.oninput = (event) => {
@@ -1355,7 +1316,6 @@ export class Folio extends ItemView {
         links.update();
       };
       area.addEventListener("compositionstart", () => {
-        this.p.sync.edits.changed(path, false);
         current.composing = true;
         history.before();
         links.close();
@@ -1397,8 +1357,6 @@ export class Folio extends ItemView {
       if (!phone) el.scrollIntoView({ block: "nearest" });
     } catch (e) {
       new Notice(String(e));
-    } finally {
-      this.opening.delete(token);
     }
   }
   private async original(d: string) {
